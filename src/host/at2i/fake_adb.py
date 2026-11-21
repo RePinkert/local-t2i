@@ -131,7 +131,8 @@ def main(argv):
     if not argv:
         return 1
     if argv[0] == "devices":
-        sys.stdout.write("List of devices attached\nFAKE123\tdevice\n")
+        state = os.environ.get("FAKE_DEVICE_STATE", "device")
+        sys.stdout.write("List of devices attached\nFAKE123\t%s\n" % state)
         return 0
     if argv[0] == "install":
         sys.stdout.write("Success\n")
