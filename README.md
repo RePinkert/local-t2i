@@ -44,11 +44,13 @@ powershell -File scripts\pair-wireless.ps1 -Pairing 192.168.1.23:37000 -Code 123
 
 接上之后上面的流程照跑，差别只是链路从 USB 换成 WiFi。注意这台机器的 PC 只有有线网（`100.77.194.220/13`，WLAN 断开），平板要能回连到这个地址才配得上；否则还是得靠 USB。
 
-手上没有手机也能彩排整条链路——用一台假安卓把编排跑通：
+手上没有手机也能彩排整条链路——用一台假安卓把编排跑通，连结论一起出：
 
 ```powershell
 powershell -File scripts\rehearse-spike.ps1
 ```
+
+它跑完会把 `report\spike.md` 与 `report\verdict.json` 写在彩排目录里（`artifacts\rehearsal\`），不碰真机的那份。
 
 跑完出结论（表 + 判定），落在 `report\`，这两个文件是交付物，进版本库：
 
