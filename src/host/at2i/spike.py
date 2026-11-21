@@ -53,9 +53,26 @@ def wait_for(rel, timeout_s, interval=20):
 def install_termux(apk_path):
     proc = adb.run(["install", "-r", "-g", str(apk_path)], timeout=600)
     text = (proc.stdout + proc.stderr).strip()
+    if proc.returncode == 0:
+        return text
+    if "INSTALL_FAILED_UPDATE_INCOMPATIBLE" in text:
+        adb.run(["uninstall", "com.termux"], timeout=300)
+        proc = adb.run(["install", "-g", str(apk_path)], timeout=600)
+        text = (proc.stdout + proc.stderr).strip()
     if proc.returncode != 0:
         raise RuntimeError("termux install failed: %s" % text)
     return text
+
+
+def wait_for_termux_home(timeout_s=180):
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        proc = push.run_as("ls files/home")
+        if proc.returncode == 0:
+            return True
+        adb.run(["shell", "am start -n com.termux/.app.TermuxActivity"])
+        time.sleep(15)
+    return False
 
 
 def push_device_script(name):
@@ -153,7 +170,10 @@ def main(argv):
         summary["steps"].append(step("install-termux", "ok", install_termux(apk)))
         adb.run(["shell", "am start -n com.termux/.app.TermuxActivity"])
         time.sleep(15)
-        summary["steps"].append(step("launch-termux", "ok", "activity started once"))
+        if wait_for_termux_home():
+            summary["steps"].append(step("launch-termux", "ok", "home directory ready"))
+        else:
+            summary["steps"].append(step("launch-termux", "fail", "home directory never appeared"))
 
     for name in ("bootstrap.sh", "cpu-baseline.sh", "vulkan-build.sh", "vulkan-probe.sh", "thermal-run.sh"):
         dest, size = push_device_script(name)
