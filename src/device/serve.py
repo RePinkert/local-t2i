@@ -1,0 +1,170 @@
+import argparse
+import base64
+import json
+import os
+import subprocess
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+TOKEN_PATH = Path.home() / ".config" / "at2i" / "token"
+
+
+def token():
+    if TOKEN_PATH.is_file():
+        return TOKEN_PATH.read_text(encoding="utf-8").strip()
+    return ""
+
+
+def runtime(root):
+    base = Path(root) / "src" / "stable-diffusion.cpp" / "build" / "bin"
+    for name in ("sd", "sd-cli"):
+        candidate = base / name
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def weights(root):
+    base = Path(root) / "models"
+    model = base / "checkpoints"
+    vae = base / "vae"
+    lora = base / "loras"
+    model_file = sorted(model.glob("*.gguf"))[0] if model.is_dir() else None
+    vae_file = sorted(vae.glob("*.safetensors"))[0] if vae.is_dir() else None
+    lora_file = sorted(lora.glob("*.safetensors"))[0] if lora.is_dir() else None
+    return model_file, vae_file, lora_file
+
+
+def generate(root, prompt, steps, seed, width, height):
+    binary = runtime(root)
+    if binary is None:
+        return None, "runtime binary not found"
+    model_file, vae_file, lora_file = weights(root)
+    if model_file is None:
+        return None, "no checkpoint"
+    output = Path(root) / "out" / "request.png"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    command = [
+        str(binary),
+        "-m",
+        str(model_file),
+        "--steps",
+        str(steps),
+        "--cfg-scale",
+        "1",
+        "--backend",
+        "cpu",
+        "-s",
+        str(seed),
+        "-W",
+        str(width),
+        "-H",
+        str(height),
+        "-p",
+        prompt,
+        "-o",
+        str(output),
+    ]
+    if vae_file is not None:
+        command += ["--taesd", str(vae_file)]
+    if lora_file is not None:
+        command += ["--lora-model-dir", str(lora_file.parent)]
+    proc = subprocess.run(command, capture_output=True, text=True)
+    if proc.returncode != 0 or not output.is_file():
+        return None, (proc.stderr or proc.stdout)[-500:]
+    data = base64.b64encode(output.read_bytes()).decode("ascii")
+    return data, None
+
+
+class Handler(BaseHTTPRequestHandler):
+    root = ""
+    expected = ""
+
+    def log_message(self, format, *args):
+        sys.stderr.write("%s\n" % (format % args))
+
+    def authorized(self):
+        if not self.expected:
+            return True
+        header = self.headers.get("Authorization", "")
+        return header.strip() == "Bearer %s" % self.expected
+
+    def send_json(self, payload, code=200):
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_bytes(self, body, kind):
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if not self.authorized():
+            self.send_json({"error": "unauthorized"}, 401)
+            return
+        if self.path == "/health":
+            self.send_json({"ok": True, "runtime": str(runtime(self.root)) is not None})
+            return
+        if self.path == "/result.json":
+            result = Path(self.root) / "out" / "result.json"
+            if not result.is_file():
+                self.send_json({"error": "no result yet"}, 404)
+                return
+            self.send_bytes(result.read_bytes(), "application/json")
+            return
+        if self.path == "/image.png":
+            image = Path(self.root) / "out" / "standalone-ref.png"
+            if not image.is_file():
+                self.send_json({"error": "no image yet"}, 404)
+                return
+            self.send_bytes(image.read_bytes(), "image/png")
+            return
+        self.send_json({"error": "not found"}, 404)
+
+    def do_POST(self):
+        if not self.authorized():
+            self.send_json({"error": "unauthorized"}, 401)
+            return
+        if self.path != "/v1/images/generations":
+            self.send_json({"error": "not found"}, 404)
+            return
+        length = int(self.headers.get("Content-Length", "0"))
+        try:
+            request = json.loads(self.rfile.read(length) or b"{}")
+        except ValueError:
+            self.send_json({"error": "bad json"}, 400)
+            return
+        prompt = request.get("prompt", "a lovely cat")
+        steps = int(request.get("steps", 4))
+        seed = int(request.get("seed", 42))
+        width = int(request.get("width", 512))
+        height = int(request.get("height", 512))
+        data, error = generate(self.root, prompt, steps, seed, width, height)
+        if error:
+            self.send_json({"error": error}, 500)
+            return
+        self.send_json({"created": 0, "data": [{"b64_json": data}]})
+
+
+def main(argv):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port", type=int, default=8081)
+    parser.add_argument("--root", default=os.path.expanduser("~/.local/at2i"))
+    args = parser.parse_args(argv)
+    Handler.root = args.root
+    Handler.expected = token()
+    server = ThreadingHTTPServer(("0.0.0.0", args.port), Handler)
+    sys.stderr.write("at2i lan service on %d root %s\n" % (args.port, args.root))
+    server.serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

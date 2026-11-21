@@ -23,6 +23,7 @@ def env():
     merged["ANDROID_SDK_HOME"] = str(HOME)
     merged["ANDROID_USER_HOME"] = str(HOME)
     merged["USERPROFILE"] = str(HOME)
+    merged["ANDROID_VENDOR_KEYS"] = str(HOME / ".android")
     return merged
 
 

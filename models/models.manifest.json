@@ -19,7 +19,8 @@
       "size_bytes": 1747190784,
       "sha256": "c2f6e92f9d08d69cc673a1003528ac8199274b3c0eaec88d5fbefe5af67bd42b",
       "license": "CreativeML Open RAIL++-M",
-      "note": "prebuilt quantized gguf, no conversion needed"
+      "note": "prebuilt quantized gguf, no conversion needed",
+      "device_file": "checkpoints/stable-diffusion-v1-5-Q4_0.gguf"
     },
     {
       "id": "taesd",
@@ -29,7 +30,8 @@
       "size_bytes": 9793292,
       "sha256": "db169d69145ec4ff064e49d99c95fa05d3eb04ee453de35824a6d0f325513549",
       "license": "MIT",
-      "note": "tiny autoencoder, low memory latent decode"
+      "note": "tiny autoencoder, low memory latent decode",
+      "device_file": "vae/diffusion_pytorch_model.safetensors"
     },
     {
       "id": "lcm-lora-sdv1-5",
@@ -39,7 +41,9 @@
       "size_bytes": 134621556,
       "sha256": "8f90d840e075ff588a58e22c6586e2ae9a6f7922996ee6649a7f01072333afe4",
       "license": "apache-2.0",
-      "note": "4 to 8 step sampling on sd 1.5"
+      "note": "4 to 8 step sampling on sd 1.5",
+      "device_file": "loras/lcm-lora-sdv1-5.safetensors",
+      "lora_tag": "lora:lcm-lora-sdv1-5:1"
     }
   ]
 }

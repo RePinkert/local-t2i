@@ -14,6 +14,7 @@ $env:HOME = $adbHome
 $env:ANDROID_SDK_HOME = $adbHome
 $env:ANDROID_USER_HOME = $adbHome
 $env:USERPROFILE = $adbHome
+$env:ANDROID_VENDOR_KEYS = $keyDir
 & (Join-Path $root 'tools\platform-tools\adb.exe') keygen $key | Out-Null
 if (-not (Test-Path $key)) { Write-Error 'adb key generation failed'; exit 1 }
 Write-Output "adb key created: $key"

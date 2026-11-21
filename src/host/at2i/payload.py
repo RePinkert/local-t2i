@@ -1,0 +1,43 @@
+import argparse
+import json
+import shutil
+import tarfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def main(argv):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--out", default=str(ROOT / "artifacts" / "payload"))
+    args = parser.parse_args(argv)
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    manifest = json.loads((ROOT / "models" / "models.manifest.json").read_text(encoding="utf-8"))
+    entries = {entry["id"]: entry for entry in manifest["entries"]}
+    lines = []
+    for entry_id, prefix in (("sd15-q4-0-gguf", "MODEL"), ("taesd", "VAE"), ("lcm-lora-sdv1-5", "LORA")):
+        entry = entries[entry_id]
+        device_file = entry["device_file"]
+        lines.append("%s_FILE=%s" % (prefix, device_file.split("/")[-1]))
+        lines.append("%s_URL=%s" % (prefix, entry["url"]))
+        lines.append("%s_SHA256=%s" % (prefix, entry["sha256"]))
+    lora = entries["lcm-lora-sdv1-5"]
+    lines.append("LORA_TAG_TEXT=%s" % lora["lora_tag"])
+    (out / "weights.env").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    for name in ("standalone.sh", "serve.py"):
+        shutil.copyfile(ROOT / "src" / "device" / name, out / name)
+    archive = out / "payload.tar.gz"
+    with tarfile.open(archive, "w:gz") as bundle:
+        for name in ("standalone.sh", "serve.py", "weights.env"):
+            bundle.add(out / name, arcname=name)
+    print("payload ready: %s" % out)
+    for item in sorted(out.iterdir()):
+        print("  %s %d bytes" % (item.name, item.stat().st_size))
+    return 0
+
+
+if __name__ == "__main__":
+    import sys
+
+    sys.exit(main(sys.argv[1:]))
