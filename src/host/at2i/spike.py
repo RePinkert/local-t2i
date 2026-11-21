@@ -192,6 +192,14 @@ def run_background_kill_test(timeout_s=1800):
     return survived, kills
 
 
+def pull_device_logs():
+    for name in ("build.log", "apt.log", "device-ref.log", "thermal.log"):
+        text = pull_log("%s/out/%s" % (APP_HOME, name))
+        if not text.strip():
+            continue
+        (ARTIFACTS / name).write_text(text, encoding="utf-8", errors="replace")
+
+
 def main(argv):
     parser = argparse.ArgumentParser()
     parser.add_argument("--skip-install", action="store_true")
@@ -261,8 +269,10 @@ def main(argv):
         return finish(summary)
     if not wait_for("%s/out/bootstrap.done" % APP_HOME, args.bootstrap_timeout):
         summary["steps"].append(step("bootstrap", "fail", "timeout"))
+        pull_device_logs()
         return finish(summary)
     summary["steps"].append(step("bootstrap", "ok"))
+    pull_device_logs()
 
     if not args.skip_weights:
         manifest = json.loads((ROOT / "models" / "models.manifest.json").read_text(encoding="utf-8"))
