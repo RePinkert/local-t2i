@@ -179,6 +179,17 @@ def main(argv):
         dest, size = push_device_script(name)
         summary["steps"].append(step("push-%s" % name, "ok", "%s %s bytes" % (dest, size)))
 
+    source_zip = ROOT / "tools" / "sd-cpp-src.zip"
+    if source_zip.is_file():
+        size = push.push_file(source_zip, "%s/sd-cpp-src.zip" % APP_HOME)
+        summary["steps"].append(step("push-sd-cpp-src", "ok", "%s bytes" % size))
+    else:
+        summary["steps"].append(step("push-sd-cpp-src", "fail", "archive missing under tools"))
+
+    facts = push.run_as("df -h /data; nproc; free -m")
+    (ARTIFACTS / "device-facts.txt").write_text(facts.stdout.decode("utf-8", "replace"), encoding="utf-8")
+    summary["steps"].append(step("preflight", "ok", "facts written"))
+
     push.mkdirs("%s/out" % APP_HOME)
     launch_termux_script("%s/bootstrap.sh" % APP_HOME)
     summary["steps"].append(step("bootstrap", "run", "waiting"))

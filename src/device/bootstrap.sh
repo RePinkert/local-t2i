@@ -1,18 +1,15 @@
 set -e
 BASE="$HOME/.local/at2i"
-mkdir -p "$BASE/out"
-mkdir -p "$BASE/models/checkpoints"
-mkdir -p "$BASE/models/vae"
-mkdir -p "$BASE/models/loras"
+mkdir -p "$BASE/out" "$BASE/models/checkpoints" "$BASE/models/vae" "$BASE/models/loras" "$BASE/src"
 rm -f "$BASE/out/bootstrap.done"
 apt update -y
-apt install -y clang cmake ninja git python time
-cd "$BASE"
-if [ ! -d stable-diffusion.cpp ]; then
-  git clone --depth 1 https://github.com/leejet/stable-diffusion.cpp
+apt install -y clang cmake ninja git python time unzip
+if [ ! -d "$BASE/src/stable-diffusion.cpp" ]; then
+  rm -rf "$BASE/src/stable-diffusion.cpp-master"
+  unzip -q "$BASE/sd-cpp-src.zip" -d "$BASE/src"
+  mv "$BASE/src/stable-diffusion.cpp-master" "$BASE/src/stable-diffusion.cpp"
 fi
-cd stable-diffusion.cpp
-git submodule update --init --recursive
+cd "$BASE/src/stable-diffusion.cpp"
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 ls -1 build/bin

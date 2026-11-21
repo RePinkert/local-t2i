@@ -1,6 +1,6 @@
 set -e
 BASE="$HOME/.local/at2i"
-cd "$BASE/stable-diffusion.cpp"
+cd "$BASE/src/stable-diffusion.cpp"
 apt install -y vulkan-headers shaderc vulkan-loader-android
 cmake -B build-vk -G Ninja -DCMAKE_BUILD_TYPE=Release -DSD_VULKAN=ON
 cmake --build build-vk -j"$(nproc)"
