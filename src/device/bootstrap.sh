@@ -11,7 +11,10 @@ if [ ! -d "$BASE/src/stable-diffusion.cpp" ]; then
   mv "$BASE/src/stable-diffusion.cpp-master" "$BASE/src/stable-diffusion.cpp"
 fi
 cd "$BASE/src/stable-diffusion.cpp"
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+if ! cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release; then
+  rm -rf build
+  cmake -B build -DCMAKE_BUILD_TYPE=Release
+fi
 cmake --build build -j"$(nproc)"
 ls -1 build/bin
 touch "$BASE/out/bootstrap.done"

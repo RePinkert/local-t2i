@@ -12,7 +12,11 @@ OUT="$BASE/out"
 mkdir -p "$OUT"
 rm -f "$OUT/device-ref.png" "$OUT/device-ref.log" "$OUT/cpu-baseline.done"
 touch "$OUT/cpu-baseline.sh.started"
-"$PREFIX/bin/time" -v "$SD" \
+RUNNER="$SD"
+if [ -x "$PREFIX/bin/time" ]; then
+  RUNNER="$PREFIX/bin/time -v $SD"
+fi
+$RUNNER \
   -m "$MODEL" \
   --taesd "$TAE" \
   --lora-model-dir "$LORAS" \
