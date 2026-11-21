@@ -4,7 +4,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 ADB = ROOT / "tools" / "platform-tools" / "adb.exe"
-COMMAND = [str(ADB)]
+COMMAND = [os.environ.get("AT2I_ADB") or str(ADB)]
 TMP = ROOT / "artifacts" / "tmp"
 HOME = ROOT / "artifacts" / "adbhome"
 
@@ -35,11 +35,14 @@ def ensure_key():
     if path.is_file():
         return path
     path.parent.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run(
-        [*COMMAND, "keygen", str(path)],
-        capture_output=True,
-        env=env(),
-    )
+    try:
+        proc = subprocess.run(
+            [*COMMAND, "keygen", str(path)],
+            capture_output=True,
+            env=env(),
+        )
+    except OSError as error:
+        raise AdbError("adb key generation could not run: %s" % error)
     if not path.is_file():
         raise AdbError("adb key generation failed: %s" % proc.stderr.decode("utf-8", "replace"))
     return path
@@ -48,15 +51,18 @@ def ensure_key():
 def run(args, timeout=180):
     if not Path(COMMAND[0]).is_file():
         raise AdbError("adb missing at %s, run scripts/fetch-tools.ps1" % COMMAND[0])
-    return subprocess.run(
-        [*COMMAND, *args],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env=env(),
-        timeout=timeout,
-    )
+    try:
+        return subprocess.run(
+            [*COMMAND, *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env(),
+            timeout=timeout,
+        )
+    except OSError as error:
+        raise AdbError("adb could not run: %s" % error)
 
 
 def shell(command, timeout=180):

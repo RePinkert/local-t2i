@@ -195,7 +195,11 @@ def main(argv):
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
     summary = {"schema": "at2i-spike/1", "started_at": time.strftime("%Y-%m-%dT%H:%M:%S"), "steps": []}
 
-    serial = adb.authorized_serial()
+    try:
+        serial = adb.authorized_serial()
+    except adb.AdbError as error:
+        summary["steps"].append(step("authorize", "fail", str(error)))
+        return finish(summary)
     summary["serial"] = serial
     summary["steps"].append(step("authorize", "ok", serial))
 
