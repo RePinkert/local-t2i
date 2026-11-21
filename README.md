@@ -28,6 +28,14 @@ powershell -File scripts\spike.ps1
 
 它会依次做：Termux 安装 → 依赖安装 → sd.cpp 源码编译 → 推权重 → CPU 基线出图 → 拉回图片做像素比对 → Vulkan 判定 → 热节流与后台存活取证。每一段的结果落到 `artifacts\spike\`，跑完出一张结论表。
 
+没人盯着也能跑：插上线、平板上点一次「允许 USB 调试」之后
+
+```powershell
+powershell -File scripts\autorun.ps1 -Minutes 360 -RunSpike
+```
+
+它会一直等授权，一授权就自动把上面那条流程跑完。
+
 ## 已经量到的东西
 
 | 项 | 值 | 来源 |

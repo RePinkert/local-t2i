@@ -29,7 +29,13 @@ def step(name, state, detail=""):
 
 def launch_termux_script(script_rel):
     absolute = "/data/data/com.termux/" + script_rel
-    quoted = "am start -n %s -e com.termux.RUN_COMMAND_PATH %s" % (RUN_ACTIVITY, absolute)
+    quoted = (
+        "am start -n %s "
+        "-e com.termux.RUN_COMMAND_PATH /data/data/com.termux/files/usr/bin/sh "
+        "-e com.termux.RUN_COMMAND_ARGUMENTS %s "
+        "-e com.termux.RUN_COMMAND_WORKDIR /data/data/com.termux/files/home/.local/at2i "
+        "-e com.termux.RUN_COMMAND_BACKGROUND true"
+    ) % (RUN_ACTIVITY, absolute)
     return adb.run(["shell", quoted])
 
 
@@ -96,6 +102,9 @@ def main(argv):
             summary["steps"].append(step("install-termux", "fail", "apk missing, run fetch step"))
             return finish(summary)
         summary["steps"].append(step("install-termux", "ok", install_termux(apk)))
+        adb.run(["shell", "am start -n com.termux/.app.TermuxActivity"])
+        time.sleep(15)
+        summary["steps"].append(step("launch-termux", "ok", "activity started once"))
 
     for name in ("bootstrap.sh", "cpu-baseline.sh", "vulkan-probe.sh"):
         dest, size = push_device_script(name)

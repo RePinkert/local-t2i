@@ -1,0 +1,57 @@
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "host"))
+
+from at2i import report
+from at2i import spike
+
+HOST_LOG = """[I] sampling completed, taking 13.42s --- image.cpp:1038
+	Maximum resident set size (kbytes): 1832044
+"""
+
+SUMMARY = {
+    "serial": "b0b9a45b",
+    "device": {
+        "sampling_seconds": 31.5,
+        "decode_seconds": 4.2,
+        "total_seconds": 37.9,
+        "peak_rss_kb": 1832044,
+    },
+    "host_vs_device": {
+        "mae": 0.03,
+        "psnr_db": 28.4,
+        "within_tolerance": False,
+        "non_uniform_second": True,
+    },
+    "steps": [{"name": "cpu-baseline", "state": "ok", "detail": ""}],
+}
+
+
+def test_parse_host_log_reads_sampling_and_peak_rss():
+    parsed = report.parse_host_log(HOST_LOG)
+    assert parsed["sampling_seconds"] == 13.42
+    assert parsed["peak_rss_kb"] == 1832044
+
+
+def test_report_table_carries_the_measurements():
+    table = report.build(SUMMARY, report.parse_host_log(HOST_LOG))
+    assert "| 采样耗时 (s) | 31.5 |" in table
+    assert "| 主机 CPU 采样耗时 (s) | 13.42 |" in table
+    assert "| 峰值 RSS (MB) | 1789.1 |" in table
+    assert "| 像素容差内 | False |" in table
+    assert "| cpu-baseline | ok |" in table
+
+
+def test_report_survives_a_missing_measurement():
+    empty = {"serial": "x", "device": {}, "steps": []}
+    table = report.build(empty, {})
+    assert "| 采样耗时 (s) | None |" in table
+
+
+def test_launch_uses_sh_so_the_script_needs_no_shebang_or_exec_bit():
+    argv = spike.launch_termux_script("files/home/.local/at2i/bootstrap.sh")
+    command = argv.args[-1]
+    assert "RUN_COMMAND_PATH /data/data/com.termux/files/usr/bin/sh" in command
+    assert "RUN_COMMAND_ARGUMENTS /data/data/com.termux/files/home/.local/at2i/bootstrap.sh" in command
+    assert "RUN_COMMAND_WORKDIR /data/data/com.termux/files/home/.local/at2i" in command
