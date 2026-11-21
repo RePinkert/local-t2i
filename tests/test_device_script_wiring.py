@@ -15,6 +15,9 @@ if [ "$1" = "-v" ]; then
   shift
 fi
 printf '%s\\n' "$@" > "$AT2I_TIME_ARGS"
+printf '\\tCommand being timed: "%s"\\n' "$1" >&2
+printf '\\tUser time (seconds): 42.00\\n' >&2
+printf '\\tMaximum resident set size (kbytes): 1832044\\n' >&2
 exec "$@"
 """
 
@@ -84,6 +87,57 @@ def test_cpu_baseline_script_wires_the_runtime_arguments(tmp_path):
     assert args[args.index("-o") + 1].endswith("device-ref.png")
     assert time_args_file.is_file()
     assert (base / "out" / "cpu-baseline.done").is_file()
+
+
+def test_cpu_baseline_script_runs_the_real_runtime(tmp_path):
+    if not Path(BASH).is_file():
+        pytest.skip("no bash available")
+    runtime = ROOT / "tools" / "sd-win" / "sd-cli.exe"
+    model = ROOT / "models" / "checkpoints" / "stable-diffusion-v1-5-Q4_0.gguf"
+    tae = ROOT / "models" / "vae" / "diffusion_pytorch_model.safetensors"
+    lora = ROOT / "models" / "loras" / "lcm-lora-sdv1-5.safetensors"
+    if not all(path.is_file() for path in (runtime, model, tae, lora)):
+        pytest.skip("host runtime or weights are not fetched")
+    work = ROOT / "artifacts" / "device-script-test"
+    if work.exists():
+        shutil.rmtree(work, ignore_errors=True)
+    home = work / "home"
+    base = home / ".local" / "at2i"
+    binary_dir = base / "src" / "stable-diffusion.cpp" / "build" / "bin"
+    binary_dir.mkdir(parents=True)
+    for folder in ("out", "models/checkpoints", "models/vae", "models/loras"):
+        (base / folder).mkdir(parents=True, exist_ok=True)
+    for source, target in (
+        (model, base / "models" / "checkpoints" / model.name),
+        (tae, base / "models" / "vae" / tae.name),
+        (lora, base / "models" / "loras" / lora.name),
+    ):
+        try:
+            os.link(source, target)
+        except OSError:
+            shutil.copyfile(source, target)
+    prefix = work / "prefix"
+    (prefix / "bin").mkdir(parents=True)
+    (prefix / "bin" / "time").write_text(FAKE_TIME, encoding="utf-8")
+    os.chmod(prefix / "bin" / "time", 0o755)
+    wrapper = binary_dir / "sd"
+    wrapper.write_text('#!/bin/sh\nexec "%s" "$@"\n' % runtime, encoding="utf-8")
+    os.chmod(wrapper, 0o755)
+    env = dict(os.environ)
+    env["HOME"] = str(home)
+    env["PREFIX"] = str(prefix)
+    env["AT2I_SD_ARGS"] = str(work / "sd-args.txt")
+    env["AT2I_TIME_ARGS"] = str(work / "time-args.txt")
+    proc = subprocess.run([BASH, str(SCRIPT)], capture_output=True, text=True, env=env, timeout=900)
+    assert proc.returncode == 0, proc.stderr
+    produced = base / "out" / "device-ref.png"
+    assert produced.is_file()
+    assert produced.stat().st_size > 1000
+    log = (base / "out" / "device-ref.log").read_text(encoding="utf-8", errors="replace")
+    assert "sampling completed" in log
+    assert "Maximum resident set size" in log
+    assert (base / "out" / "cpu-baseline.done").is_file()
+    shutil.rmtree(work, ignore_errors=True)
 
 
 def test_thermal_script_runs_ten_images_with_rising_seeds(tmp_path):
