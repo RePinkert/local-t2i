@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 def row(label, *values):
-    cells = [label] + [str(value) for value in values]
+    cells = [str(label)] + [str(value) for value in values]
     return "| %s |" % " | ".join(cells)
 
 
@@ -41,6 +41,21 @@ def build(summary, host_log, verdict=None):
     lines.append("| --- | --- | --- |")
     for entry in summary.get("steps", []):
         lines.append(row(entry.get("name"), entry.get("state"), entry.get("detail", "")))
+    thermal = summary.get("thermal", {})
+    iterations = thermal.get("iterations", [])
+    if iterations:
+        lines.append("")
+        lines.append("| 连图序号 | 耗时 (s) |")
+        lines.append("| --- | --- |")
+        for item in iterations:
+            lines.append(row(item.get("iteration"), round(item.get("ms", 0) / 1000.0, 2)))
+        series = thermal.get("temperature_series", [])
+        if series:
+            lines.append("")
+            lines.append("| 采样时刻 | 电池温度 (C) |")
+            lines.append("| --- | --- |")
+            for item in series:
+                lines.append(row(item.get("at"), item.get("temperature_c")))
     if verdict:
         lines.append("")
         lines.append("| 判定 | 值 |")

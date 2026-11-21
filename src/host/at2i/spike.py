@@ -198,7 +198,7 @@ def run_background_kill_test(timeout_s=1800):
 
 
 def pull_device_logs():
-    for name in ("build.log", "apt.log", "device-ref.log", "thermal.log"):
+    for name in ("build.log", "apt.log", "smoke.log", "smoke2.log", "device-ref.log", "thermal.log"):
         text = pull_log("%s/out/%s" % (APP_HOME, name))
         if not text.strip():
             continue

@@ -43,6 +43,24 @@ def test_report_table_carries_the_measurements():
     assert "| cpu-baseline | ok |" in table
 
 
+def test_report_lists_the_thermal_drift_when_it_was_measured():
+    summary = {
+        "serial": "b0b9a45b",
+        "device": {"total_seconds": 45.0},
+        "steps": [],
+        "thermal": {
+            "iterations": [{"iteration": 1, "ms": 41000}, {"iteration": 10, "ms": 52000}],
+            "temperature_series": [{"at": "07:40:00", "temperature_c": 31.8}],
+        },
+    }
+    table = report.build(summary, {})
+    assert "| 连图序号 | 耗时 (s) |" in table
+    assert "| 1 | 41.0 |" in table
+    assert "| 10 | 52.0 |" in table
+    assert "| 电池温度 (C) |" in table
+    assert "| 07:40:00 | 31.8 |" in table
+
+
 def test_report_survives_a_missing_measurement():
     empty = {"serial": "x", "device": {}, "steps": []}
     table = report.build(empty, {})
