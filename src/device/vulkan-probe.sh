@@ -1,0 +1,44 @@
+set -e
+BASE="$HOME/.local/at2i"
+BIN="$BASE/stable-diffusion.cpp/build-vk/bin"
+SD="$BIN/sd"
+if [ ! -x "$SD" ]; then
+  SD="$BIN/sd-cli"
+fi
+MODEL="$BASE/models/checkpoints/stable-diffusion-v1-5-Q4_0.gguf"
+TAE="$BASE/models/vae/diffusion_pytorch_model.safetensors"
+LORAS="$BASE/models/loras"
+OUT="$BASE/out"
+mkdir -p "$OUT"
+rm -f "$OUT/vulkan-devices.log" "$OUT/vulkan-ref.png" "$OUT/vulkan-ref.log" "$OUT/vulkan-probe.done"
+"$SD" --list-devices > "$OUT/vulkan-devices.log" 2>&1 || true
+if "$SD" \
+  -m "$MODEL" \
+  --taesd "$TAE" \
+  --lora-model-dir "$LORAS" \
+  -p "a lovely cat<lora:lcm-lora-sdv1-5:1>" \
+  --steps 4 \
+  --cfg-scale 1 \
+  -s 42 \
+  -W 512 \
+  -H 512 \
+  --backend vulkan \
+  -o "$OUT/vulkan-ref.png" \
+  -v > "$OUT/vulkan-ref.log" 2>&1; then
+  echo "vulkan run finished" >> "$OUT/vulkan-ref.log"
+else
+  echo "vulkan run failed, retrying with the build default backend" >> "$OUT/vulkan-ref.log"
+  "$SD" \
+    -m "$MODEL" \
+    --taesd "$TAE" \
+    --lora-model-dir "$LORAS" \
+    -p "a lovely cat<lora:lcm-lora-sdv1-5:1>" \
+    --steps 4 \
+    --cfg-scale 1 \
+    -s 42 \
+    -W 512 \
+    -H 512 \
+    -o "$OUT/vulkan-ref.png" \
+    -v > "$OUT/vulkan-default.log" 2>&1 || true
+fi
+touch "$OUT/vulkan-probe.done"

@@ -1,0 +1,73 @@
+import argparse
+import base64
+import subprocess
+import sys
+from pathlib import Path
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from at2i import adb
+else:
+    from . import adb
+
+APP = "com.termux"
+HOME = "files/home/.local/at2i"
+
+
+def run_as_argv(command):
+    quoted = "run-as %s sh -c '%s'" % (APP, command)
+    return [str(adb.ADB), "shell", quoted]
+
+
+def run_as(command, stdin=None):
+    return subprocess.run(
+        run_as_argv(command),
+        stdin=stdin,
+        capture_output=True,
+        env=adb.env(),
+    )
+
+
+def push_file(source, dest_rel):
+    source_path = Path(source)
+    with open(source_path, "rb") as handle:
+        proc = run_as("cat > %s" % dest_rel, stdin=handle)
+    if proc.returncode != 0:
+        raise RuntimeError("push failed for %s: %s" % (source, proc.stderr.decode("utf-8", "replace")))
+    size = run_as("wc -c < %s" % dest_rel).stdout.decode("utf-8", "replace").strip()
+    return size
+
+
+def pull_file(dest_rel, local_path):
+    proc = run_as("base64 %s" % dest_rel)
+    if proc.returncode != 0:
+        raise RuntimeError("pull failed for %s: %s" % (dest_rel, proc.stderr.decode("utf-8", "replace")))
+    payload = base64.b64decode(proc.stdout)
+    target = Path(local_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(payload)
+    return len(payload)
+
+
+def exists(dest_rel):
+    proc = run_as("test -f %s && echo yes || echo no" % dest_rel)
+    return proc.stdout.decode("utf-8", "replace").strip().endswith("yes")
+
+
+def mkdirs(dest_rel):
+    run_as("mkdir -p %s" % dest_rel)
+
+
+def main(argv):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--source", required=True)
+    parser.add_argument("--dest", required=True)
+    args = parser.parse_args(argv)
+    adb.authorized_serial()
+    size = push_file(args.source, args.dest)
+    print("pushed %s -> %s (%s bytes)" % (args.source, args.dest, size))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
