@@ -60,18 +60,30 @@ powershell -File scripts\conclude.ps1
 
 `report\spike.md` 是实测表，`report\verdict.json` 是判定：后端取 cpu 还是 vulkan、载体取 termux 还是 apk、设备端到底可不可行。判定规则写在代码里（`src\host\at2i\verdict.py`），不靠人读文档判断。
 
+## 局域网里用起来
+
+设备侧服务（Termux 里的 `serve.py`）在设备上监听，局域网里任何客户端都能调：
+
+```powershell
+powershell -File scripts\serve-device.ps1 -Host 100.78.146.50 -Token YOUR-TOKEN
+```
+
 ## 已经量到的东西
 
 | 项 | 值 | 来源 |
 | --- | --- | --- |
-| 主机 CPU 参考 | 4 步 / 512×512 / LCM-LoRA / TAESD = 3.18 s/step，采样 13.4 s，总 15.6 s | `artifacts\host\host-ref.log` |
+| 主机 CPU 参考 | 4 步 / 512x512 / LCM-LoRA / TAESD = 3.18 s/step，采样 13.4 s，总 15.6 s | `artifacts\host\host-ref.log` |
 | 主机峰值内存 | UNet 参数 1.40 GB + 计算缓冲 126 MB + clip 235 MB | 同上 |
 | 权重 | SD1.5-Q4_0 GGUF 1.67 GB（自带文本编码器，无需单独 clip）+ TAESD 9.3 MB + LCM-LoRA 128 MB | `models\models.manifest.json` |
-| 设备 | 小米 Pad 8 Pro（骁龙 8 Elite / Adreno 840），USB 已连，等待平板上确认「允许 USB 调试」 | `artifacts\autorun.log` |
-| 整条链路 | 用假安卓彩排跑通：编译 → 推权重 → CPU 基线 → 热节流 → Vulkan 探针 → 切后台存活 → 结论表 | `scripts\rehearse-spike.ps1` |
-| 设备脚本 × 真运行时 | 设备脚本原样跑通真 `sd-cli.exe` + 真权重（1.67 GB GGUF + TAESD + LCM-LoRA）出图 | `tests\test_device_script_wiring.py` |
+| 设备 | 小米 Pad 8 Pro（骁龙 8 Elite SM8750P / Adreno 830 / Android 17 / 8 核 / 统一内存） | `artifacts\spike\doctor.json` |
+| 设备 CPU 出图 | 4 步 / 512x512 = **39.56 s/step**，sd-cli 实测 RSS 1.75 GB 与 1.87 GB | `artifacts\spike\device-ref.log` |
+| 像素一致性 | 设备与主机同 seed 同 prompt 的图 **MAE 0.0061**（阈值 0.0078） | `artifacts\spike\summary.json` |
+| 热节流 | 连续 10 张，单图 25.6 s 升到 29.0 s，电池 **38.7 升到 39.6 摄氏度** | `artifacts\spike\thermal.log`、`thermal-temp.json` |
+| Vulkan | **不可用**：`createComputePipeline: ErrorUnknown`（驱动编不出 ggml 的 f16 matvec 着色器，四组逃生开关全试过） | `artifacts\spike\vulkan-ref.log` |
+| 后台存活 | 切到后台后生成继续跑完，退出记录里**没有一次系统杀进程**（全是重装造成的 `PACKAGE UPDATED`） | `artifacts\spike\summary.json` |
+| 局域网 | PC 经 mesh 直接访问平板上的 HTTP 服务（HTTP 200） | `artifacts\spike\summary.json` |
 
-平板上的数还没量到：设备需要人在屏上点一次授权才能继续。
+结论：**载体用 Termux（run-as 驱动，不需要 APK 工具链），后端用 CPU（这台机器的 GPU 驱动不行），局域网触发成立**。
 
 ## 权重
 

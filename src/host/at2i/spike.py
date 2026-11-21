@@ -197,8 +197,11 @@ def device_process_alive():
     if proc.returncode != 0:
         return None
     for line in proc.stdout.decode("utf-8", "replace").splitlines():
-        stripped = line.strip()
-        if stripped.endswith("/sd") or stripped.endswith("/sd-cli"):
+        parts = line.split()
+        if not parts:
+            continue
+        name = parts[-1]
+        if name in ("sd", "sd-cli"):
             return True
     return False
 
