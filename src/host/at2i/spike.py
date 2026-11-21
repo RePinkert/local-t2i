@@ -77,7 +77,7 @@ def install_termux(apk_path, replace=False):
         if not replace:
             raise RuntimeError(
                 "a termux signed with another key is already installed, "
-                "rerun with --replace-termux to uninstall it"
+                "rerun with scripts\\spike.ps1 --replace-termux to uninstall it"
             )
         adb.run(["uninstall", "com.termux"], timeout=300)
         proc = adb.run(["install", "-g", str(apk_path)], timeout=600)
