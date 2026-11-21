@@ -67,7 +67,9 @@ powershell -File scripts\conclude.ps1
 | 主机 CPU 参考 | 4 步 / 512×512 / LCM-LoRA / TAESD = 3.18 s/step，采样 13.4 s，总 15.6 s | `artifacts\host\host-ref.log` |
 | 主机峰值内存 | UNet 参数 1.40 GB + 计算缓冲 126 MB + clip 235 MB | 同上 |
 | 权重 | SD1.5-Q4_0 GGUF 1.67 GB（自带文本编码器，无需单独 clip）+ TAESD 9.3 MB + LCM-LoRA 128 MB | `models\models.manifest.json` |
-| 设备 | 小米 Pad 8 Pro，USB 已连，等待平板上确认「允许 USB 调试」 | `artifacts\adb-watch.log` |
+| 设备 | 小米 Pad 8 Pro（骁龙 8 Elite / Adreno 840），USB 已连，等待平板上确认「允许 USB 调试」 | `artifacts\autorun.log` |
+| 整条链路 | 用假安卓彩排跑通：编译 → 推权重 → CPU 基线 → 热节流 → Vulkan 探针 → 切后台存活 → 结论表 | `scripts\rehearse-spike.ps1` |
+| 设备脚本 × 真运行时 | 设备脚本原样跑通真 `sd-cli.exe` + 真权重（1.67 GB GGUF + TAESD + LCM-LoRA）出图 | `tests\test_device_script_wiring.py` |
 
 平板上的数还没量到：设备需要人在屏上点一次授权才能继续。
 
