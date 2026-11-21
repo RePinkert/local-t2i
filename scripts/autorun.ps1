@@ -1,4 +1,4 @@
-param([int]$Minutes = 360, [switch]$RunSpike)
+param([int]$Minutes = 360, [switch]$RunSpike, [int]$RestartMinutes = 30)
 $ErrorActionPreference = 'Continue'
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $wrapper = Join-Path $root 'scripts\adb.ps1'
@@ -41,7 +41,7 @@ while ((Get-Date) -lt $deadline) {
         }
         exit 0
     }
-    if (((Get-Date) - $lastRestart).TotalMinutes -ge 4) {
+    if (((Get-Date) - $lastRestart).TotalMinutes -ge $RestartMinutes) {
         $lastRestart = Get-Date
         Invoke-Adb @('kill-server') 30 | Out-Null
         Start-Sleep -Seconds 3
