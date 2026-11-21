@@ -33,6 +33,63 @@ def normalize_text(data):
     return data.replace(b"\r\n", b"\n")
 
 
+def device_size(dest_rel):
+    proc = run_as("wc -c < %s 2>/dev/null" % dest_rel)
+    text = proc.stdout.decode("utf-8", "replace").strip()
+    parts = text.split()
+    if not parts:
+        return 0
+    try:
+        return int(parts[0])
+    except ValueError:
+        return 0
+
+
+def device_sha256(dest_rel):
+    proc = run_as("sha256sum %s" % dest_rel)
+    parts = proc.stdout.decode("utf-8", "replace").split()
+    return parts[0].lower() if parts else ""
+
+
+def resume_offset(existing, total):
+    if existing < 0 or existing > total:
+        return 0
+    return existing
+
+
+def chunk_plan(total, offset, chunk_size):
+    plan = []
+    position = offset
+    while position < total:
+        size = min(chunk_size, total - position)
+        plan.append((position, size))
+        position += size
+    return plan
+
+
+def push_file_resumable(source, dest_rel, chunk_size=64 * 1024 * 1024, text=False):
+    source_path = Path(source)
+    total = source_path.stat().st_size
+    offset = resume_offset(device_size(dest_rel), total)
+    if offset == total:
+        return total, True
+    with open(source_path, "rb") as handle:
+        handle.seek(offset)
+        while offset < total:
+            chunk = handle.read(chunk_size)
+            if not chunk:
+                break
+            payload = normalize_text(chunk) if text else chunk
+            proc = run_as("cat >> %s" % dest_rel, stdin=io.BytesIO(payload))
+            if proc.returncode != 0:
+                raise RuntimeError(
+                    "push failed for %s at offset %d: %s"
+                    % (source, offset, proc.stderr.decode("utf-8", "replace"))
+                )
+            offset += len(payload)
+    return offset, offset == total
+
+
 def push_file(source, dest_rel, text=False):
     source_path = Path(source)
     if text:

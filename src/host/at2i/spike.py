@@ -191,8 +191,8 @@ def main(argv):
 
     source_zip = ROOT / "tools" / "sd-cpp-src.zip"
     if source_zip.is_file():
-        size = push.push_file(source_zip, "%s/sd-cpp-src.zip" % APP_HOME)
-        summary["steps"].append(step("push-sd-cpp-src", "ok", "%s bytes" % size))
+        size, complete = push.push_file_resumable(source_zip, "%s/sd-cpp-src.zip" % APP_HOME)
+        summary["steps"].append(step("push-sd-cpp-src", "ok" if complete else "fail", "%s bytes" % size))
     else:
         summary["steps"].append(step("push-sd-cpp-src", "fail", "archive missing under tools"))
 
@@ -211,6 +211,8 @@ def main(argv):
     summary["steps"].append(step("bootstrap", "ok"))
 
     if not args.skip_weights:
+        manifest = json.loads((ROOT / "models" / "models.manifest.json").read_text(encoding="utf-8"))
+        expected = {entry["id"]: entry for entry in manifest["entries"]}
         weights = [
             ("models/checkpoints/stable-diffusion-v1-5-Q4_0.gguf", "sd15-q4-0-gguf"),
             ("models/vae/diffusion_pytorch_model.safetensors", "taesd"),
@@ -221,8 +223,23 @@ def main(argv):
             if not source.is_file():
                 summary["steps"].append(step("weight-%s" % model_id, "fail", "missing on host"))
                 continue
-            size = push.push_file(source, "%s/%s" % (APP_HOME, dest_rel))
-            summary["steps"].append(step("weight-%s" % model_id, "ok", "%s bytes" % size))
+            size, complete = push.push_file_resumable(source, "%s/%s" % (APP_HOME, dest_rel))
+            digest = push.device_sha256("%s/%s" % (APP_HOME, dest_rel))
+            want = expected.get(model_id, {}).get("sha256", "")
+            matched = bool(want) and digest == want
+            summary["steps"].append(
+                step(
+                    "weight-%s" % model_id,
+                    "ok" if complete and matched else "fail",
+                    "%s bytes sha256 %s" % (size, "match" if matched else digest or "missing"),
+                )
+            )
+            summary.setdefault("weights", {})[model_id] = {
+                "bytes": size,
+                "sha256_on_device": digest,
+                "sha256_expected": want,
+                "matched": matched,
+            }
 
     started, launch_output = launch_and_confirm("cpu-baseline.sh")
     summary["steps"].append(step("cpu-baseline", "run" if started else "fail", launch_output[:200]))
