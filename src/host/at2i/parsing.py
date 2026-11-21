@@ -2,9 +2,9 @@ import re
 
 REASON_RE = re.compile(r"reason=(\d+)\s*\(([^)]*)\)")
 SUBREASON_RE = re.compile(r"subreason=(\d+)")
-TIMESTAMP_RE = re.compile(r"timestamp=([0-9]{4}-[0-9]{2}-[0-9]{2}(?:[ ][0-9:]+)?)")
+TIMESTAMP_RE = re.compile(r"timestamp=([0-9]{4}-[0-9]{2}-[0-9]{2}(?:[ ][0-9:]+)?(?:\.[0-9]+)?)")
 DESCRIPTION_RE = re.compile(r"description=(.*)")
-PNAME_RE = re.compile(r"pname=([^ \n]+)")
+PNAME_RE = re.compile(r"(?:pname|process)=([^ \n]+)")
 
 
 def parse_devices(text):
@@ -193,6 +193,8 @@ def parse_exit_info(text, package):
         pname = PNAME_RE.search(block)
         if pname:
             entry["pname"] = pname.group(1)
+        if package and entry.get("pname") and entry["pname"] != package:
+            continue
         if len(entry) > 1:
             entries.append(entry)
     return entries

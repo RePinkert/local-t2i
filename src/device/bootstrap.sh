@@ -6,7 +6,7 @@ fi
 if [ -d /data/data/com.termux/files/usr/bin ]; then
   PREFIX=/data/data/com.termux/files/usr
   PATH="$PREFIX/bin:$PATH"
-  export PATH
+  export PREFIX PATH
 fi
 BASE="${AT2I_BASE:-}"
 if [ -z "$BASE" ]; then
@@ -23,8 +23,8 @@ mkdir -p "$BASE/out" "$BASE/models/checkpoints" "$BASE/models/vae" "$BASE/models
 rm -f "$BASE/out/bootstrap.done" "$BASE/out/vulkan-enabled"
 touch "$BASE/out/bootstrap.sh.started"
 apt update -y > "$BASE/out/apt.log" 2>&1 || true
-apt install -y clang cmake ninja git python time unzip >> "$BASE/out/apt.log" 2>&1 || true
-apt install -y vulkan-headers shaderc vulkan-loader-android >> "$BASE/out/apt.log" 2>&1 || true
+apt install -y libc++ clang cmake ninja git python time unzip >> "$BASE/out/apt.log" 2>&1 || true
+apt install -y vulkan-headers shaderc spirv-headers spirv-tools vulkan-loader-android >> "$BASE/out/apt.log" 2>&1 || true
 if [ ! -d "$SRC" ]; then
   rm -rf "$BASE/src/stable-diffusion.cpp-master"
   unzip -q "$BASE/sd-cpp-src.zip" -d "$BASE/src"
@@ -33,12 +33,12 @@ fi
 cd "$SRC"
 configure_vulkan() {
   rm -rf build
-  cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSD_VULKAN=ON >> "$BASE/out/build.log" 2>&1 || return 1
+  cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_VERSION=24 -DSD_VULKAN=ON >> "$BASE/out/build.log" 2>&1 || return 1
   return 0
 }
 configure_cpu() {
   rm -rf build
-  cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release >> "$BASE/out/build.log" 2>&1 || return 1
+  cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_VERSION=24 >> "$BASE/out/build.log" 2>&1 || return 1
   return 0
 }
 if configure_vulkan; then

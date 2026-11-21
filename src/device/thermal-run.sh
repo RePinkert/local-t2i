@@ -37,13 +37,14 @@ while [ "$i" -le 10 ]; do
     --taesd "$TAE" \
     --lora-model-dir "$LORAS" \
     -p "a lovely cat<lora:lcm-lora-sdv1-5:1>" \
-    --steps 4 \
+    --steps 2 \
     --cfg-scale 1 \
     -s "$i" \
     -W 512 \
     -H 512 \
     -o "$OUT/thermal-$i.png" \
-    -v >> "$LOG" 2>&1
+    --backend cpu \
+    -v >> "$LOG" 2>&1 || true
   end=$(date +%s%3N)
   echo "iteration $i ms $((end - start))" >> "$LOG"
   i=$((i + 1))

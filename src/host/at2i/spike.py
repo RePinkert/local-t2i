@@ -183,7 +183,11 @@ def run_thermal_loop(timeout_s=3600):
     iterations = []
     for line in log_text.splitlines():
         parts = line.split()
-        if len(parts) == 4 and parts[0] == "iteration":
+        if len(parts) >= 4 and parts[0] == "iteration" and parts[2] == "ms":
+            try:
+                iterations.append({"index": int(parts[1]), "ms": int(parts[3])})
+            except ValueError:
+                continue
             iterations.append({"iteration": int(parts[1]), "ms": int(parts[3])})
     return done, iterations, series
 
