@@ -35,16 +35,19 @@ def step(name, state, detail=""):
     return {"name": name, "state": state, "detail": detail}
 
 
-def launch_termux_script(script_rel, activity=RUN_ACTIVITY):
+def launch_command(script_rel, activity=RUN_ACTIVITY):
     absolute = "/data/data/com.termux/" + script_rel
-    quoted = (
+    return (
         "am start -n %s "
         "-e com.termux.RUN_COMMAND_PATH /data/data/com.termux/files/usr/bin/sh "
         "-e com.termux.RUN_COMMAND_ARGUMENTS %s "
         "-e com.termux.RUN_COMMAND_WORKDIR /data/data/com.termux/files/home/.local/at2i "
         "-e com.termux.RUN_COMMAND_BACKGROUND true"
     ) % (activity, absolute)
-    return adb.run(["shell", quoted])
+
+
+def launch_termux_script(script_rel, activity=RUN_ACTIVITY):
+    return adb.run(["shell", launch_command(script_rel, activity)])
 
 
 def launch_and_confirm(script_name, timeout_s=120):

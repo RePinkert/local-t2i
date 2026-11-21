@@ -136,6 +136,14 @@ def main(argv):
     if argv[0] == "install":
         sys.stdout.write("Success\n")
         return 0
+    if argv[0] == "keygen":
+        target = argv[1] if len(argv) > 1 else ""
+        if target:
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(target, "w") as handle:
+                handle.write("fake-key")
+        sys.stdout.write("fake-key generated\n")
+        return 0
     if argv[0] == "shell":
         command = argv[1] if len(argv) > 1 else ""
         for marker in ("cat >> ", "cat > "):

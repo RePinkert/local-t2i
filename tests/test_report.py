@@ -81,8 +81,7 @@ def test_report_lists_the_device_facts_when_they_are_known():
 
 
 def test_launch_uses_sh_so_the_script_needs_no_shebang_or_exec_bit():
-    argv = spike.launch_termux_script("files/home/.local/at2i/bootstrap.sh")
-    command = argv.args[-1]
+    command = spike.launch_command("files/home/.local/at2i/bootstrap.sh")
     assert "RUN_COMMAND_PATH /data/data/com.termux/files/usr/bin/sh" in command
     assert "RUN_COMMAND_ARGUMENTS /data/data/com.termux/files/home/.local/at2i/bootstrap.sh" in command
     assert "RUN_COMMAND_WORKDIR /data/data/com.termux/files/home/.local/at2i" in command
