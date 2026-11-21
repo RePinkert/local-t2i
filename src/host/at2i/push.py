@@ -1,5 +1,6 @@
 import argparse
 import base64
+import io
 import subprocess
 import sys
 from pathlib import Path
@@ -28,10 +29,19 @@ def run_as(command, stdin=None):
     )
 
 
-def push_file(source, dest_rel):
+def normalize_text(data):
+    return data.replace(b"\r\n", b"\n")
+
+
+def push_file(source, dest_rel, text=False):
     source_path = Path(source)
-    with open(source_path, "rb") as handle:
-        proc = run_as("cat > %s" % dest_rel, stdin=handle)
+    if text:
+        with open(source_path, "rb") as handle:
+            payload = normalize_text(handle.read())
+        proc = run_as("cat > %s" % dest_rel, stdin=io.BytesIO(payload))
+    else:
+        with open(source_path, "rb") as handle:
+            proc = run_as("cat > %s" % dest_rel, stdin=handle)
     if proc.returncode != 0:
         raise RuntimeError("push failed for %s: %s" % (source, proc.stderr.decode("utf-8", "replace")))
     size = run_as("wc -c < %s" % dest_rel).stdout.decode("utf-8", "replace").strip()

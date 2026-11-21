@@ -78,7 +78,7 @@ def wait_for_termux_home(timeout_s=180):
 def push_device_script(name):
     source = ROOT / "src" / "device" / name
     dest = "%s/%s" % (APP_HOME, name)
-    size = push.push_file(source, dest)
+    size = push.push_file(source, dest, text=True)
     return dest, size
 
 

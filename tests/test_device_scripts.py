@@ -1,0 +1,37 @@
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "host"))
+
+import pytest
+
+from at2i import push
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = sorted((ROOT / "src" / "device").glob("*.sh"))
+BASH = shutil.which("bash") or r"C:\Program Files\Git\bin\bash.exe"
+
+
+def test_there_are_device_scripts_to_check():
+    assert SCRIPTS
+
+
+@pytest.mark.parametrize("script", SCRIPTS, ids=lambda item: item.name)
+def test_device_script_parses_as_shell(script):
+    if not Path(BASH).is_file():
+        pytest.skip("no bash available")
+    proc = subprocess.run([BASH, "-n", str(script)], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize("script", SCRIPTS, ids=lambda item: item.name)
+def test_device_script_survives_a_crlf_checkout(script):
+    payload = script.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+    assert b"\r" in payload
+    assert b"\r" not in push.normalize_text(payload)
+
+
+def test_normalize_text_keeps_lf_only():
+    assert push.normalize_text(b"a\r\nb\n") == b"a\nb\n"
