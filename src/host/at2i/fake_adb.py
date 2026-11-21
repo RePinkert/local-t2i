@@ -20,10 +20,51 @@ def app_home():
     return APP_HOME
 
 
+def canned(command):
+    stripped = command.strip()
+    if stripped == "getprop":
+        return (
+            "[ro.product.model]: [Xiaomi Pad 8 Pro]\n"
+            "[ro.soc.model]: [Qualcomm Snapdragon 8 Elite]\n"
+            "[ro.build.version.release]: [15]\n"
+            "[ro.build.version.sdk]: [35]\n"
+            "[ro.product.cpu.abi]: [arm64-v8a]\n"
+        )
+    if stripped == "free -m":
+        return (
+            "              total        used        free      shared  buff/cache   available\n"
+            "Mem:        11811        3124        4102          12        4585        8012\n"
+        )
+    if stripped == "df -h /data":
+        return (
+            "Filesystem      Size  Used Avail Use% Mounted on\n"
+            "/dev/block/dm-9  111G   18G   93G  17% /data\n"
+        )
+    if "df -h /data" in stripped:
+        return (
+            "Filesystem      Size  Used Avail Use% Mounted on\n"
+            "/dev/block/dm-9  111G   18G   93G  17% /data\n"
+            "8\n"
+            "              total        used        free      shared  buff/cache   available\n"
+            "Mem:        11811        3124        4102          12        4585        8012\n"
+        )
+    if "dumpsys battery" in stripped:
+        return "  level: 80\n  temperature: 318\n  technology: Li-ion\n"
+    if "dumpsys SurfaceFlinger" in stripped:
+        return "  GLES: Qualcomm, Adreno (TM) 840, OpenGL ES 3.2 V@0710 (0x00008000)\n"
+    if "dumpsys activity exit-info" in stripped:
+        return "  ApplicationExitInfo #0:\n      reason=4 (LOW_MEMORY)\n      pname=com.termux\n"
+    return None
+
+
 def run_shell(command):
     if command.startswith("run-as com.termux sh -c '"):
         inner = command[len("run-as com.termux sh -c '"):].rstrip("'")
         app_home()
+        answer = canned(inner)
+        if answer is not None:
+            sys.stdout.write(answer)
+            return 0
         env = dict(os.environ)
         env["HOME"] = HOME
         proc = subprocess.run([SHELL, "-c", inner], capture_output=True, cwd=HOME, env=env)
@@ -76,29 +117,9 @@ def run_shell(command):
                     handle.write("[I] generate_image completed in 7.00s\n")
         sys.stdout.write("Starting: Intent { act=com.termux.app.RUN_COMMAND }\n")
         return 0
-    if "dumpsys battery" in command:
-        sys.stdout.write("  level: 80\n  temperature: 318\n  technology: Li-ion\n")
-        return 0
-    if "dumpsys SurfaceFlinger" in command:
-        sys.stdout.write("  GLES: Qualcomm, Adreno (TM) 840, OpenGL ES 3.2 V@0710 (0x00008000)\n")
-        return 0
-    if command.strip() == "getprop":
-        sys.stdout.write("[ro.product.model]: [Xiaomi Pad 8 Pro]\n")
-        sys.stdout.write("[ro.soc.model]: [Qualcomm Snapdragon 8 Elite]\n")
-        sys.stdout.write("[ro.build.version.release]: [15]\n")
-        sys.stdout.write("[ro.build.version.sdk]: [35]\n")
-        sys.stdout.write("[ro.product.cpu.abi]: [arm64-v8a]\n")
-        return 0
-    if command.strip() == "free -m":
-        sys.stdout.write("              total        used        free      shared  buff/cache   available\n")
-        sys.stdout.write("Mem:        11811        3124        4102          12        4585        8012\n")
-        return 0
-    if command.strip() == "df -h /data":
-        sys.stdout.write("Filesystem      Size  Used Avail Use% Mounted on\n")
-        sys.stdout.write("/dev/block/dm-9  111G   18G   93G  17% /data\n")
-        return 0
-    if "dumpsys activity exit-info" in command:
-        sys.stdout.write("  ApplicationExitInfo #0:\n      reason=4 (LOW_MEMORY)\n      pname=com.termux\n")
+    answer = canned(command)
+    if answer is not None:
+        sys.stdout.write(answer)
         return 0
     if "input keyevent" in command:
         return 0

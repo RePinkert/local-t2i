@@ -205,6 +205,17 @@ def pull_device_logs():
         (ARTIFACTS / name).write_text(text, encoding="utf-8", errors="replace")
 
 
+BUILD_ALLOWANCE_BYTES = 2 * 1024 ** 3
+
+
+def weights_bytes(manifest, model_ids):
+    total = 0
+    for entry in manifest["entries"]:
+        if entry["id"] in model_ids:
+            total += int(entry.get("size_bytes", 0))
+    return total
+
+
 def main(argv):
     parser = argparse.ArgumentParser()
     parser.add_argument("--skip-install", action="store_true")
@@ -255,8 +266,29 @@ def main(argv):
         summary["steps"].append(step("push-sd-cpp-src", "fail", "archive missing under tools"))
 
     facts = push.run_as("df -h /data; nproc; free -m")
-    (ARTIFACTS / "device-facts.txt").write_text(facts.stdout.decode("utf-8", "replace"), encoding="utf-8")
+    facts_text = facts.stdout.decode("utf-8", "replace")
+    (ARTIFACTS / "device-facts.txt").write_text(facts_text, encoding="utf-8")
     summary["steps"].append(step("preflight", "ok", "facts written"))
+
+    manifest = json.loads((ROOT / "models" / "models.manifest.json").read_text(encoding="utf-8"))
+    wanted = ("sd15-q4-0-gguf", "taesd", "lcm-lora-sdv1-5")
+    required = weights_bytes(manifest, wanted) + BUILD_ALLOWANCE_BYTES
+    avail = parsing.parse_df_avail_bytes(facts_text)
+    summary["space"] = {
+        "required_bytes": required,
+        "available_bytes": avail,
+        "weights_bytes": weights_bytes(manifest, wanted),
+    }
+    if avail is not None and avail < required:
+        summary["steps"].append(
+            step(
+                "space",
+                "fail",
+                "device has %s bytes free, needs %s" % (avail, required),
+            )
+        )
+        return finish(summary)
+    summary["steps"].append(step("space", "ok", "need %s bytes, free %s" % (required, avail)))
 
     device_record = doctor.collect(adb.shell)
     doctor.validate(device_record)
@@ -274,7 +306,6 @@ def main(argv):
     summary["steps"].append(step("device-facts", "ok", str(summary["device_facts"]["gpu"])))
 
     if not args.skip_weights:
-        manifest = json.loads((ROOT / "models" / "models.manifest.json").read_text(encoding="utf-8"))
         expected = {entry["id"]: entry for entry in manifest["entries"]}
         weights = [
             ("models/checkpoints/stable-diffusion-v1-5-Q4_0.gguf", "sd15-q4-0-gguf"),

@@ -84,6 +84,24 @@ def parse_df_h(text, mount="/data"):
     return fallback
 
 
+def parse_df_avail_bytes(text):
+    values = parse_df_h(text)
+    raw = values.get("avail")
+    if not raw:
+        return None
+    raw = raw.strip()
+    units = {"K": 1024, "M": 1024 ** 2, "G": 1024 ** 3, "T": 1024 ** 4}
+    if raw and raw[-1].upper() in units:
+        try:
+            return int(float(raw[:-1]) * units[raw[-1].upper()])
+        except ValueError:
+            return None
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
 def parse_battery(text):
     out = {}
     for line in text.splitlines():

@@ -121,6 +121,9 @@ def test_spike_runs_end_to_end_against_a_fake_tablet(tmp_path, monkeypatch):
     assert summary["device_facts"]["gpu"] is not None
     order = [entry["name"] for entry in summary["steps"]]
     assert order.index("weight-sd15-q4-0-gguf") < order.index("bootstrap")
+    states = {entry["name"]: entry["state"] for entry in summary["steps"]}
+    assert states["space"] == "ok"
+    assert summary["space"]["available_bytes"] == 93 * 1024 ** 3
 
 
 def test_spike_measures_the_vulkan_backend_when_the_device_built_it(tmp_path, monkeypatch):
