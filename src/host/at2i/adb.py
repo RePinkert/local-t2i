@@ -6,6 +6,7 @@ ROOT = Path(__file__).resolve().parents[3]
 ADB = ROOT / "tools" / "platform-tools" / "adb.exe"
 COMMAND = [str(ADB)]
 TMP = ROOT / "artifacts" / "tmp"
+HOME = ROOT / "artifacts" / "adbhome"
 
 
 class AdbError(RuntimeError):
@@ -14,10 +15,34 @@ class AdbError(RuntimeError):
 
 def env():
     TMP.mkdir(parents=True, exist_ok=True)
+    HOME.mkdir(parents=True, exist_ok=True)
     merged = dict(os.environ)
     merged["TEMP"] = str(TMP)
     merged["TMP"] = str(TMP)
+    merged["HOME"] = str(HOME)
+    merged["ANDROID_SDK_HOME"] = str(HOME)
+    merged["ANDROID_USER_HOME"] = str(HOME)
+    merged["USERPROFILE"] = str(HOME)
     return merged
+
+
+def key_path():
+    return HOME / ".android" / "adbkey"
+
+
+def ensure_key():
+    path = key_path()
+    if path.is_file():
+        return path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.run(
+        [*COMMAND, "keygen", str(path)],
+        capture_output=True,
+        env=env(),
+    )
+    if not path.is_file():
+        raise AdbError("adb key generation failed: %s" % proc.stderr.decode("utf-8", "replace"))
+    return path
 
 
 def run(args, timeout=180):
@@ -42,6 +67,7 @@ def shell(command, timeout=180):
 
 
 def devices():
+    ensure_key()
     out = []
     for line in run(["devices"]).stdout.splitlines()[1:]:
         parts = line.split()
