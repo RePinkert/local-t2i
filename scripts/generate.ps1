@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)][string]$Prompt,
-    [string]$Host = '100.78.146.50',
+    [string]$Device = '100.78.146.50',
     [int]$Port = 8081,
     [string]$Token = '',
     [int]$Steps = 4,
@@ -20,7 +20,7 @@ import sys
 sys.path.insert(0, r'$root\src\host')
 from at2i import client
 body, answer = client.generate(
-    '$Host',
+    '$Device',
     '''$Prompt''',
     token='$Token',
     steps=$Steps,

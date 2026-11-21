@@ -10,9 +10,10 @@ from pathlib import Path
 TOKEN_PATH = Path.home() / ".config" / "at2i" / "token"
 
 
-def token():
-    if TOKEN_PATH.is_file():
-        return TOKEN_PATH.read_text(encoding="utf-8").strip()
+def read_token(path):
+    candidate = Path(path)
+    if candidate.is_file():
+        return candidate.read_text(encoding="utf-8").strip()
     return ""
 
 
@@ -157,9 +158,10 @@ def main(argv):
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=8081)
     parser.add_argument("--root", default=os.path.expanduser("~/.local/at2i"))
+    parser.add_argument("--token-file", default=str(TOKEN_PATH))
     args = parser.parse_args(argv)
     Handler.root = args.root
-    Handler.expected = token()
+    Handler.expected = read_token(args.token_file)
     server = ThreadingHTTPServer(("0.0.0.0", args.port), Handler)
     sys.stderr.write("at2i lan service on %d root %s\n" % (args.port, args.root))
     server.serve_forever()
