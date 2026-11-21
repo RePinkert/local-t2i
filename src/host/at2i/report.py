@@ -13,6 +13,16 @@ def build(summary, host_log, verdict=None):
     lines = []
     lines.append("| 项 | 值 |")
     lines.append("| --- | --- |")
+    facts = summary.get("device_facts", {})
+    if facts:
+        lines.append(row("机型", facts.get("model")))
+        lines.append(row("SoC", facts.get("soc")))
+        lines.append(row("Android", facts.get("android_release")))
+        lines.append(row("ABI", facts.get("abi")))
+        lines.append(row("GPU", facts.get("gpu")))
+        lines.append(row("可用内存 (MB)", facts.get("memory_available_mb")))
+        lines.append(row("可用存储", facts.get("storage_avail")))
+        lines.append(row("电池温度 (C)", facts.get("battery_temperature_c")))
     lines.append(row("设备", summary.get("serial", "?")))
     device = summary.get("device", {})
     lines.append(row("采样耗时 (s)", device.get("sampling_seconds")))

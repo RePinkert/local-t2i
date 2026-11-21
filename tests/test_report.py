@@ -49,6 +49,19 @@ def test_report_survives_a_missing_measurement():
     assert "| 采样耗时 (s) | None |" in table
 
 
+def test_report_lists_the_device_facts_when_they_are_known():
+    summary = {
+        "serial": "b0b9a45b",
+        "device": {"total_seconds": 12.0},
+        "device_facts": {"model": "Xiaomi Pad 8 Pro", "gpu": "Adreno (TM) 840", "android_release": "15"},
+        "steps": [],
+    }
+    table = report.build(summary, {})
+    assert "| 机型 | Xiaomi Pad 8 Pro |" in table
+    assert "| GPU | Adreno (TM) 840 |" in table
+    assert "| Android | 15 |" in table
+
+
 def test_launch_uses_sh_so_the_script_needs_no_shebang_or_exec_bit():
     argv = spike.launch_termux_script("files/home/.local/at2i/bootstrap.sh")
     command = argv.args[-1]

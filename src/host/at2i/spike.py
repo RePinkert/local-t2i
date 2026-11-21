@@ -9,11 +9,13 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from at2i import adb
+    from at2i import doctor
     from at2i import imagediff
     from at2i import parsing
     from at2i import push
 else:
     from . import adb
+    from . import doctor
     from . import imagediff
     from . import parsing
     from . import push
@@ -236,6 +238,21 @@ def main(argv):
     facts = push.run_as("df -h /data; nproc; free -m")
     (ARTIFACTS / "device-facts.txt").write_text(facts.stdout.decode("utf-8", "replace"), encoding="utf-8")
     summary["steps"].append(step("preflight", "ok", "facts written"))
+
+    device_record = doctor.collect(adb.shell)
+    doctor.validate(device_record)
+    (ARTIFACTS / "doctor.json").write_text(json.dumps(device_record, indent=2, ensure_ascii=False), encoding="utf-8")
+    summary["device_facts"] = {
+        "model": device_record["device"]["model"],
+        "soc": device_record["device"]["soc"],
+        "android_release": device_record["device"]["android_release"],
+        "abi": device_record["device"]["abi"],
+        "gpu": device_record["gpu"].get("renderer"),
+        "memory_available_mb": device_record["memory"].get("available_mb"),
+        "storage_avail": device_record["storage"].get("avail"),
+        "battery_temperature_c": device_record["battery"].get("temperature_c"),
+    }
+    summary["steps"].append(step("device-facts", "ok", str(summary["device_facts"]["gpu"])))
 
     push.mkdirs("%s/out" % APP_HOME)
     started, launch_output = launch_and_confirm("bootstrap.sh")

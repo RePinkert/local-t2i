@@ -117,6 +117,8 @@ def test_spike_runs_end_to_end_against_a_fake_tablet(tmp_path, monkeypatch):
     assert summary["weights"]["lcm-lora-sdv1-5"]["matched"] is True
     assert (root / "artifacts" / "spike" / "summary.json").is_file()
     assert (root / "artifacts" / "spike" / "device-facts.txt").is_file()
+    assert (root / "artifacts" / "spike" / "doctor.json").is_file()
+    assert summary["device_facts"]["gpu"] is not None
 
 
 def test_spike_measures_the_vulkan_backend_when_the_device_built_it(tmp_path, monkeypatch):
