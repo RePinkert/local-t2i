@@ -68,12 +68,17 @@ def wait_for(rel, timeout_s, interval=20):
     return False
 
 
-def install_termux(apk_path):
+def install_termux(apk_path, replace=False):
     proc = adb.run(["install", "-r", "-g", str(apk_path)], timeout=600)
     text = (proc.stdout + proc.stderr).strip()
     if proc.returncode == 0:
         return text
     if "INSTALL_FAILED_UPDATE_INCOMPATIBLE" in text:
+        if not replace:
+            raise RuntimeError(
+                "a termux signed with another key is already installed, "
+                "rerun with --replace-termux to uninstall it"
+            )
         adb.run(["uninstall", "com.termux"], timeout=300)
         proc = adb.run(["install", "-g", str(apk_path)], timeout=600)
         text = (proc.stdout + proc.stderr).strip()
@@ -205,6 +210,7 @@ def main(argv):
     parser.add_argument("--skip-install", action="store_true")
     parser.add_argument("--skip-weights", action="store_true")
     parser.add_argument("--skip-vulkan", action="store_true")
+    parser.add_argument("--replace-termux", action="store_true")
     parser.add_argument("--bootstrap-timeout", type=int, default=3600)
     parser.add_argument("--termux-timeout", type=int, default=180)
     args = parser.parse_args(argv)
@@ -224,7 +230,12 @@ def main(argv):
         if not apk.is_file():
             summary["steps"].append(step("install-termux", "fail", "apk missing, run fetch step"))
             return finish(summary)
-        summary["steps"].append(step("install-termux", "ok", install_termux(apk)))
+        try:
+            installed = install_termux(apk, args.replace_termux)
+        except RuntimeError as error:
+            summary["steps"].append(step("install-termux", "fail", str(error)))
+            return finish(summary)
+        summary["steps"].append(step("install-termux", "ok", installed))
         adb.run(["shell", "am start -n com.termux/.app.TermuxActivity"])
         time.sleep(TERMUX_LAUNCH_SETTLE_SECONDS)
         if wait_for_termux_home(args.termux_timeout):
