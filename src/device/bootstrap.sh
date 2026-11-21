@@ -2,6 +2,7 @@ set -e
 BASE="$HOME/.local/at2i"
 mkdir -p "$BASE/out" "$BASE/models/checkpoints" "$BASE/models/vae" "$BASE/models/loras" "$BASE/src"
 rm -f "$BASE/out/bootstrap.done"
+touch "$BASE/out/bootstrap.sh.started"
 apt update -y
 apt install -y clang cmake ninja git python time unzip
 if [ ! -d "$BASE/src/stable-diffusion.cpp" ]; then

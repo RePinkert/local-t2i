@@ -41,6 +41,16 @@ def launch_termux_script(script_rel):
     return adb.run(["shell", quoted])
 
 
+def launch_and_confirm(script_name, timeout_s=120):
+    marker = "%s/out/%s.started" % (APP_HOME, script_name)
+    push.run_as("rm -f %s" % marker)
+    proc = launch_termux_script("%s/%s" % (APP_HOME, script_name))
+    output = (proc.stdout + proc.stderr).strip()
+    if wait_for(marker, timeout_s, interval=5):
+        return True, output
+    return False, output
+
+
 def wait_for(rel, timeout_s, interval=20):
     deadline = time.time() + timeout_s
     while time.time() < deadline:
@@ -120,7 +130,7 @@ def sample_battery_temperature(seconds, interval=15):
 
 
 def run_thermal_loop(timeout_s=3600):
-    launch_termux_script("%s/thermal-run.sh" % APP_HOME)
+    launch_and_confirm("thermal-run.sh")
     series = sample_battery_temperature(timeout_s, 15)
     done = wait_for("%s/out/thermal.done" % APP_HOME, timeout_s)
     log_text = pull_log("%s/out/thermal.log" % APP_HOME)
@@ -136,7 +146,7 @@ def run_thermal_loop(timeout_s=3600):
 
 def run_background_kill_test(timeout_s=1800):
     push.run_as("rm -f %s/out/cpu-baseline.done" % APP_HOME)
-    launch_termux_script("%s/cpu-baseline.sh" % APP_HOME)
+    launch_and_confirm("cpu-baseline.sh")
     time.sleep(25)
     adb.run(["shell", "input keyevent KEYCODE_HOME"])
     survived = wait_for("%s/out/cpu-baseline.done" % APP_HOME, timeout_s)
@@ -191,8 +201,10 @@ def main(argv):
     summary["steps"].append(step("preflight", "ok", "facts written"))
 
     push.mkdirs("%s/out" % APP_HOME)
-    launch_termux_script("%s/bootstrap.sh" % APP_HOME)
-    summary["steps"].append(step("bootstrap", "run", "waiting"))
+    started, launch_output = launch_and_confirm("bootstrap.sh")
+    summary["steps"].append(step("bootstrap", "run" if started else "fail", launch_output[:200]))
+    if not started:
+        return finish(summary)
     if not wait_for("%s/out/bootstrap.done" % APP_HOME, args.bootstrap_timeout):
         summary["steps"].append(step("bootstrap", "fail", "timeout"))
         return finish(summary)
@@ -212,8 +224,10 @@ def main(argv):
             size = push.push_file(source, "%s/%s" % (APP_HOME, dest_rel))
             summary["steps"].append(step("weight-%s" % model_id, "ok", "%s bytes" % size))
 
-    launch_termux_script("%s/cpu-baseline.sh" % APP_HOME)
-    summary["steps"].append(step("cpu-baseline", "run", "waiting"))
+    started, launch_output = launch_and_confirm("cpu-baseline.sh")
+    summary["steps"].append(step("cpu-baseline", "run" if started else "fail", launch_output[:200]))
+    if not started:
+        return finish(summary)
     if not wait_for("%s/out/cpu-baseline.done" % APP_HOME, 3600):
         summary["steps"].append(step("cpu-baseline", "fail", "timeout"))
         return finish(summary)
@@ -238,12 +252,12 @@ def main(argv):
     summary["steps"].append(step("thermal-loop", "ok" if thermal_done else "fail", "%d iterations" % len(iterations)))
 
     if not args.skip_vulkan:
-        launch_termux_script("%s/vulkan-build.sh" % APP_HOME)
-        summary["steps"].append(step("vulkan-build", "run", "waiting"))
-        if wait_for("%s/out/vulkan-build.done" % APP_HOME, 3600):
+        started, launch_output = launch_and_confirm("vulkan-build.sh")
+        summary["steps"].append(step("vulkan-build", "run" if started else "fail", launch_output[:200]))
+        if started and wait_for("%s/out/vulkan-build.done" % APP_HOME, 3600):
             summary["steps"].append(step("vulkan-build", "ok"))
-            launch_termux_script("%s/vulkan-probe.sh" % APP_HOME)
-            if wait_for("%s/out/vulkan-probe.done" % APP_HOME, 3600):
+            probe_started, probe_output = launch_and_confirm("vulkan-probe.sh")
+            if probe_started and wait_for("%s/out/vulkan-probe.done" % APP_HOME, 3600):
                 devices_log = pull_log("%s/out/vulkan-devices.log" % APP_HOME)
                 (ARTIFACTS / "vulkan-devices.log").write_text(devices_log, encoding="utf-8")
                 vulkan_log = pull_log("%s/out/vulkan-ref.log" % APP_HOME)

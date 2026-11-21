@@ -11,6 +11,7 @@ LORAS="$BASE/models/loras"
 OUT="$BASE/out"
 mkdir -p "$OUT"
 rm -f "$OUT/device-ref.png" "$OUT/device-ref.log" "$OUT/cpu-baseline.done"
+touch "$OUT/cpu-baseline.sh.started"
 "$PREFIX/bin/time" -v "$SD" \
   -m "$MODEL" \
   --taesd "$TAE" \

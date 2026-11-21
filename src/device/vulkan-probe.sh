@@ -11,6 +11,7 @@ LORAS="$BASE/models/loras"
 OUT="$BASE/out"
 mkdir -p "$OUT"
 rm -f "$OUT/vulkan-devices.log" "$OUT/vulkan-ref.png" "$OUT/vulkan-ref.log" "$OUT/vulkan-probe.done"
+touch "$OUT/vulkan-probe.sh.started"
 "$SD" --list-devices > "$OUT/vulkan-devices.log" 2>&1 || true
 if "$SD" \
   -m "$MODEL" \

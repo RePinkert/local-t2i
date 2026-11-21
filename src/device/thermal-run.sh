@@ -12,6 +12,7 @@ OUT="$BASE/out"
 LOG="$OUT/thermal.log"
 mkdir -p "$OUT"
 rm -f "$LOG" "$OUT/thermal.done"
+touch "$OUT/thermal-run.sh.started"
 i=1
 while [ "$i" -le 10 ]; do
   start=$(date +%s%3N)
