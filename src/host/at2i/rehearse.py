@@ -54,15 +54,18 @@ def build_sandbox(target):
 
 
 def make_reference(target):
-    import numpy as np
-    from PIL import Image
+    from at2i import png
 
-    rows = np.linspace(0, 255, 32).reshape(32, 1)
-    cols = np.linspace(0, 255, 32).reshape(1, 32)
-    gray = (rows + cols) / 2.0
-    array = np.stack([gray, gray, gray], axis=2).astype("uint8")
+    width = 32
+    height = 32
+    pixels = bytearray()
+    for row in range(height):
+        for column in range(width):
+            value = max(0, min(255, int((row + column) * 4)))
+            pixels += bytes((value, value, value))
     path = Path(target) / "artifacts" / "host" / "host-ref.png"
-    Image.fromarray(array).save(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    png.write_rgb(path, width, height, bytes(pixels))
     return path
 
 

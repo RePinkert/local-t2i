@@ -5,11 +5,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "host"))
 
-import numpy as np
 import pytest
-from PIL import Image
 
 from at2i import adb
+from at2i import png
 from at2i import push
 from at2i import spike
 from at2i import verdict
@@ -80,19 +79,23 @@ def build_project(tmp_path):
 
 
 def make_reference(root):
-    rows = np.linspace(0, 255, 32).reshape(32, 1)
-    cols = np.linspace(0, 255, 32).reshape(1, 32)
-    gray = (rows + cols) / 2.0
-    array = np.stack([gray, gray, gray], axis=2).astype("uint8")
-    path = root / "artifacts" / "host" / "host-ref.png"
-    Image.fromarray(array).save(path)
+    width = 32
+    height = 32
+    pixels = bytearray()
+    for row in range(height):
+        for column in range(width):
+            value = max(0, min(255, int((row + column) * 4)))
+            pixels += bytes((value, value, value))
+    path = Path(root) / "artifacts" / "host" / "host-ref.png"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    png.write_rgb(path, width, height, bytes(pixels))
     return path
 
 
-def fake_env(monkeypatch, tmp_path, sandbox, png=""):
+def fake_env(monkeypatch, tmp_path, sandbox, device_png=""):
     monkeypatch.setenv("FAKE_SANDBOX", str(sandbox))
     monkeypatch.setenv("FAKE_SH", shutil.which("sh") or r"C:\Program Files\Git\bin\sh.exe")
-    monkeypatch.setenv("FAKE_DEVICE_PNG", png)
+    monkeypatch.setenv("FAKE_DEVICE_PNG", device_png)
 
 def test_spike_runs_end_to_end_against_a_fake_tablet(tmp_path, monkeypatch):
     root = build_project(tmp_path)
