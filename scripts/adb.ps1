@@ -1,4 +1,6 @@
-param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Rest)
+param(
+    [Parameter(ValueFromRemainingArguments = $true)][string[]]$Rest
+)
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $adbHome = Join-Path $root 'artifacts\adbhome'
 $tmp = Join-Path $root 'artifacts\tmp'

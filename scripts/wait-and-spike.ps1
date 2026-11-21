@@ -10,35 +10,35 @@ function Write-Log($message) {
     Write-Output $line
 }
 
-function Get-ServerPid {
-    $line = netstat -ano | Select-String 'LISTENING' | Select-String '127.0.0.1:5037' | Select-Object -First 1
-    if (-not $line) { return 0 }
-    $parts = ($line -split '\s+') | Where-Object { $_ }
-    return [int]$parts[-1]
-}
-
 $deadline = (Get-Date).AddMinutes($Minutes)
+$seen = ''
 while ((Get-Date) -lt $deadline) {
-    $pid_ = Get-ServerPid
-    if ($pid_ -gt 0) {
-        $process = Get-Process -Id $pid_ -ErrorAction SilentlyContinue
-        $path = ''
-        if ($process -and $process.Path) { $path = $process.Path }
-        Write-Log "an adb server is listening on 5037, pid $pid_ path $path"
-        $devices = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $wrapper devices -l 2>&1
-        $text = ($devices -join "`n")
-        Write-Log ("devices: " + ($text -replace "`r?`n", ' | '))
-        if ($text -match '(?m)^\S+\s+device\b') {
-            Write-Log 'the tablet is authorized, starting the spike'
-            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'scripts\spike.ps1') 2>&1 | Tee-Object -FilePath (Join-Path $root 'artifacts\spike-from-wait.log')
-            $code = $LASTEXITCODE
-            Write-Log "spike finished with exit code $code"
-            if (Test-Path (Join-Path $root 'artifacts\verdict.json')) {
-                Write-Log 'a verdict exists, recording it'
-                & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'scripts\commit-result.ps1') 2>&1 | Out-String | Write-Log
-            }
-            exit $code
-        }
+    $call = Start-Job -ScriptBlock {
+        param($wrapper)
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $wrapper devices -l 2>&1
+    } -ArgumentList $wrapper
+    if (Wait-Job $call -Timeout 45) {
+        $devices = Receive-Job $call
+    } else {
+        Stop-Job $call
+        $devices = @('adb call timed out')
+    }
+    Remove-Job $call -Force
+    $text = ($devices -join "`n")
+    $states = ($text -split "`n" | Where-Object { $_ -match '\S+\s+(device|unauthorized|offline)\b' }) -join ' | '
+    if ($states -ne $seen) {
+        Write-Log "devices: $states"
+        $seen = $states
+    }
+    if ($text -match '(?m)^\S+\s+device\b') {
+        Write-Log 'the tablet is authorized, starting the spike'
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'scripts\spike.ps1') 2>&1 |
+            Tee-Object -FilePath (Join-Path $root 'artifacts\spike-from-wait.log')
+        $code = $LASTEXITCODE
+        Write-Log "spike finished with exit code $code"
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'scripts\commit-result.ps1') 2>&1 |
+            ForEach-Object { Write-Log $_ }
+        exit $code
     }
     Start-Sleep -Seconds $PollSeconds
 }
