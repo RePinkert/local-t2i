@@ -10,10 +10,12 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from at2i import adb
     from at2i import imagediff
+    from at2i import parsing
     from at2i import push
 else:
     from . import adb
     from . import imagediff
+    from . import parsing
     from . import push
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -83,10 +85,57 @@ def pull_log(rel):
     return proc.stdout.decode("utf-8", "replace")
 
 
+def sample_battery_temperature(seconds, interval=15):
+    series = []
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        proc = adb.run(["shell", "dumpsys battery"])
+        for line in proc.stdout.splitlines():
+            if "temperature:" in line:
+                value = line.split(":")[1].strip()
+                try:
+                    series.append({"at": time.strftime("%H:%M:%S"), "temperature_c": int(value) / 10.0})
+                except ValueError:
+                    pass
+                break
+        time.sleep(interval)
+    return series
+
+
+def run_thermal_loop(timeout_s=3600):
+    launch_termux_script("%s/thermal-run.sh" % APP_HOME)
+    series = sample_battery_temperature(timeout_s, 15)
+    done = wait_for("%s/out/thermal.done" % APP_HOME, timeout_s)
+    log_text = pull_log("%s/out/thermal.log" % APP_HOME)
+    (ARTIFACTS / "thermal.log").write_text(log_text, encoding="utf-8")
+    (ARTIFACTS / "thermal-temp.json").write_text(json.dumps(series, indent=2), encoding="utf-8")
+    iterations = []
+    for line in log_text.splitlines():
+        parts = line.split()
+        if len(parts) == 4 and parts[0] == "iteration":
+            iterations.append({"iteration": int(parts[1]), "ms": int(parts[3])})
+    return done, iterations, series
+
+
+def run_background_kill_test(timeout_s=1800):
+    push.run_as("rm -f %s/out/cpu-baseline.done" % APP_HOME)
+    launch_termux_script("%s/cpu-baseline.sh" % APP_HOME)
+    time.sleep(25)
+    adb.run(["shell", "input keyevent KEYCODE_HOME"])
+    survived = wait_for("%s/out/cpu-baseline.done" % APP_HOME, timeout_s)
+    exit_text = adb.run(["shell", "dumpsys activity exit-info"]).stdout
+    (ARTIFACTS / "exit-info.txt").write_text(exit_text, encoding="utf-8", errors="replace")
+    kills = []
+    for entry in parsing.parse_exit_info(exit_text, "com.termux"):
+        kills.append({"reason": entry.get("reason"), "timestamp": entry.get("timestamp"), "description": entry.get("description")})
+    return survived, kills
+
+
 def main(argv):
     parser = argparse.ArgumentParser()
     parser.add_argument("--skip-install", action="store_true")
     parser.add_argument("--skip-weights", action="store_true")
+    parser.add_argument("--skip-vulkan", action="store_true")
     parser.add_argument("--bootstrap-timeout", type=int, default=3600)
     args = parser.parse_args(argv)
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
@@ -106,7 +155,7 @@ def main(argv):
         time.sleep(15)
         summary["steps"].append(step("launch-termux", "ok", "activity started once"))
 
-    for name in ("bootstrap.sh", "cpu-baseline.sh", "vulkan-probe.sh"):
+    for name in ("bootstrap.sh", "cpu-baseline.sh", "vulkan-build.sh", "vulkan-probe.sh", "thermal-run.sh"):
         dest, size = push_device_script(name)
         summary["steps"].append(step("push-%s" % name, "ok", "%s %s bytes" % (dest, size)))
 
@@ -152,6 +201,32 @@ def main(argv):
         diff = imagediff.compare(str(reference), str(local_png))
         summary["host_vs_device"] = diff
         summary["steps"].append(step("compare", "ok" if diff["within_tolerance"] else "warn", "mae %s" % diff.get("mae")))
+
+    thermal_done, iterations, temperatures = run_thermal_loop()
+    summary["thermal"] = {"completed": thermal_done, "iterations": iterations, "temperature_series": temperatures}
+    summary["steps"].append(step("thermal-loop", "ok" if thermal_done else "fail", "%d iterations" % len(iterations)))
+
+    if not args.skip_vulkan:
+        launch_termux_script("%s/vulkan-build.sh" % APP_HOME)
+        summary["steps"].append(step("vulkan-build", "run", "waiting"))
+        if wait_for("%s/out/vulkan-build.done" % APP_HOME, 3600):
+            summary["steps"].append(step("vulkan-build", "ok"))
+            launch_termux_script("%s/vulkan-probe.sh" % APP_HOME)
+            if wait_for("%s/out/vulkan-probe.done" % APP_HOME, 3600):
+                devices_log = pull_log("%s/out/vulkan-devices.log" % APP_HOME)
+                (ARTIFACTS / "vulkan-devices.log").write_text(devices_log, encoding="utf-8")
+                vulkan_log = pull_log("%s/out/vulkan-ref.log" % APP_HOME)
+                (ARTIFACTS / "vulkan-ref.log").write_text(vulkan_log, encoding="utf-8")
+                summary["vulkan"] = {"devices": devices_log.strip().splitlines()[:12], "log": parse_log(vulkan_log)}
+                summary["steps"].append(step("vulkan-probe", "ok"))
+            else:
+                summary["steps"].append(step("vulkan-probe", "fail", "timeout"))
+        else:
+            summary["steps"].append(step("vulkan-build", "fail", "timeout"))
+
+    survived, kills = run_background_kill_test()
+    summary["background_kill"] = {"survived": survived, "kills": kills}
+    summary["steps"].append(step("background-kill", "ok" if survived else "fail", "%d kill records" % len(kills)))
 
     (ARTIFACTS / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
     print(json.dumps(summary, indent=2, ensure_ascii=False))
