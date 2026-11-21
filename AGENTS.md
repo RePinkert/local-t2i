@@ -37,9 +37,14 @@
 
 ## USB 链路
 
+- **这台机器上的进程打不开 USB 设备句柄**：adb 服务端会报 `Failed to open device handle ...: Error [5]: 拒绝访问`，PowerShell 直接 `File.Open` 同一个 `\\?\USB#VID_2717&PID_FF48&MI_01#...` 路径也一样被拒。没有句柄就没有 transport，平板也就收不到认证请求，**弹窗永远不出现**。
+- 用户用别的玩机工具（比如《搞机工具箱》PC 版）能连上：那些程序不受这个限制，它们自带的 adb 服务在 `127.0.0.1:5037` 上，且持有平板已经信任的密钥。
+- 所以驱动设备的方式是**只用 adb 客户端**连别人起的服务端：`adb devices` 会自动连上已在监听的 5037 ✓。我们的脚本因此必须以客户端身份工作，且**不要在 5037 上抢着起自己的服务**（会占住端口，把用户的工具顶掉）。
+- `scripts\wait-and-spike.ps1` 就是干这个的：等 5037 上出现服务端 → 设备状态是 `device` → 立刻跑 spike 并自动把结论提交。
 - 平板**插在 USB 集线器上**（父设备是 `USB\VID_05E3&PID_0620` 的 Genesys 通用 hub，位置 `Port_#0002.Hub_#0002`）。排查 ADB 握手问题时，**改插 PC 机身/主板的直连端口**，不要走 hub 或显示器上的口。
 - 线与驱动是好的：MTP 与 ADB 两个功能都在枚举（`WPD: Xiaomi Pad 8 Pro`、`ADB Interface`，驱动 `WINUSB`），说明数据通路正常；USB 模式已经是「文件传输」，不用再切。
 - 主机密钥固定在 `artifacts\adbhome\.android\adbkey`，平板从未见过它（指纹尾 `28174@LIGHT-16S`）；若平板端出现授权弹窗，指纹应当与 `adbkey.pub` 一致。
+- 这台机器上 `adb.exe` **写不进** `C:\Users\28174\.android`，也写不进 `%TEMP%`（子进程只能写工作区目录内）。密钥因此由 `ANDROID_VENDOR_KEYS` 从项目目录供给，adb 服务日志里若再出现 `Failed to get user public key` 且客户端报 `$ADB_VENDOR_KEYS is not set`，说明服务真的没有密钥。
 
 ## 像素判据
 
