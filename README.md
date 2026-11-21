@@ -42,6 +42,14 @@ powershell -File scripts\autorun.ps1 -Minutes 360 -RunSpike
 powershell -File scripts\rehearse-spike.ps1
 ```
 
+跑完出结论（表 + 判定），落在 `report\`，这两个文件是交付物，进版本库：
+
+```powershell
+powershell -File scripts\conclude.ps1
+```
+
+`report\spike.md` 是实测表，`report\verdict.json` 是判定：后端取 cpu 还是 vulkan、载体取 termux 还是 apk、设备端到底可不可行。判定规则写在代码里（`src\host\at2i\verdict.py`），不靠人读文档判断。
+
 ## 已经量到的东西
 
 | 项 | 值 | 来源 |
@@ -67,14 +75,15 @@ powershell -File scripts\fetch-models.ps1 -Id sd15-q4-0-gguf -LocalPath D:\weigh
 
 ```
 android-t2i/
-  scripts/        fetch-tools / fetch-models / doctor / spike / autorun / adb / check-all
-  src/host/at2i/  adb 封装、doctor 采集器、像素比对
+  scripts/        fetch-tools / fetch-models / doctor / spike / autorun / adb / conclude / check-all
+  src/host/at2i/  adb 封装、doctor 采集器、像素比对、编排、判定、报表
   src/device/     设备侧脚本（Termux 里跑）
   tests/          单元测试
   hooks/          pre-commit：静态检查 + 测试
+  report/         实测结论（脚本生成的交付物，进版本库）
   models/         权重与清单（权重本身不进版本库）
   tools/          platform-tools、sd.cpp 二进制、Termux 安装包（不进版本库）
-  artifacts/      运行证据：日志、图片、doctor.json、spike 结论（不进版本库）
+  artifacts/      运行证据：日志、图片、doctor.json、spike 原始数据（不进版本库）
 ```
 
 ## 边界

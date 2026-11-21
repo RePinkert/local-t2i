@@ -9,7 +9,7 @@ def row(label, *values):
     return "| %s |" % " | ".join(cells)
 
 
-def build(summary, host_log):
+def build(summary, host_log, verdict=None):
     lines = []
     lines.append("| 项 | 值 |")
     lines.append("| --- | --- |")
@@ -31,6 +31,15 @@ def build(summary, host_log):
     lines.append("| --- | --- | --- |")
     for entry in summary.get("steps", []):
         lines.append(row(entry.get("name"), entry.get("state"), entry.get("detail", "")))
+    if verdict:
+        lines.append("")
+        lines.append("| 判定 | 值 |")
+        lines.append("| --- | --- |")
+        lines.append(row("后端", verdict.get("backend")))
+        lines.append(row("载体", verdict.get("carrier")))
+        lines.append(row("设备端可行", verdict.get("viable")))
+        for reason in verdict.get("reasons", []):
+            lines.append(row("依据", reason))
     return "\n".join(lines) + "\n"
 
 
@@ -49,13 +58,17 @@ def main(argv):
     parser = argparse.ArgumentParser()
     parser.add_argument("--summary", default="")
     parser.add_argument("--host-log", default="")
+    parser.add_argument("--verdict", default="")
     parser.add_argument("--out", default="")
     args = parser.parse_args(argv)
     summary = json.loads(Path(args.summary).read_text(encoding="utf-8"))
     host_log = {}
     if args.host_log and Path(args.host_log).is_file():
         host_log = parse_host_log(Path(args.host_log).read_text(encoding="utf-8", errors="replace"))
-    table = build(summary, host_log)
+    verdict = None
+    if args.verdict and Path(args.verdict).is_file():
+        verdict = json.loads(Path(args.verdict).read_text(encoding="utf-8"))
+    table = build(summary, host_log, verdict)
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(table, encoding="utf-8")
