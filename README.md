@@ -83,5 +83,6 @@ android-t2i/
 - 设备端服务只在前台会话里活着，用户关闭即结束。
 - 局域网接口要带 USB 期发放的 token；这是试验期取舍，明文 HTTP 仅限家庭内网。
 - APK 路线在 S0 判定出「Termux 不可行」之前不许安装工具链。
+- 主机 adb 密钥固定在 `artifacts\adbhome\.android\adbkey`（这台机器上 adb 写不进 `%USERPROFILE%\.android`），换密钥就要用户重新授权平板。
 
 细节见 [AGENTS.md](AGENTS.md)。

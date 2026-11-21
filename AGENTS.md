@@ -22,7 +22,8 @@
 
 ## 工具链
 
-- adb 一律用 `tools\platform-tools\adb.exe` 绝对路径，不吃 PATH 里的 adb。
+- adb 一律用 `tools\platform-tools\adb.exe` 绝对路径，不吃 PATH 里的 adb；PowerShell 侧走 `scripts\adb.ps1` 包装，Python 侧走 `at2i\adb.py`。
+- **主机密钥固定在 `artifacts\adbhome\.android\adbkey`**：这台机器上 adb 写不进 `%USERPROFILE%\.android`，会退化成临时密钥，平板点完「允许」也会在下一次 adb 服务重启后失效。所有 adb 调用都必须带上 `HOME`/`ANDROID_SDK_HOME`/`USERPROFILE` 指向该目录；换密钥等于让用户重新授权。
 - **APK 路线（JDK / Android SDK / NDK）在 S0 判定出 Termux 不可行之前禁止安装**，省掉一整套 Android 构建维护。
 - 验证结论只认进程表、端口、HTTP 响应与像素统计，截图不算证据。
 
