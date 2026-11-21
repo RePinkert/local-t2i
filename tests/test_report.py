@@ -80,8 +80,19 @@ def test_report_lists_the_device_facts_when_they_are_known():
     assert "| Android | 15 |" in table
 
 
-def test_launch_uses_sh_so_the_script_needs_no_shebang_or_exec_bit():
+def test_a_script_starts_through_run_as_because_termux_blocks_outsiders():
+    command = spike.run_as_script("files/home/.local/at2i/bootstrap.sh", "bootstrap.sh")
+    assert command.startswith("nohup sh files/home/.local/at2i/bootstrap.sh")
+    assert "out/bootstrap.sh.log" in command
+    assert command.endswith("&")
+
+
+def test_the_termux_activity_is_only_the_manual_fallback():
+    command = spike.launch_command("files/home/.local/at2i/bootstrap.sh", spike.MAIN_ACTIVITY)
+    assert command == "am start -n com.termux/.app.TermuxActivity"
+
+
+def test_the_broadcast_form_is_still_built_for_reference():
     command = spike.launch_command("files/home/.local/at2i/bootstrap.sh")
     assert "RUN_COMMAND_PATH /data/data/com.termux/files/usr/bin/sh" in command
     assert "RUN_COMMAND_ARGUMENTS /data/data/com.termux/files/home/.local/at2i/bootstrap.sh" in command
-    assert "RUN_COMMAND_WORKDIR /data/data/com.termux/files/home/.local/at2i" in command

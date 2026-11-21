@@ -58,6 +58,40 @@ def canned(command):
     return None
 
 
+def fake_script_run(script):
+    name = os.path.basename(script)
+    out_dir = os.path.join(app_home(), ".local", "at2i", "out")
+    os.makedirs(out_dir, exist_ok=True)
+    with open(os.path.join(out_dir, name + ".started"), "w") as handle:
+        handle.write("started")
+    done = DONE_MARKERS.get(name)
+    if done:
+        with open(os.path.join(out_dir, done), "w") as handle:
+            handle.write("done")
+    if name == "cpu-baseline.sh":
+        template = os.environ.get("FAKE_DEVICE_PNG")
+        if template and os.path.isfile(template):
+            shutil.copyfile(template, os.path.join(out_dir, "device-ref.png"))
+        with open(os.path.join(out_dir, "device-ref.log"), "w") as handle:
+            handle.write("[I] sampling completed, taking 42.00s\n")
+            handle.write("[I] generate_image completed in 45.00s\n")
+            handle.write("\tMaximum resident set size (kbytes): 1900000\n")
+    if name == "thermal-run.sh":
+        with open(os.path.join(out_dir, "thermal.log"), "w") as handle:
+            for index in range(1, 11):
+                handle.write("iteration %d ms 45000\n" % index)
+    if name == "bootstrap.sh":
+        with open(os.path.join(out_dir, "vulkan-enabled"), "w") as handle:
+            handle.write("enabled")
+    if name == "vulkan-probe.sh":
+        with open(os.path.join(out_dir, "vulkan-devices.log"), "w") as handle:
+            handle.write("Vulkan0: Adreno (TM) 840\n")
+        with open(os.path.join(out_dir, "vulkan-ref.log"), "w") as handle:
+            handle.write("[I] sampling completed, taking 6.00s\n")
+            handle.write("[I] generate_image completed in 7.00s\n")
+    return out_dir
+
+
 def run_shell(command):
     if command.startswith("run-as com.termux sh -c '"):
         inner = command[len("run-as com.termux sh -c '"):].rstrip("'")
@@ -65,6 +99,11 @@ def run_shell(command):
         answer = canned(inner)
         if answer is not None:
             sys.stdout.write(answer)
+            return 0
+        if inner.startswith("nohup sh "):
+            script = inner.split()[2]
+            fake_script_run(script)
+            sys.stdout.write("started\n")
             return 0
         env = dict(os.environ)
         env["HOME"] = HOME
@@ -86,36 +125,7 @@ def run_shell(command):
             sys.stdout.write("Error: Activity not started, unable to resolve Intent\n")
             return 0
         if script:
-            name = os.path.basename(script)
-            out_dir = os.path.join(app_home(), ".local", "at2i", "out")
-            os.makedirs(out_dir, exist_ok=True)
-            with open(os.path.join(out_dir, name + ".started"), "w") as handle:
-                handle.write("started")
-            done = DONE_MARKERS.get(name)
-            if done:
-                with open(os.path.join(out_dir, done), "w") as handle:
-                    handle.write("done")
-            if name == "cpu-baseline.sh":
-                template = os.environ.get("FAKE_DEVICE_PNG")
-                if template and os.path.isfile(template):
-                    shutil.copyfile(template, os.path.join(out_dir, "device-ref.png"))
-                with open(os.path.join(out_dir, "device-ref.log"), "w") as handle:
-                    handle.write("[I] sampling completed, taking 42.00s\n")
-                    handle.write("[I] generate_image completed in 45.00s\n")
-                    handle.write("\tMaximum resident set size (kbytes): 1900000\n")
-            if name == "thermal-run.sh":
-                with open(os.path.join(out_dir, "thermal.log"), "w") as handle:
-                    for index in range(1, 11):
-                        handle.write("iteration %d ms 45000\n" % index)
-            if name == "bootstrap.sh":
-                with open(os.path.join(out_dir, "vulkan-enabled"), "w") as handle:
-                    handle.write("enabled")
-            if name == "vulkan-probe.sh":
-                with open(os.path.join(out_dir, "vulkan-devices.log"), "w") as handle:
-                    handle.write("Vulkan0: Adreno (TM) 840\n")
-                with open(os.path.join(out_dir, "vulkan-ref.log"), "w") as handle:
-                    handle.write("[I] sampling completed, taking 6.00s\n")
-                    handle.write("[I] generate_image completed in 7.00s\n")
+            fake_script_run(script)
         sys.stdout.write("Starting: Intent { act=com.termux.app.RUN_COMMAND }\n")
         return 0
     answer = canned(command)

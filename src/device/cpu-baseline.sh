@@ -1,5 +1,21 @@
 set -e
-BASE="$HOME/.local/at2i"
+if [ -d /data/data/com.termux/files/home ]; then
+  HOME=/data/data/com.termux/files/home
+  export HOME
+fi
+if [ -d /data/data/com.termux/files/usr/bin ]; then
+  PREFIX=/data/data/com.termux/files/usr
+  PATH="$PREFIX/bin:$PATH"
+  export PATH
+fi
+BASE="${AT2I_BASE:-}"
+if [ -z "$BASE" ]; then
+  if [ -d /data/data/com.termux/files/home/.local/at2i ]; then
+    BASE=/data/data/com.termux/files/home/.local/at2i
+  else
+    BASE="$HOME/.local/at2i"
+  fi
+fi
 BIN="$BASE/src/stable-diffusion.cpp/build/bin"
 SD="$BIN/sd"
 if [ ! -x "$SD" ]; then

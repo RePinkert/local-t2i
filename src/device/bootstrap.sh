@@ -1,5 +1,21 @@
 set -e
-BASE="$HOME/.local/at2i"
+if [ -d /data/data/com.termux/files/home ]; then
+  HOME=/data/data/com.termux/files/home
+  export HOME
+fi
+if [ -d /data/data/com.termux/files/usr/bin ]; then
+  PREFIX=/data/data/com.termux/files/usr
+  PATH="$PREFIX/bin:$PATH"
+  export PATH
+fi
+BASE="${AT2I_BASE:-}"
+if [ -z "$BASE" ]; then
+  if [ -d /data/data/com.termux/files/home/.local/at2i ]; then
+    BASE=/data/data/com.termux/files/home/.local/at2i
+  else
+    BASE="$HOME/.local/at2i"
+  fi
+fi
 SRC="$BASE/src/stable-diffusion.cpp"
 MODEL="$BASE/models/checkpoints/stable-diffusion-v1-5-Q4_0.gguf"
 TAE="$BASE/models/vae/diffusion_pytorch_model.safetensors"

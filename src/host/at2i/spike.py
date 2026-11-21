@@ -37,29 +37,50 @@ def step(name, state, detail=""):
 
 def launch_command(script_rel, activity=RUN_ACTIVITY):
     absolute = "/data/data/com.termux/" + script_rel
+    if activity == MAIN_ACTIVITY:
+        return "am start -n %s" % activity
     return (
-        "am start -n %s "
-        "-e com.termux.RUN_COMMAND_PATH /data/data/com.termux/files/usr/bin/sh "
-        "-e com.termux.RUN_COMMAND_ARGUMENTS %s "
-        "-e com.termux.RUN_COMMAND_WORKDIR /data/data/com.termux/files/home/.local/at2i "
-        "-e com.termux.RUN_COMMAND_BACKGROUND true"
-    ) % (activity, absolute)
+        "am broadcast -n com.termux/.app.RunCommandService -a com.termux.RUN_COMMAND "
+        "--es com.termux.RUN_COMMAND_PATH /data/data/com.termux/files/usr/bin/sh "
+        "--es com.termux.RUN_COMMAND_ARGUMENTS %s "
+        "--es com.termux.RUN_COMMAND_WORKDIR /data/data/com.termux/files/home/.local/at2i "
+        "--ez com.termux.RUN_COMMAND_BACKGROUND true"
+    ) % absolute
+
+
+def run_as_script(script_rel, log_name):
+    return (
+        "nohup sh %s > %s/out/%s.log 2>&1 &" % (script_rel, APP_HOME, log_name)
+    )
 
 
 def launch_termux_script(script_rel, activity=RUN_ACTIVITY):
-    return adb.run(["shell", launch_command(script_rel, activity)])
+    if activity == MAIN_ACTIVITY:
+        return adb.run(["shell", launch_command(script_rel, activity)])
+    proc = push.run_as(run_as_script(script_rel, Path(script_rel).name))
+    return proc
 
 
 def launch_and_confirm(script_name, timeout_s=120):
     marker = "%s/out/%s.started" % (APP_HOME, script_name)
     push.run_as("rm -f %s" % marker)
     outputs = []
-    for activity in (RUN_ACTIVITY, MAIN_ACTIVITY):
-        proc = launch_termux_script("%s/%s" % (APP_HOME, script_name), activity)
-        outputs.append((proc.stdout + proc.stderr).strip())
-        if wait_for(marker, LAUNCH_CONFIRM_TIMEOUT, interval=5):
-            return True, " | ".join(part for part in outputs if part)
+    proc = launch_termux_script("%s/%s" % (APP_HOME, script_name), RUN_ACTIVITY)
+    outputs.append(as_text(proc))
+    if wait_for(marker, LAUNCH_CONFIRM_TIMEOUT, interval=5):
+        return True, " | ".join(part for part in outputs if part)
+    fallback = launch_termux_script("%s/%s" % (APP_HOME, script_name), MAIN_ACTIVITY)
+    outputs.append(as_text(fallback))
+    if wait_for(marker, timeout_s, interval=5):
+        return True, " | ".join(part for part in outputs if part)
     return False, " | ".join(part for part in outputs if part)
+
+
+def as_text(proc):
+    raw = proc.stdout + proc.stderr
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", "replace")
+    return raw.strip()
 
 
 def wait_for(rel, timeout_s, interval=20):
