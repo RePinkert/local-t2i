@@ -65,23 +65,31 @@ def parse_free_m(text):
 
 
 def parse_df_h(text, mount="/data"):
-    fallback = {}
+    rows = []
+    unit = ""
     for line in text.splitlines():
         parts = line.split()
-        if len(parts) < 6 or parts[0] == "Filesystem":
+        if parts and parts[0] == "Filesystem":
+            if len(parts) > 1:
+                unit = parts[1]
             continue
-        row = {
+        if len(parts) < 5:
+            continue
+        if not parts[4].endswith("%"):
+            continue
+        rows.append({
             "filesystem": parts[0],
             "size": parts[1],
             "used": parts[2],
             "avail": parts[3],
             "use_percent": parts[4],
             "mount": parts[-1],
-        }
-        if row["mount"] == mount:
+            "unit": unit,
+        })
+    for row in rows:
+        if row["mount"] == mount or row["mount"].startswith(mount + "/"):
             return row
-        fallback = row
-    return fallback
+    return rows[0] if rows else {}
 
 
 def parse_df_avail_bytes(text):
@@ -97,9 +105,12 @@ def parse_df_avail_bytes(text):
         except ValueError:
             return None
     try:
-        return int(raw)
+        number = int(raw)
     except ValueError:
         return None
+    if values.get("unit") == "1K-blocks":
+        return number * 1024
+    return number
 
 
 def parse_battery(text):

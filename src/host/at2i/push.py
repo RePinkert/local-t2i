@@ -74,9 +74,20 @@ def chunk_plan(total, offset, chunk_size):
     return plan
 
 
+def ensure_parent(dest_rel):
+    parent = str(Path(dest_rel).parent).replace("\\", "/")
+    if parent in ("", "."):
+        return
+    run_as("mkdir -p %s" % parent)
+
+
 def push_file_resumable(source, dest_rel, chunk_size=64 * 1024 * 1024, text=False):
     source_path = Path(source)
     total = source_path.stat().st_size
+    ensure_parent(dest_rel)
+    if not text:
+        push_binary(source, dest_rel)
+        return total, True
     offset = resume_offset(device_size(dest_rel), total)
     if offset == total:
         return total, True
@@ -97,17 +108,33 @@ def push_file_resumable(source, dest_rel, chunk_size=64 * 1024 * 1024, text=Fals
     return offset, offset == total
 
 
+def stage_path(source):
+    return "/data/local/tmp/at2i-%s" % Path(source).name
+
+
+def push_binary(source, dest_rel):
+    stage = stage_path(source)
+    proc = adb.run(["push", str(source), stage], timeout=3600)
+    if proc.returncode != 0:
+        raise RuntimeError(
+            "adb push failed for %s: %s" % (source, proc.stderr.decode("utf-8", "replace"))
+        )
+    adb.run(["shell", "chmod 644 %s" % stage], timeout=120)
+    run_as("cp %s %s" % (stage, dest_rel))
+    adb.run(["shell", "rm -f %s" % stage], timeout=120)
+
+
 def push_file(source, dest_rel, text=False):
     source_path = Path(source)
+    ensure_parent(dest_rel)
     if text:
         with open(source_path, "rb") as handle:
             payload = normalize_text(handle.read())
         proc = run_as_with_payload("cat > %s" % dest_rel, payload)
+        if proc.returncode != 0:
+            raise RuntimeError("push failed for %s: %s" % (source, proc.stderr.decode("utf-8", "replace")))
     else:
-        with open(source_path, "rb") as handle:
-            proc = run_as("cat > %s" % dest_rel, stdin=handle)
-    if proc.returncode != 0:
-        raise RuntimeError("push failed for %s: %s" % (source, proc.stderr.decode("utf-8", "replace")))
+        push_binary(source, dest_rel)
     size = run_as("wc -c < %s" % dest_rel).stdout.decode("utf-8", "replace").strip()
     return size
 

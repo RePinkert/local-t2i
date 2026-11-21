@@ -168,7 +168,7 @@ def test_spike_falls_back_to_the_main_activity_when_the_run_activity_is_blocked(
     assert states["cpu-baseline"] == "ok"
 
 
-def test_push_resumes_a_half_transferred_file(tmp_path, monkeypatch):
+def test_a_binary_push_replaces_the_target_in_one_go(tmp_path, monkeypatch):
     sandbox = tmp_path / "sandbox"
     (sandbox / "home").mkdir(parents=True)
     fake_env(monkeypatch, tmp_path, sandbox)

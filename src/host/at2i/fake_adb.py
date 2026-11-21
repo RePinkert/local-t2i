@@ -7,6 +7,7 @@ SANDBOX = os.environ.get("FAKE_SANDBOX", "")
 SHELL = os.environ.get("FAKE_SH", shutil.which("sh") or "sh")
 HOME = os.path.join(SANDBOX, "home")
 APP_HOME = os.path.join(HOME, "files", "home")
+STAGE = os.path.join(SANDBOX, "stage")
 DONE_MARKERS = {
     "bootstrap.sh": "bootstrap.done",
     "cpu-baseline.sh": "cpu-baseline.done",
@@ -147,6 +148,25 @@ def main(argv):
         return 0
     if argv[0] == "shell":
         command = argv[1] if len(argv) > 1 else ""
+        if command.startswith("run-as com.termux sh -c '"):
+            inner = command[len("run-as com.termux sh -c '"):].rstrip("'")
+            if inner.startswith("cp /data/local/tmp/"):
+                source = inner.split()[1]
+                target = inner.split()[-1]
+                staged = os.path.join(STAGE, os.path.basename(source))
+                if not os.path.isfile(staged):
+                    sys.stderr.write("cp: %s: No such file or directory\n" % source)
+                    return 1
+                destination = os.path.join(HOME, target)
+                os.makedirs(os.path.dirname(destination), exist_ok=True)
+                shutil.copyfile(staged, destination)
+                sys.stdout.write("copied\n")
+                return 0
+            if inner.startswith("rm -f /data/local/tmp/"):
+                staged = os.path.join(STAGE, os.path.basename(inner.split()[-1]))
+                if os.path.isfile(staged):
+                    os.remove(staged)
+                return 0
         for marker in ("cat >> ", "cat > "):
             if marker in command and "run-as com.termux" in command:
                 start = command.index("'") + 1
@@ -161,7 +181,52 @@ def main(argv):
                     handle.write(data)
                 sys.stdout.write(str(len(data)))
                 return 0
+        if command.startswith("cp /data/local/tmp/"):
+            source = command.split()[1]
+            target = command.split()[-1]
+            staged = os.path.join(STAGE, os.path.basename(source))
+            if not os.path.isfile(staged):
+                sys.stderr.write("cp: %s: No such file or directory\n" % source)
+                return 1
+            destination = os.path.join(HOME, target)
+            os.makedirs(os.path.dirname(destination), exist_ok=True)
+            shutil.copyfile(staged, destination)
+            sys.stdout.write("copied\n")
+            return 0
+        if command.startswith("rm -f /data/local/tmp/"):
+            staged = os.path.join(STAGE, os.path.basename(command.split()[-1]))
+            if os.path.isfile(staged):
+                os.remove(staged)
+            return 0
+        if command.startswith("chmod "):
+            return 0
+        if command.startswith("cp /data/local/tmp/"):
+            source = command.split()[1]
+            target = command.split()[-1]
+            staged = os.path.join(STAGE, os.path.basename(source))
+            if not os.path.isfile(staged):
+                sys.stderr.write("cp: %s: No such file or directory\n" % source)
+                return 1
+            destination = os.path.join(HOME, target)
+            os.makedirs(os.path.dirname(destination), exist_ok=True)
+            shutil.copyfile(staged, destination)
+            sys.stdout.write("copied\n")
+            return 0
+        if command.startswith("rm -f /data/local/tmp/"):
+            staged = os.path.join(STAGE, os.path.basename(command.split()[-1]))
+            if os.path.isfile(staged):
+                os.remove(staged)
+            return 0
+        if command.startswith("chmod "):
+            return 0
         return run_shell(command)
+    if argv[0] == "push":
+        source = argv[1]
+        target = argv[2]
+        os.makedirs(STAGE, exist_ok=True)
+        shutil.copyfile(source, os.path.join(STAGE, os.path.basename(target)))
+        sys.stdout.write("1 file pushed\n")
+        return 0
     return 0
 
 

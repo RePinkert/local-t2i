@@ -1,0 +1,9 @@
+{
+  "backend": "cpu",
+  "carrier": "termux",
+  "viable": null,
+  "reasons": [
+    "device run produced no timing, nothing to judge"
+  ],
+  "recommendation": "no device measurement yet, run the spike before choosing a route"
+}
