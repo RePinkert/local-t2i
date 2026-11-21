@@ -119,6 +119,25 @@ def test_spike_runs_end_to_end_against_a_fake_tablet(tmp_path, monkeypatch):
     assert (root / "artifacts" / "spike" / "device-facts.txt").is_file()
 
 
+def test_spike_measures_the_vulkan_backend_when_the_device_built_it(tmp_path, monkeypatch):
+    root = build_project(tmp_path)
+    reference = make_reference(root)
+    sandbox = tmp_path / "sandbox"
+    (sandbox / "home").mkdir(parents=True)
+    fake_env(monkeypatch, tmp_path, sandbox, str(reference))
+    monkeypatch.setattr(adb, "COMMAND", [sys.executable, str(FAKE_ADB)])
+    monkeypatch.setattr(spike, "ROOT", root)
+    monkeypatch.setattr(spike, "ARTIFACTS", root / "artifacts" / "spike")
+    monkeypatch.setattr(spike, "BACKGROUND_SETTLE_SECONDS", 1)
+    monkeypatch.setattr(spike, "TERMUX_LAUNCH_SETTLE_SECONDS", 0)
+    assert spike.main(["--termux-timeout", "20"]) == 0
+    summary = __import__("json").loads((root / "artifacts" / "spike" / "summary.json").read_text(encoding="utf-8"))
+    states = {entry["name"]: entry["state"] for entry in summary["steps"]}
+    assert states["vulkan-probe"] == "ok"
+    assert summary["vulkan"]["log"]["total_seconds"] == 7.0
+    assert (root / "artifacts" / "spike" / "vulkan-devices.log").is_file()
+
+
 def test_spike_falls_back_to_the_main_activity_when_the_run_activity_is_blocked(tmp_path, monkeypatch):
     root = build_project(tmp_path)
     reference = make_reference(root)

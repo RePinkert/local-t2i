@@ -1,6 +1,6 @@
 set -e
 BASE="$HOME/.local/at2i"
-BIN="$BASE/src/stable-diffusion.cpp/build-vk/bin"
+BIN="$BASE/src/stable-diffusion.cpp/build/bin"
 SD="$BIN/sd"
 if [ ! -x "$SD" ]; then
   SD="$BIN/sd-cli"

@@ -11,7 +11,6 @@ DONE_MARKERS = {
     "bootstrap.sh": "bootstrap.done",
     "cpu-baseline.sh": "cpu-baseline.done",
     "thermal-run.sh": "thermal.done",
-    "vulkan-build.sh": "vulkan-build.done",
     "vulkan-probe.sh": "vulkan-probe.done",
 }
 
@@ -66,6 +65,15 @@ def run_shell(command):
                 with open(os.path.join(out_dir, "thermal.log"), "w") as handle:
                     for index in range(1, 11):
                         handle.write("iteration %d ms 45000\n" % index)
+            if name == "bootstrap.sh":
+                with open(os.path.join(out_dir, "vulkan-enabled"), "w") as handle:
+                    handle.write("enabled")
+            if name == "vulkan-probe.sh":
+                with open(os.path.join(out_dir, "vulkan-devices.log"), "w") as handle:
+                    handle.write("Vulkan0: Adreno (TM) 840\n")
+                with open(os.path.join(out_dir, "vulkan-ref.log"), "w") as handle:
+                    handle.write("[I] sampling completed, taking 6.00s\n")
+                    handle.write("[I] generate_image completed in 7.00s\n")
         sys.stdout.write("Starting: Intent { act=com.termux.app.RUN_COMMAND }\n")
         return 0
     if "dumpsys battery" in command:

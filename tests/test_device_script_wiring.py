@@ -78,6 +78,7 @@ def test_cpu_baseline_script_wires_the_runtime_arguments(tmp_path):
     assert args[args.index("-s") + 1] == "42"
     assert args[args.index("-W") + 1] == "512"
     assert args[args.index("-H") + 1] == "512"
+    assert args[args.index("--backend") + 1] == "cpu"
     prompt = args[args.index("-p") + 1]
     assert "<lora:lcm-lora-sdv1-5:1>" in prompt
     assert args[args.index("-o") + 1].endswith("device-ref.png")

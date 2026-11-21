@@ -23,6 +23,7 @@ $RUNNER \
   -p "a lovely cat<lora:lcm-lora-sdv1-5:1>" \
   --steps 4 \
   --cfg-scale 1 \
+  --backend cpu \
   -s 42 \
   -W 512 \
   -H 512 \

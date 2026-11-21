@@ -222,7 +222,7 @@ def main(argv):
         else:
             summary["steps"].append(step("launch-termux", "fail", "home directory never appeared"))
 
-    for name in ("bootstrap.sh", "cpu-baseline.sh", "vulkan-build.sh", "vulkan-probe.sh", "thermal-run.sh"):
+    for name in ("bootstrap.sh", "cpu-baseline.sh", "vulkan-probe.sh", "thermal-run.sh"):
         dest, size = push_device_script(name)
         summary["steps"].append(step("push-%s" % name, "ok", "%s %s bytes" % (dest, size)))
 
@@ -306,10 +306,9 @@ def main(argv):
     summary["steps"].append(step("thermal-loop", "ok" if thermal_done else "fail", "%d iterations" % len(iterations)))
 
     if not args.skip_vulkan:
-        started, launch_output = launch_and_confirm("vulkan-build.sh")
-        summary["steps"].append(step("vulkan-build", "run" if started else "fail", launch_output[:200]))
-        if started and wait_for("%s/out/vulkan-build.done" % APP_HOME, 3600):
-            summary["steps"].append(step("vulkan-build", "ok"))
+        if not push.exists("%s/out/vulkan-enabled" % APP_HOME):
+            summary["steps"].append(step("vulkan-probe", "skip", "device build has no vulkan backend"))
+        else:
             probe_started, probe_output = launch_and_confirm("vulkan-probe.sh")
             if probe_started and wait_for("%s/out/vulkan-probe.done" % APP_HOME, 3600):
                 devices_log = pull_log("%s/out/vulkan-devices.log" % APP_HOME)
@@ -319,9 +318,7 @@ def main(argv):
                 summary["vulkan"] = {"devices": devices_log.strip().splitlines()[:12], "log": parse_log(vulkan_log)}
                 summary["steps"].append(step("vulkan-probe", "ok"))
             else:
-                summary["steps"].append(step("vulkan-probe", "fail", "timeout"))
-        else:
-            summary["steps"].append(step("vulkan-build", "fail", "timeout"))
+                summary["steps"].append(step("vulkan-probe", "fail", probe_output[:200]))
 
     survived, kills = run_background_kill_test()
     summary["background_kill"] = {"survived": survived, "kills": kills}
