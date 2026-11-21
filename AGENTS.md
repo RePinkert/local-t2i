@@ -19,6 +19,7 @@
 - 权重只经 `models\models.manifest.json` 引用，源码里不写具体权重文件名，不写死 URL。
 - 权重与 `tools/`、`artifacts/` 一律不进版本库；`.gitignore` 挡产物。
 - 手动导入与远端下载走同一条校验路径，SHA-256 不过就拒。
+- **产物一律写项目目录内，不写 `%TEMP%`**：这台机器上 `%TEMP%` 对部分可执行文件不可写（`sd-cli.exe` 存图会失败并返回退出码 1，`adb keygen` 也会 Permission denied）。设备侧同理，一律落在 `$HOME/.local/at2i` 内。
 
 ## 工具链
 

@@ -273,18 +273,6 @@ def main(argv):
     }
     summary["steps"].append(step("device-facts", "ok", str(summary["device_facts"]["gpu"])))
 
-    push.mkdirs("%s/out" % APP_HOME)
-    started, launch_output = launch_and_confirm("bootstrap.sh")
-    summary["steps"].append(step("bootstrap", "run" if started else "fail", launch_output[:200]))
-    if not started:
-        return finish(summary)
-    if not wait_for("%s/out/bootstrap.done" % APP_HOME, args.bootstrap_timeout):
-        summary["steps"].append(step("bootstrap", "fail", "timeout"))
-        pull_device_logs()
-        return finish(summary)
-    summary["steps"].append(step("bootstrap", "ok"))
-    pull_device_logs()
-
     if not args.skip_weights:
         manifest = json.loads((ROOT / "models" / "models.manifest.json").read_text(encoding="utf-8"))
         expected = {entry["id"]: entry for entry in manifest["entries"]}
@@ -315,6 +303,18 @@ def main(argv):
                 "sha256_expected": want,
                 "matched": matched,
             }
+
+    push.mkdirs("%s/out" % APP_HOME)
+    started, launch_output = launch_and_confirm("bootstrap.sh")
+    summary["steps"].append(step("bootstrap", "run" if started else "fail", launch_output[:200]))
+    if not started:
+        return finish(summary)
+    if not wait_for("%s/out/bootstrap.done" % APP_HOME, args.bootstrap_timeout):
+        summary["steps"].append(step("bootstrap", "fail", "timeout"))
+        pull_device_logs()
+        return finish(summary)
+    summary["steps"].append(step("bootstrap", "ok"))
+    pull_device_logs()
 
     started, launch_output = launch_and_confirm("cpu-baseline.sh")
     summary["steps"].append(step("cpu-baseline", "run" if started else "fail", launch_output[:200]))

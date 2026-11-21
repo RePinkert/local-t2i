@@ -119,6 +119,8 @@ def test_spike_runs_end_to_end_against_a_fake_tablet(tmp_path, monkeypatch):
     assert (root / "artifacts" / "spike" / "device-facts.txt").is_file()
     assert (root / "artifacts" / "spike" / "doctor.json").is_file()
     assert summary["device_facts"]["gpu"] is not None
+    order = [entry["name"] for entry in summary["steps"]]
+    assert order.index("weight-sd15-q4-0-gguf") < order.index("bootstrap")
 
 
 def test_spike_measures_the_vulkan_backend_when_the_device_built_it(tmp_path, monkeypatch):
