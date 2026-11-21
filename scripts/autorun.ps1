@@ -37,6 +37,8 @@ while ((Get-Date) -lt $deadline) {
         if ($RunSpike) {
             & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'scripts\spike.ps1') *>&1 |
                 Tee-Object -FilePath (Join-Path $root 'artifacts\spike-run.log')
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'scripts\commit-result.ps1') *>&1 |
+                Tee-Object -FilePath (Join-Path $root 'artifacts\commit-result.log')
             Write-Output "[$(Get-Date -Format 'HH:mm:ss')] spike finished"
         }
         exit 0
