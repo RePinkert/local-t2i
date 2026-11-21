@@ -33,10 +33,17 @@ def run_shell(command):
         return proc.returncode
     if command.startswith("am start"):
         script = None
+        activity = ""
         parts = command.split()
         for index, part in enumerate(parts):
             if part.endswith("RUN_COMMAND_ARGUMENTS") and index + 1 < len(parts):
                 script = parts[index + 1]
+            if part == "-n" and index + 1 < len(parts):
+                activity = parts[index + 1]
+        blocked = os.environ.get("FAKE_FAIL_ACTIVITY", "")
+        if blocked and activity.endswith(blocked):
+            sys.stdout.write("Error: Activity not started, unable to resolve Intent\n")
+            return 0
         if script:
             name = os.path.basename(script)
             out_dir = os.path.join(app_home(), ".local", "at2i", "out")

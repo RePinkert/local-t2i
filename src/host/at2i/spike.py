@@ -22,6 +22,10 @@ ROOT = Path(__file__).resolve().parents[3]
 ARTIFACTS = ROOT / "artifacts" / "spike"
 APP_HOME = push.HOME
 RUN_ACTIVITY = "com.termux/.app.RunActivity"
+MAIN_ACTIVITY = "com.termux/.app.TermuxActivity"
+LAUNCH_CONFIRM_TIMEOUT = 45
+BACKGROUND_SETTLE_SECONDS = 25
+TERMUX_LAUNCH_SETTLE_SECONDS = 15
 
 
 def step(name, state, detail=""):
@@ -29,7 +33,7 @@ def step(name, state, detail=""):
     return {"name": name, "state": state, "detail": detail}
 
 
-def launch_termux_script(script_rel):
+def launch_termux_script(script_rel, activity=RUN_ACTIVITY):
     absolute = "/data/data/com.termux/" + script_rel
     quoted = (
         "am start -n %s "
@@ -37,18 +41,20 @@ def launch_termux_script(script_rel):
         "-e com.termux.RUN_COMMAND_ARGUMENTS %s "
         "-e com.termux.RUN_COMMAND_WORKDIR /data/data/com.termux/files/home/.local/at2i "
         "-e com.termux.RUN_COMMAND_BACKGROUND true"
-    ) % (RUN_ACTIVITY, absolute)
+    ) % (activity, absolute)
     return adb.run(["shell", quoted])
 
 
 def launch_and_confirm(script_name, timeout_s=120):
     marker = "%s/out/%s.started" % (APP_HOME, script_name)
     push.run_as("rm -f %s" % marker)
-    proc = launch_termux_script("%s/%s" % (APP_HOME, script_name))
-    output = (proc.stdout + proc.stderr).strip()
-    if wait_for(marker, timeout_s, interval=5):
-        return True, output
-    return False, output
+    outputs = []
+    for activity in (RUN_ACTIVITY, MAIN_ACTIVITY):
+        proc = launch_termux_script("%s/%s" % (APP_HOME, script_name), activity)
+        outputs.append((proc.stdout + proc.stderr).strip())
+        if wait_for(marker, LAUNCH_CONFIRM_TIMEOUT, interval=5):
+            return True, " | ".join(part for part in outputs if part)
+    return False, " | ".join(part for part in outputs if part)
 
 
 def wait_for(rel, timeout_s, interval=20):
@@ -165,7 +171,7 @@ def device_process_alive():
 def run_background_kill_test(timeout_s=1800):
     push.run_as("rm -f %s/out/cpu-baseline.done" % APP_HOME)
     launch_and_confirm("cpu-baseline.sh")
-    time.sleep(25)
+    time.sleep(BACKGROUND_SETTLE_SECONDS)
     adb.run(["shell", "input keyevent KEYCODE_HOME"])
     deadline = time.time() + timeout_s
     survived = False
@@ -210,7 +216,7 @@ def main(argv):
             return finish(summary)
         summary["steps"].append(step("install-termux", "ok", install_termux(apk)))
         adb.run(["shell", "am start -n com.termux/.app.TermuxActivity"])
-        time.sleep(15)
+        time.sleep(TERMUX_LAUNCH_SETTLE_SECONDS)
         if wait_for_termux_home(args.termux_timeout):
             summary["steps"].append(step("launch-termux", "ok", "home directory ready"))
         else:
