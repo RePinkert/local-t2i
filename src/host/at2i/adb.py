@@ -1,0 +1,60 @@
+import os
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+ADB = ROOT / "tools" / "platform-tools" / "adb.exe"
+TMP = ROOT / "artifacts" / "tmp"
+
+
+class AdbError(RuntimeError):
+    pass
+
+
+def env():
+    TMP.mkdir(parents=True, exist_ok=True)
+    merged = dict(os.environ)
+    merged["TEMP"] = str(TMP)
+    merged["TMP"] = str(TMP)
+    return merged
+
+
+def run(args, timeout=180):
+    if not ADB.is_file():
+        raise AdbError("adb missing at %s, run scripts/fetch-tools.ps1" % ADB)
+    return subprocess.run(
+        [str(ADB), *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env(),
+        timeout=timeout,
+    )
+
+
+def shell(command, timeout=180):
+    proc = run(["shell", command], timeout=timeout)
+    if proc.returncode != 0:
+        raise AdbError("%s -> %s" % (command, proc.stderr.strip()))
+    return proc.stdout
+
+
+def devices():
+    out = []
+    for line in run(["devices"]).stdout.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        entry = {"serial": parts[0], "state": parts[1]}
+        if len(parts) > 2 and parts[2].startswith("transport_id:"):
+            entry["transport_id"] = parts[2].split(":", 1)[1]
+        out.append(entry)
+    return out
+
+
+def authorized_serial():
+    for entry in devices():
+        if entry["state"] == "device":
+            return entry["serial"]
+    raise AdbError("no authorized device: %s" % devices())

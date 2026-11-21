@@ -1,0 +1,169 @@
+import re
+
+REASON_RE = re.compile(r"reason=(\d+)\s*\(([^)]*)\)")
+SUBREASON_RE = re.compile(r"subreason=(\d+)")
+TIMESTAMP_RE = re.compile(r"timestamp=([0-9]{4}-[0-9]{2}-[0-9]{2}(?:[ ][0-9:]+)?)")
+DESCRIPTION_RE = re.compile(r"description=(.*)")
+PNAME_RE = re.compile(r"pname=([^ \n]+)")
+
+
+def parse_devices(text):
+    out = []
+    for line in text.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        entry = {"serial": parts[0], "state": parts[1]}
+        if len(parts) > 2 and parts[2].startswith("transport_id:"):
+            entry["transport_id"] = parts[2].split(":", 1)[1]
+        out.append(entry)
+    return out
+
+
+def parse_getprop(text):
+    props = {}
+    for line in text.splitlines():
+        if ": " not in line:
+            continue
+        key, _, value = line.partition(": ")
+        key = key.strip()
+        if key.startswith("[") and key.endswith("]"):
+            key = key[1:-1]
+        value = value.strip()
+        if value.startswith("[") and value.endswith("]"):
+            value = value[1:-1]
+        props[key] = value
+    return props
+
+
+def parse_free_m(text):
+    header = None
+    row = None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("Mem:"):
+            row = stripped.split()[1:]
+        elif header is None and "total" in stripped.split():
+            header = stripped.split()
+    if not header or not row:
+        return {}
+    values = {}
+    for name, value in zip(header, row):
+        try:
+            values[name] = int(value)
+        except ValueError:
+            values[name] = None
+    return {
+        "total_mb": values.get("total"),
+        "used_mb": values.get("used"),
+        "free_mb": values.get("free"),
+        "available_mb": values.get("available"),
+        "buff_cache_mb": values.get("buff/cache"),
+    }
+
+
+def parse_df_h(text, mount="/data"):
+    fallback = {}
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) < 6 or parts[0] == "Filesystem":
+            continue
+        row = {
+            "filesystem": parts[0],
+            "size": parts[1],
+            "used": parts[2],
+            "avail": parts[3],
+            "use_percent": parts[4],
+            "mount": parts[-1],
+        }
+        if row["mount"] == mount:
+            return row
+        fallback = row
+    return fallback
+
+
+def parse_battery(text):
+    out = {}
+    for line in text.splitlines():
+        stripped = line.strip()
+        if ":" not in stripped:
+            continue
+        key, _, value = stripped.partition(":")
+        key = key.strip()
+        value = value.strip()
+        if key == "temperature":
+            try:
+                out["temperature_c"] = int(value) / 10.0
+            except ValueError:
+                out["temperature_c"] = None
+        elif key in ("level", "scale", "voltage", "status", "health", "technology"):
+            out[key] = value
+    return out
+
+
+def parse_surfaceflinger_gles(text):
+    out = {"raw": None, "vendor": None, "renderer": None, "version": None}
+    for line in text.splitlines():
+        if "GLES:" not in line:
+            continue
+        payload = line.split("GLES:", 1)[1].strip()
+        parts = [part.strip() for part in payload.split(",")]
+        out["raw"] = payload
+        if len(parts) >= 2:
+            out["vendor"] = parts[0]
+            out["renderer"] = parts[1]
+        if len(parts) >= 3:
+            out["version"] = parts[2]
+        break
+    return out
+
+
+def parse_thermalservice(text):
+    out = []
+    for match in re.finditer(r"Temperature\{([^}]*)\}", text):
+        body = match.group(1)
+        entry = {}
+        for part in body.split(","):
+            if "=" not in part:
+                continue
+            key, _, value = part.partition("=")
+            entry[key.strip()] = value.strip()
+        out.append(entry)
+    return out
+
+
+def parse_package(text, package):
+    out = {"package": package}
+    for key in ("versionName", "versionCode", "firstInstallTime", "lastUpdateTime", "flags", "targetSdk"):
+        match = re.search(r"%s=(.*)" % key, text)
+        if match:
+            out[key] = match.group(1).strip()
+    return out
+
+
+def parse_exit_info(text, package):
+    entries = []
+    blocks = re.split(r"ApplicationExitInfo #", text)
+    for block in blocks[1:]:
+        entry = {"package": package}
+        reason = REASON_RE.search(block)
+        if reason:
+            entry["reason_code"] = int(reason.group(1))
+            entry["reason"] = reason.group(2)
+        subreason = SUBREASON_RE.search(block)
+        if subreason:
+            entry["subreason"] = int(subreason.group(1))
+        timestamp = TIMESTAMP_RE.search(block)
+        if timestamp:
+            entry["timestamp"] = timestamp.group(1)
+        description = DESCRIPTION_RE.search(block)
+        if description:
+            entry["description"] = description.group(1).strip()
+        pname = PNAME_RE.search(block)
+        if pname:
+            entry["pname"] = pname.group(1)
+        if len(entry) > 1:
+            entries.append(entry)
+    return entries

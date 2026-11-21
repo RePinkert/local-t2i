@@ -1,0 +1,8 @@
+tools/
+artifacts/
+models/*
+!models/models.manifest.json
+__pycache__/
+*.pyc
+*.log
+*.part

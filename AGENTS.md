@@ -1,0 +1,42 @@
+# android-t2i 项目约定
+
+根级约定见 `../AGENTS.md`。本项目特有：
+
+## 设备侧红线
+
+- 不 root、不解锁 bootloader、不刷机、不装系统服务、不做开机自启。代码里出现 `su`、`adb root`、`magisk`、`fastboot flash`、`BOOT_COMPLETED`、`pm enable`、`termux-boot` 即视为违规。
+- `termux-wake-lock` 只允许在 serving 态调用，且必须与 `termux-wake-unlock` 成对出现；停止路径必须收尾。
+- 设备端不探测 USB 状态（无权限且不可信）。「插着线才算设置期」靠拓扑隔离实现：setup 只绑回环，宿主用 `adb forward` 打通，且宿主侧要求 adb serial 不含冒号（无线调试一律拒绝，除非显式开逃生阀）。
+
+## 采集上下文
+
+- 每条设备事实都要带采集域标记：`shell`（adb shell）或 `app`（设备应用进程内）。用 adb shell 测出来的结论不能冒充 Termux 里的结论，doctor 的 schema 会因为缺 `ctx` 变红。
+- 峰值内存用 `time -v` 的 Maximum RSS 或 `/proc/<pid>/status` 的 `VmHWM`，不用 `dumpsys meminfo` 的瞬时快照。
+- 温度从宿主侧 `dumpsys battery` 取，不让应用读 `/sys/class/thermal`。
+
+## 权重
+
+- 权重只经 `models\models.manifest.json` 引用，源码里不写具体权重文件名，不写死 URL。
+- 权重与 `tools/`、`artifacts/` 一律不进版本库；`.gitignore` 挡产物。
+- 手动导入与远端下载走同一条校验路径，SHA-256 不过就拒。
+
+## 工具链
+
+- adb 一律用 `tools\platform-tools\adb.exe` 绝对路径，不吃 PATH 里的 adb。
+- **APK 路线（JDK / Android SDK / NDK）在 S0 判定出 Termux 不可行之前禁止安装**，省掉一整套 Android 构建维护。
+- 验证结论只认进程表、端口、HTTP 响应与像素统计，截图不算证据。
+
+## 像素判据
+
+- 同 seed 同 prompt 的两次输出用容差比，不比字节：MAE ≤ 2/255 或 PSNR ≥ 35 dB 算通过（移动 GPU 浮点归约不保证位级一致）。
+- 换 prompt 的两张图必须明显不同；全黑/全灰/单色一律不算出图成功。
+
+## 杀死条件
+
+- Vulkan 不可用且 CPU 慢到不可接受 → 设备端生成不成立，目标改写。
+- 切后台必被杀且 HyperOS「停用子进程限制」也救不回来 → 载体必须换 APK 前台服务。
+- 内存装不下 SD1.5-Q4 → 降到 TinySD 或更激进蒸馏。
+
+## 提交
+
+- 提交信息风格见根级 `AGENTS.md`。一条 commit 一件事。

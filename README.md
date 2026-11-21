@@ -1,0 +1,73 @@
+# android-t2i
+
+让一台安卓设备在局域网里当文生图节点：模型跑在设备上，局域网内任何客户端用 OpenAI 兼容接口调它。
+
+当前是**试验品**，只解决一件事：搞清楚「无 Root、不刷机的普通安卓机，能不能稳定跑轻量文生图，跑多快，跑不跑得动内存」。所以这个仓库先是一台**量尺**，不是产品。
+
+## 一条测一遍
+
+```powershell
+powershell -File scripts\check-all.ps1
+```
+
+先跑静态检查（零注释、只许 README/AGENTS 两个文档），再跑单元测试（17 例，全部离线，不碰设备）。
+
+## 一条跑起来
+
+```powershell
+powershell -File scripts\doctor.ps1
+```
+
+插上 USB、打开 USB 调试、在平板上点「允许」之后，这条命令会把设备事实写成 `artifacts\doctor.json`：SoC、GPU 渲染串、内存、可用存储、电池温度、Termux 是否已装、进程被杀记录。
+
+设备上跑模型的完整流程（S0 Spike）：
+
+```powershell
+powershell -File scripts\spike.ps1
+```
+
+它会依次做：Termux 安装 → 依赖安装 → sd.cpp 源码编译 → 推权重 → CPU 基线出图 → 拉回图片做像素比对 → Vulkan 判定 → 热节流与后台存活取证。每一段的结果落到 `artifacts\spike\`，跑完出一张结论表。
+
+## 已经量到的东西
+
+| 项 | 值 | 来源 |
+| --- | --- | --- |
+| 主机 CPU 参考 | 4 步 / 512×512 / LCM-LoRA / TAESD = 3.18 s/step，采样 13.4 s，总 15.6 s | `artifacts\host\host-ref.log` |
+| 主机峰值内存 | UNet 参数 1.40 GB + 计算缓冲 126 MB + clip 235 MB | 同上 |
+| 权重 | SD1.5-Q4_0 GGUF 1.67 GB（自带文本编码器，无需单独 clip）+ TAESD 9.3 MB + LCM-LoRA 128 MB | `models\models.manifest.json` |
+| 设备 | 小米 Pad 8 Pro，USB 已连，等待平板上确认「允许 USB 调试」 | `artifacts\adb-watch.log` |
+
+平板上的数还没量到：设备需要人在屏上点一次授权才能继续。
+
+## 权重
+
+```powershell
+powershell -File scripts\fetch-models.ps1 -Id taesd,lcm-lora-sdv1-5
+powershell -File scripts\fetch-models.ps1 -Id sd15-q4-0-gguf
+powershell -File scripts\fetch-models.ps1 -Id sd15-q4-0-gguf -LocalPath D:\weights\my.gguf
+```
+
+第一条从 Hugging Face 下载，第二条同，第三条是手动导入：本地已有权重就按本地文件走，脚本照样校验 SHA-256。权重不进版本库，来源与许可记在 `models\models.manifest.json`。
+
+## 目录
+
+```
+android-t2i/
+  scripts/        fetch-tools / fetch-models / doctor / spike / watch-device / check-all
+  src/host/at2i/  adb 封装、doctor 采集器、像素比对
+  src/device/     设备侧脚本（Termux 里跑）
+  tests/          单元测试
+  hooks/          pre-commit：静态检查 + 测试
+  models/         权重与清单（权重本身不进版本库）
+  tools/          platform-tools、sd.cpp 二进制、Termux 安装包（不进版本库）
+  artifacts/      运行证据：日志、图片、doctor.json、spike 结论（不进版本库）
+```
+
+## 边界
+
+- 不 root、不解锁 bootloader、不刷机、不装系统服务、不做开机自启。
+- 设备端服务只在前台会话里活着，用户关闭即结束。
+- 局域网接口要带 USB 期发放的 token；这是试验期取舍，明文 HTTP 仅限家庭内网。
+- APK 路线在 S0 判定出「Termux 不可行」之前不许安装工具链。
+
+细节见 [AGENTS.md](AGENTS.md)。
