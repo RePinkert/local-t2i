@@ -1,9 +1,11 @@
 {
   "backend": "cpu",
   "carrier": "termux",
-  "viable": null,
+  "viable": false,
   "reasons": [
-    "device run produced no timing, nothing to judge"
+    "cpu run 52.2s, no faster vulkan run measured",
+    "cpu path slower than 30s per image and no working vulkan",
+    "backgrounded run survived"
   ],
-  "recommendation": "no device measurement yet, run the spike before choosing a route"
+  "recommendation": "device side generation does not hold, rewrite the goal before writing the contract"
 }
