@@ -67,7 +67,7 @@ powershell -File scripts\fetch-models.ps1 -Id sd15-q4-0-gguf -LocalPath D:\weigh
 
 ```
 android-t2i/
-  scripts/        fetch-tools / fetch-models / doctor / spike / watch-device / check-all
+  scripts/        fetch-tools / fetch-models / doctor / spike / autorun / adb / check-all
   src/host/at2i/  adb 封装、doctor 采集器、像素比对
   src/device/     设备侧脚本（Termux 里跑）
   tests/          单元测试
