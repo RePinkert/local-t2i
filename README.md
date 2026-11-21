@@ -36,6 +36,14 @@ powershell -File scripts\autorun.ps1 -Minutes 360 -RunSpike
 
 它会一直等授权，一授权就自动把上面那条流程跑完。
 
+USB 弹窗一直不出（比如平板在息屏），可以走无线调试：平板「开发者选项 → 无线调试」里能看到**配对地址与配对码**，以及**连接地址与连接码**，把配对地址和 6 位配对码给我（或自己跑）：
+
+```powershell
+powershell -File scripts\pair-wireless.ps1 -Pairing 192.168.1.23:37000 -Code 123456 -Connect 192.168.1.23:41234
+```
+
+接上之后上面的流程照跑，差别只是链路从 USB 换成 WiFi。
+
 手上没有手机也能彩排整条链路——用一台假安卓把编排跑通：
 
 ```powershell
