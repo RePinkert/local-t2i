@@ -63,6 +63,7 @@ def build(summary, host_log, verdict=None):
         lines.append(row("后端", verdict.get("backend")))
         lines.append(row("载体", verdict.get("carrier")))
         lines.append(row("设备端可行", verdict.get("viable")))
+        lines.append(row("下一步", verdict.get("recommendation")))
         for reason in verdict.get("reasons", []):
             lines.append(row("依据", reason))
     return "\n".join(lines) + "\n"

@@ -76,6 +76,18 @@ def judge(summary):
     return verdict
 
 
+def recommend(decision):
+    if decision.get("viable") is None:
+        return "no device measurement yet, run the spike before choosing a route"
+    if decision.get("viable") is False:
+        return "device side generation does not hold, rewrite the goal before writing the contract"
+    backend = decision.get("backend")
+    carrier = decision.get("carrier")
+    if carrier == "apk":
+        return "minimal apk shell with a foreground service, %s backend" % backend
+    return "termux carrier with %s backend, write the contract next" % backend
+
+
 def main(argv):
     parser = argparse.ArgumentParser()
     parser.add_argument("--summary", required=True)
@@ -83,6 +95,7 @@ def main(argv):
     args = parser.parse_args(argv)
     summary = json.loads(Path(args.summary).read_text(encoding="utf-8"))
     verdict = judge(summary)
+    verdict["recommendation"] = recommend(verdict)
     payload = json.dumps(verdict, indent=2, ensure_ascii=False)
     print(payload)
     if args.out:
