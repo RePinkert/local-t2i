@@ -112,27 +112,34 @@ def pull_log(rel):
     return proc.stdout.decode("utf-8", "replace")
 
 
-def sample_battery_temperature(seconds, interval=15):
+def battery_temperature():
+    proc = adb.run(["shell", "dumpsys battery"])
+    for line in proc.stdout.splitlines():
+        if "temperature:" in line:
+            try:
+                return int(line.split(":")[1].strip()) / 10.0
+            except ValueError:
+                return None
+    return None
+
+
+def sample_battery_temperature(max_seconds, interval=15, stop_marker=None):
     series = []
-    deadline = time.time() + seconds
+    deadline = time.time() + max_seconds
     while time.time() < deadline:
-        proc = adb.run(["shell", "dumpsys battery"])
-        for line in proc.stdout.splitlines():
-            if "temperature:" in line:
-                value = line.split(":")[1].strip()
-                try:
-                    series.append({"at": time.strftime("%H:%M:%S"), "temperature_c": int(value) / 10.0})
-                except ValueError:
-                    pass
-                break
+        value = battery_temperature()
+        if value is not None:
+            series.append({"at": time.strftime("%H:%M:%S"), "temperature_c": value})
+        if stop_marker and push.exists(stop_marker):
+            break
         time.sleep(interval)
     return series
 
 
 def run_thermal_loop(timeout_s=3600):
     launch_and_confirm("thermal-run.sh")
-    series = sample_battery_temperature(timeout_s, 15)
-    done = wait_for("%s/out/thermal.done" % APP_HOME, timeout_s)
+    series = sample_battery_temperature(timeout_s, 15, "%s/out/thermal.done" % APP_HOME)
+    done = wait_for("%s/out/thermal.done" % APP_HOME, 120)
     log_text = pull_log("%s/out/thermal.log" % APP_HOME)
     (ARTIFACTS / "thermal.log").write_text(log_text, encoding="utf-8")
     (ARTIFACTS / "thermal-temp.json").write_text(json.dumps(series, indent=2), encoding="utf-8")
@@ -144,12 +151,31 @@ def run_thermal_loop(timeout_s=3600):
     return done, iterations, series
 
 
+def device_process_alive():
+    proc = push.run_as("ps -A")
+    if proc.returncode != 0:
+        return None
+    for line in proc.stdout.decode("utf-8", "replace").splitlines():
+        stripped = line.strip()
+        if stripped.endswith("/sd") or stripped.endswith("/sd-cli"):
+            return True
+    return False
+
+
 def run_background_kill_test(timeout_s=1800):
     push.run_as("rm -f %s/out/cpu-baseline.done" % APP_HOME)
     launch_and_confirm("cpu-baseline.sh")
     time.sleep(25)
     adb.run(["shell", "input keyevent KEYCODE_HOME"])
-    survived = wait_for("%s/out/cpu-baseline.done" % APP_HOME, timeout_s)
+    deadline = time.time() + timeout_s
+    survived = False
+    while time.time() < deadline:
+        if push.exists("%s/out/cpu-baseline.done" % APP_HOME):
+            survived = True
+            break
+        if device_process_alive() is False:
+            break
+        time.sleep(10)
     exit_text = adb.run(["shell", "dumpsys activity exit-info"]).stdout
     (ARTIFACTS / "exit-info.txt").write_text(exit_text, encoding="utf-8", errors="replace")
     kills = []
@@ -164,6 +190,7 @@ def main(argv):
     parser.add_argument("--skip-weights", action="store_true")
     parser.add_argument("--skip-vulkan", action="store_true")
     parser.add_argument("--bootstrap-timeout", type=int, default=3600)
+    parser.add_argument("--termux-timeout", type=int, default=180)
     args = parser.parse_args(argv)
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
     summary = {"schema": "at2i-spike/1", "started_at": time.strftime("%Y-%m-%dT%H:%M:%S"), "steps": []}
@@ -180,7 +207,7 @@ def main(argv):
         summary["steps"].append(step("install-termux", "ok", install_termux(apk)))
         adb.run(["shell", "am start -n com.termux/.app.TermuxActivity"])
         time.sleep(15)
-        if wait_for_termux_home():
+        if wait_for_termux_home(args.termux_timeout):
             summary["steps"].append(step("launch-termux", "ok", "home directory ready"))
         else:
             summary["steps"].append(step("launch-termux", "fail", "home directory never appeared"))
@@ -219,7 +246,7 @@ def main(argv):
             ("models/loras/lcm-lora-sdv1-5.safetensors", "lcm-lora-sdv1-5"),
         ]
         for dest_rel, model_id in weights:
-            source = ROOT / "models" / dest_rel
+            source = ROOT / dest_rel
             if not source.is_file():
                 summary["steps"].append(step("weight-%s" % model_id, "fail", "missing on host"))
                 continue

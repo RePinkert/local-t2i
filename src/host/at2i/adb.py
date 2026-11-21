@@ -4,6 +4,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 ADB = ROOT / "tools" / "platform-tools" / "adb.exe"
+COMMAND = [str(ADB)]
 TMP = ROOT / "artifacts" / "tmp"
 
 
@@ -20,10 +21,10 @@ def env():
 
 
 def run(args, timeout=180):
-    if not ADB.is_file():
-        raise AdbError("adb missing at %s, run scripts/fetch-tools.ps1" % ADB)
+    if not Path(COMMAND[0]).is_file():
+        raise AdbError("adb missing at %s, run scripts/fetch-tools.ps1" % COMMAND[0])
     return subprocess.run(
-        [str(ADB), *args],
+        [*COMMAND, *args],
         capture_output=True,
         text=True,
         encoding="utf-8",

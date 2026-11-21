@@ -36,6 +36,12 @@ powershell -File scripts\autorun.ps1 -Minutes 360 -RunSpike
 
 它会一直等授权，一授权就自动把上面那条流程跑完。
 
+手上没有手机也能彩排整条链路——用一台假安卓把编排跑通：
+
+```powershell
+powershell -File scripts\rehearse-spike.ps1
+```
+
 ## 已经量到的东西
 
 | 项 | 值 | 来源 |

@@ -1,0 +1,106 @@
+import os
+import shutil
+import subprocess
+import sys
+
+SANDBOX = os.environ.get("FAKE_SANDBOX", "")
+SHELL = os.environ.get("FAKE_SH", shutil.which("sh") or "sh")
+HOME = os.path.join(SANDBOX, "home")
+APP_HOME = os.path.join(HOME, "files", "home")
+DONE_MARKERS = {
+    "bootstrap.sh": "bootstrap.done",
+    "cpu-baseline.sh": "cpu-baseline.done",
+    "thermal-run.sh": "thermal.done",
+    "vulkan-build.sh": "vulkan-build.done",
+    "vulkan-probe.sh": "vulkan-probe.done",
+}
+
+
+def app_home():
+    os.makedirs(APP_HOME, exist_ok=True)
+    return APP_HOME
+
+
+def run_shell(command):
+    if command.startswith("run-as com.termux sh -c '"):
+        inner = command[len("run-as com.termux sh -c '"):].rstrip("'")
+        app_home()
+        env = dict(os.environ)
+        env["HOME"] = HOME
+        proc = subprocess.run([SHELL, "-c", inner], capture_output=True, cwd=HOME, env=env)
+        sys.stdout.write(proc.stdout.decode("utf-8", "replace"))
+        sys.stderr.write(proc.stderr.decode("utf-8", "replace"))
+        return proc.returncode
+    if command.startswith("am start"):
+        script = None
+        parts = command.split()
+        for index, part in enumerate(parts):
+            if part.endswith("RUN_COMMAND_ARGUMENTS") and index + 1 < len(parts):
+                script = parts[index + 1]
+        if script:
+            name = os.path.basename(script)
+            out_dir = os.path.join(app_home(), ".local", "at2i", "out")
+            os.makedirs(out_dir, exist_ok=True)
+            with open(os.path.join(out_dir, name + ".started"), "w") as handle:
+                handle.write("started")
+            done = DONE_MARKERS.get(name)
+            if done:
+                with open(os.path.join(out_dir, done), "w") as handle:
+                    handle.write("done")
+            if name == "cpu-baseline.sh":
+                template = os.environ.get("FAKE_DEVICE_PNG")
+                if template and os.path.isfile(template):
+                    shutil.copyfile(template, os.path.join(out_dir, "device-ref.png"))
+                with open(os.path.join(out_dir, "device-ref.log"), "w") as handle:
+                    handle.write("[I] sampling completed, taking 42.00s\n")
+                    handle.write("[I] generate_image completed in 45.00s\n")
+                    handle.write("\tMaximum resident set size (kbytes): 1900000\n")
+            if name == "thermal-run.sh":
+                with open(os.path.join(out_dir, "thermal.log"), "w") as handle:
+                    for index in range(1, 11):
+                        handle.write("iteration %d ms 45000\n" % index)
+        sys.stdout.write("Starting: Intent { act=com.termux.app.RUN_COMMAND }\n")
+        return 0
+    if "dumpsys battery" in command:
+        sys.stdout.write("  level: 80\n  temperature: 318\n  technology: Li-ion\n")
+        return 0
+    if "dumpsys activity exit-info" in command:
+        sys.stdout.write("  ApplicationExitInfo #0:\n      reason=4 (LOW_MEMORY)\n      pname=com.termux\n")
+        return 0
+    if "input keyevent" in command:
+        return 0
+    sys.stdout.write("unknown command\n")
+    return 0
+
+
+def main(argv):
+    if not argv:
+        return 1
+    if argv[0] == "devices":
+        sys.stdout.write("List of devices attached\nFAKE123\tdevice\n")
+        return 0
+    if argv[0] == "install":
+        sys.stdout.write("Success\n")
+        return 0
+    if argv[0] == "shell":
+        command = argv[1] if len(argv) > 1 else ""
+        for marker in ("cat >> ", "cat > "):
+            if marker in command and "run-as com.termux" in command:
+                start = command.index("'") + 1
+                end = command.rindex("'")
+                inner = command[start:end]
+                relative = inner.split(marker, 1)[1].strip()
+                target = os.path.join(HOME, relative)
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                data = sys.stdin.buffer.read()
+                mode = "ab" if marker == "cat >> " else "wb"
+                with open(target, mode) as handle:
+                    handle.write(data)
+                sys.stdout.write(str(len(data)))
+                return 0
+        return run_shell(command)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

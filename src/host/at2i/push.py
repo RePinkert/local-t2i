@@ -1,8 +1,8 @@
 import argparse
 import base64
-import io
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 if __package__ in (None, ""):
@@ -17,7 +17,7 @@ HOME = "files/home/.local/at2i"
 
 def run_as_argv(command):
     quoted = "run-as %s sh -c '%s'" % (APP, command)
-    return [str(adb.ADB), "shell", quoted]
+    return [*adb.COMMAND, "shell", quoted]
 
 
 def run_as(command, stdin=None):
@@ -27,6 +27,13 @@ def run_as(command, stdin=None):
         capture_output=True,
         env=adb.env(),
     )
+
+
+def run_as_with_payload(command, payload):
+    with tempfile.TemporaryFile() as handle:
+        handle.write(payload)
+        handle.seek(0)
+        return run_as(command, stdin=handle)
 
 
 def normalize_text(data):
@@ -80,7 +87,7 @@ def push_file_resumable(source, dest_rel, chunk_size=64 * 1024 * 1024, text=Fals
             if not chunk:
                 break
             payload = normalize_text(chunk) if text else chunk
-            proc = run_as("cat >> %s" % dest_rel, stdin=io.BytesIO(payload))
+            proc = run_as_with_payload("cat >> %s" % dest_rel, payload)
             if proc.returncode != 0:
                 raise RuntimeError(
                     "push failed for %s at offset %d: %s"
@@ -95,7 +102,7 @@ def push_file(source, dest_rel, text=False):
     if text:
         with open(source_path, "rb") as handle:
             payload = normalize_text(handle.read())
-        proc = run_as("cat > %s" % dest_rel, stdin=io.BytesIO(payload))
+        proc = run_as_with_payload("cat > %s" % dest_rel, payload)
     else:
         with open(source_path, "rb") as handle:
             proc = run_as("cat > %s" % dest_rel, stdin=handle)

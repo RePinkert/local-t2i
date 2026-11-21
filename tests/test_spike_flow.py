@@ -1,0 +1,135 @@
+import os
+import shutil
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "host"))
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from at2i import adb
+from at2i import push
+from at2i import spike
+from at2i import verdict
+
+FAKE_ADB = Path(__file__).resolve().parents[1] / "src" / "host" / "at2i" / "fake_adb.py"
+
+
+
+
+def build_project(tmp_path):
+    root = tmp_path / "project"
+    (root / "tools").mkdir(parents=True)
+    (root / "artifacts" / "host").mkdir(parents=True)
+    (root / "src" / "device").mkdir(parents=True)
+    (root / "models" / "checkpoints").mkdir(parents=True)
+    (root / "models" / "vae").mkdir(parents=True)
+    (root / "models" / "loras").mkdir(parents=True)
+    source_root = Path(__file__).resolve().parents[1]
+    for script in (source_root / "src" / "device").glob("*.sh"):
+        shutil.copy(script, root / "src" / "device" / script.name)
+    (root / "tools" / "termux-app_arm64-v8a.apk").write_bytes(b"apk")
+    (root / "tools" / "sd-cpp-src.zip").write_bytes(b"zip")
+    model = root / "models" / "checkpoints" / "stable-diffusion-v1-5-Q4_0.gguf"
+    model.write_bytes(b"gguf-bytes")
+    vae = root / "models" / "vae" / "diffusion_pytorch_model.safetensors"
+    vae.write_bytes(b"vae-bytes")
+    lora = root / "models" / "loras" / "lcm-lora-sdv1-5.safetensors"
+    lora.write_bytes(b"lora-bytes")
+    import hashlib
+
+    manifest = {
+        "schema": "at2i-models/1",
+        "entries": [
+            {
+                "id": "sd15-q4-0-gguf",
+                "role": "checkpoint-gguf",
+                "file": model.name,
+                "url": "https://example.invalid/model.gguf",
+                "size_bytes": model.stat().st_size,
+                "sha256": hashlib.sha256(model.read_bytes()).hexdigest(),
+                "license": "test",
+                "note": "test",
+            },
+            {
+                "id": "taesd",
+                "role": "vae",
+                "file": vae.name,
+                "url": "https://example.invalid/vae.safetensors",
+                "size_bytes": vae.stat().st_size,
+                "sha256": hashlib.sha256(vae.read_bytes()).hexdigest(),
+                "license": "test",
+                "note": "test",
+            },
+            {
+                "id": "lcm-lora-sdv1-5",
+                "role": "lora",
+                "file": lora.name,
+                "url": "https://example.invalid/lora.safetensors",
+                "size_bytes": lora.stat().st_size,
+                "sha256": hashlib.sha256(lora.read_bytes()).hexdigest(),
+                "license": "test",
+                "note": "test",
+            },
+        ],
+    }
+    (root / "models" / "models.manifest.json").write_text(__import__("json").dumps(manifest), encoding="utf-8")
+    return root
+
+
+def make_reference(root):
+    rows = np.linspace(0, 255, 32).reshape(32, 1)
+    cols = np.linspace(0, 255, 32).reshape(1, 32)
+    gray = (rows + cols) / 2.0
+    array = np.stack([gray, gray, gray], axis=2).astype("uint8")
+    path = root / "artifacts" / "host" / "host-ref.png"
+    Image.fromarray(array).save(path)
+    return path
+
+
+def fake_env(monkeypatch, tmp_path, sandbox, png=""):
+    monkeypatch.setenv("FAKE_SANDBOX", str(sandbox))
+    monkeypatch.setenv("FAKE_SH", shutil.which("sh") or r"C:\Program Files\Git\bin\sh.exe")
+    monkeypatch.setenv("FAKE_DEVICE_PNG", png)
+
+def test_spike_runs_end_to_end_against_a_fake_tablet(tmp_path, monkeypatch):
+    root = build_project(tmp_path)
+    reference = make_reference(root)
+    sandbox = tmp_path / "sandbox"
+    (sandbox / "home").mkdir(parents=True)
+    fake_env(monkeypatch, tmp_path, sandbox, str(reference))
+    monkeypatch.setattr(adb, "COMMAND", [sys.executable, str(FAKE_ADB)])
+    monkeypatch.setattr(spike, "ROOT", root)
+    monkeypatch.setattr(spike, "ARTIFACTS", root / "artifacts" / "spike")
+    assert spike.main(["--skip-vulkan", "--termux-timeout", "20"]) == 0
+    summary = __import__("json").loads((root / "artifacts" / "spike" / "summary.json").read_text(encoding="utf-8"))
+    names = [entry["name"] for entry in summary["steps"]]
+    assert "authorize" in names
+    assert "push-bootstrap.sh" in names
+    assert "weight-sd15-q4-0-gguf" in names
+    assert "cpu-baseline" in names
+    assert summary["weights"]["sd15-q4-0-gguf"]["matched"] is True
+    assert summary["weights"]["taesd"]["matched"] is True
+    assert summary["weights"]["lcm-lora-sdv1-5"]["matched"] is True
+    assert (root / "artifacts" / "spike" / "summary.json").is_file()
+    assert (root / "artifacts" / "spike" / "device-facts.txt").is_file()
+
+
+def test_push_resumes_a_half_transferred_file(tmp_path, monkeypatch):
+    root = build_project(tmp_path)
+    sandbox = tmp_path / "sandbox"
+    (sandbox / "home").mkdir(parents=True)
+    fake_env(monkeypatch, tmp_path, sandbox)
+    monkeypatch.setattr(adb, "COMMAND", [sys.executable, str(FAKE_ADB)])
+    source = tmp_path / "payload.bin"
+    source.write_bytes(b"0123456789" * 100)
+    target = "files/home/.local/at2i/payload.bin"
+    partial = sandbox / "home" / target
+    partial.parent.mkdir(parents=True, exist_ok=True)
+    partial.write_bytes(b"0123456789" * 40)
+    size, complete = push.push_file_resumable(source, target, chunk_size=256)
+    assert complete is True
+    assert size == 1000
+    assert partial.read_bytes() == b"0123456789" * 100
