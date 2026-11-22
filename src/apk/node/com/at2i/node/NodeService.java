@@ -60,7 +60,7 @@ public class NodeService extends Service {
                     new ModelStore.Progress() {
                         @Override
                         public void running(String name, long done, long total) {
-                            startForeground(7, notification("姝ｅ湪涓嬭浇 " + name + " " + (done * 100 / total) + "%"));
+                            startForeground(7, notification("正在下载 " + name + " " + (done * 100 / total) + "%"));
                         }
 
                         @Override
@@ -70,7 +70,7 @@ public class NodeService extends Service {
                     });
             store.download(
                     "https://huggingface.co/gpustack/stable-diffusion-v1-5-GGUF/resolve/main/stable-diffusion-v1-5-Q4_0.gguf",
-                    store.checkpoint(),
+                    store.checkpointQ4(),
                     "c2f6e92f9d08d69cc673a1003528ac8199274b3c0eaec88d5fbefe5af67bd42b",
                     new ModelStore.Progress() {
                         @Override

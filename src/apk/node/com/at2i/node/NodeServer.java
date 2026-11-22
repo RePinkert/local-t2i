@@ -181,22 +181,24 @@ public class NodeServer {
             command.add("--taesd");
             command.add(store.vae().getAbsolutePath());
             command.add("--lora-model-dir");
-            if ("sd15q8".equals(store.model())) {
+            if ("sd15q8".equals(store.model()) && !"cpu".equals(store.backend())) {
                 command.add(store.loraDir().getAbsolutePath() + "-empty");
             } else {
                 command.add(store.lora().getParentFile().getAbsolutePath());
             }
             command.add("--cfg-scale");
             command.add("1");
-            command.add("--flash-attn");
-            command.add("off");
+            if (!"cpu".equals(store.backend())) {
+                command.add("--flash-attn");
+                command.add("off");
+            }
             command.add("-H");
             command.add(String.valueOf(height));
             command.add("-W");
             command.add(String.valueOf(width));
         }
         command.add("-p");
-        command.add(prompt);
+        command.add(prompt + "<lora:lcm-lora-sdv1-5:1>");
         command.add("--steps");
         command.add(String.valueOf(steps));
         String backend = store.backend();

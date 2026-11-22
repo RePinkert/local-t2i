@@ -119,11 +119,15 @@ public class ModelStore {
         return new File(models(), "v1-5-pruned_Q8_0.gguf");
     }
 
+    public File checkpointQ4() {
+        return new File(models(), "stable-diffusion-v1-5-Q4_0.gguf");
+    }
+
     public File checkpoint() {
         if ("sd15q8".equals(model())) {
             return checkpointQ8();
         }
-        return new File(models(), "stable-diffusion-v1-5-Q4_0.gguf");
+        return checkpointQ4();
     }
 
     public static final String[] MODELS = {"sd15", "sd15q8", "moss"};

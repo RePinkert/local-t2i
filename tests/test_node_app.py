@@ -50,7 +50,7 @@ def test_the_node_downloads_the_weights_with_a_checksum():
 def test_the_node_runs_the_runtime_with_the_prompt_it_was_given():
     server = read("NodeServer.java")
     assert 'command.add("-p")' in server
-    assert 'command.add(prompt);' in server
+    assert "command.add(prompt +" in server
     assert "--backend" in server
     assert 'store.backend()' in server
 
@@ -75,6 +75,27 @@ def test_the_manifest_lists_the_modern_model():
     assert "Qwen3.5-9B-UD-IQ2_XXS.gguf" in files
     assert "flux2-vae_small.safetensors" in files
     assert "tokenizer.json" in files
+
+
+def test_the_node_asks_for_the_lora_by_name_in_the_prompt():
+    server = read("NodeServer.java")
+    assert "<lora:lcm-lora-sdv1-5:1>" in server
+    assert "command.add(prompt);" not in server
+
+
+def test_each_weight_downloads_to_its_own_file():
+    service = read("NodeService.java")
+    store = read("ModelStore.java")
+    assert "checkpointQ4()" in service
+    assert "checkpointQ8()" in service
+    assert "store.checkpoint()," not in service
+    assert "public File checkpointQ4()" in store
+
+
+def test_the_node_says_what_it_is_downloading_in_readable_chinese():
+    service = read("NodeService.java")
+    assert "正在下载" in service
+    assert "已就绪" in service
 
 
 def test_the_node_apk_avoids_what_android_cannot_compile():

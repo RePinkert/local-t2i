@@ -110,6 +110,10 @@
 - **把 f16 赶出图里的改法** ✓✓✓：sd.cpp 的 `src/model/common/ggml_block.hpp` 里所有取权重类型的地方都过一道 `sd_weight_type()` ✓✓（设备没有 f16 着色器时把 f16/bf16 降级成 f32 ✓✓），由环境变量 **`SD_NO_F16=1`** 开关 ✓✓（CPU 路径不受影响 ✓✓）。补丁在 `scripts/patches/0002-sd-cpp-keep-the-graph-out-of-f16.patch` ✓✓。
 - **别信文件名，要信张量类型** ✓✓✓：`scripts/gguf-types.py` 用 HTTP Range 只取 GGUF 头部就能列出全部张量的量化类型 ✓✓（F32/F16/Q4_0/Q8_0… ✓✓）。实测：`kostakoff/.../v1-5-pruned_Q8_0.gguf` 是 **`F32: 691 | Q8_0: 440`** ✓✓（无 f16 ✓✓），而 `gpustack/.../stable-diffusion-v1-5-Q8_0.gguf` **名字写着 Q8_0、实际还带 q4_0 和 f16** ✗✗ ✗。
 - **SD1.5-Q8 在 CPU 上出图成功** ✓✓✓：`POST /v1/images/generations` → **HTTP 200，40.9 s** ✓✓（Q4_0 是 37.6 s ✓✓）。
+- **LoRA 要在 prompt 里点名才生效** ✓✓✓：`--lora-model-dir` **只是搜索目录** ✓✓，sd.cpp 靠 prompt 里的 `<lora:文件名:倍率>` 才会加载 ✓✓（`docs/models/lora.md` 写得清清楚楚 ✓✓）。**只给目录不给名字 = LoRA 从未加载** ✓✓ → 4 步裸 SD1.5 → **糊成一团** ✓✓（512×512 只有 1.2 万种颜色 ✓✓，正常图是 8~14 万 ✓✓）。加上 `<lora:lcm-lora-sdv1-5:1>` 之后 PNG 变成 **468 900 字节** ✓✓（与 S0 记录逐字节对上 ✓✓），颜色 9.4 万 ✓✓。
+- **下载条目不能跟着当前选中的模型走** ✓✓✓：`ModelStore.checkpoint()` 在选中 `sd15q8` 时返回 **Q8 的路径** ✓✓ → 于是下载清单里那条 Q4_0 用了 `store.checkpoint()` ✓✓ → **Q4_0 的内容被下到了 Q8 文件名下** ✓✓ → 设备上的「Q8」其实是 Q4_0 ✓✓（权重统计 `f16: 395 | q4_0: 291` ✓✓ 就是 Q4_0 的指纹 ✓✓）。**每个下载条目都要有自己的固定目标文件** ✓✓（`checkpointQ4()` / `checkpointQ8()` ✓✓）。
+- **app 不是 debuggable 就没人能查它的目录** ✓✓：`run-as com.at2i.node` 报「package not debuggable」 ✓✓ → 文件被污染也发现不了 ✓✓ → **只能靠 app 自己的 SHA 校验** ✓✓（SHA 不过就重下 ✓✓，这轮就是这么自愈的 ✓✓）。
+- **中文通知会变乱码** ✓✓：源文件里那两条字符串是 GBK 存的 ✓✓（`姝ｅ湪涓嬭浇` ✓✓），javac 按 UTF-8 读就出乱码 ✓✓。**在源码里直接写 UTF-8** ✓✓。
 - **CPU 跑 MOSS 不现实** ✓✓：实测 **50 分钟没出图** ✓✓（5B DiT + 9B 文本编码器全在 CPU ✓✓），进程一直占着 3.17 GB ✓✓。
 - **MOSS 在 Vulkan 上能装进显存但提交时丢设备** ✓✓：3.17 GB VRAM ✓✓ + 378 tensors ✓✓ + 加载 2.22 s ✓✓ → `vk::Queue::submit: ErrorDeviceLost` ✓✓（多半是 GPU 看门狗 ✓✓，5B DiT 在 1024×1024 的单次 dispatch 太重 ✓✓）。
 - **ggml-vulkan 的 CMake 依赖** ✓✓：`find_package(Vulkan COMPONENTS glslc)` ✓✓ + `find_package(SPIRV-Headers CONFIG)` ✓✓；Vulkan SDK 装不动（要管理员 ✓✗），就手写 `tools\apk\vulkan-cmake\VulkanConfig.cmake` ✓✓ + `SPIRV-HeadersConfig.cmake` ✓✓（带 `Vulkan::glslc` ✓✓ 与 `Vulkan::Vulkan` → `libvulkan.so` ✓✓）。
