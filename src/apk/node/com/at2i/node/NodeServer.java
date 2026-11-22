@@ -177,11 +177,15 @@ public class NodeServer {
             command.add(String.valueOf(side));
         } else {
             command.add("-m");
-            command.add(store.checkpoint().getAbsolutePath());
+            if ("cpu".equals(store.backend())) {
+                command.add(store.checkpoint().getAbsolutePath());
+            } else {
+                command.add(store.checkpointQ4().getAbsolutePath());
+            }
             command.add("--taesd");
             command.add(store.vae().getAbsolutePath());
             command.add("--lora-model-dir");
-            if ("sd15q8".equals(store.model()) && !"cpu".equals(store.backend())) {
+            if (false) {
                 command.add(store.loraDir().getAbsolutePath() + "-empty");
             } else {
                 command.add(store.lora().getParentFile().getAbsolutePath());
@@ -193,6 +197,10 @@ public class NodeServer {
                 command.add("off");
                 command.add("--conv-direct");
                 command.add("off");
+                command.add("--lora-apply-mode");
+                command.add("immediately");
+                command.add("--tensor-type-rules");
+                command.add("model\\.=q4_0");
             }
             command.add("-H");
             command.add(String.valueOf(height));
@@ -249,14 +257,6 @@ public class NodeServer {
             + " LD_LIBRARY_PATH=" + builder.environment().get("LD_LIBRARY_PATH"));
         if (!"cpu".equals(store.backend())) {
             builder.environment().put("SD_NO_F16", "1");
-            builder.environment().put("GGML_VK_DISABLE_F16", "1");
-            builder.environment().put("GGML_VK_DISABLE_MULTI_ADD", "1");
-            builder.environment().put("GGML_VK_DISABLE_MMVQ", "1");
-            builder.environment().put("GGML_VK_DISABLE_FUSION", "1");
-            builder.environment().put("GGML_VK_DISABLE_DOT", "1");
-            builder.environment().put("GGML_VK_DISABLE_COOPMAT", "1");
-            builder.environment().put("GGML_VK_DISABLE_GRAPH_OPTIMIZE", "1");
-            builder.environment().put("GGML_VK_DISABLE_DESCRIPTOR_REUSE", "1");
         }
         Log.i(TAG, "starting the runtime: " + command);
         Process process = builder.start();
@@ -295,12 +295,31 @@ public class NodeServer {
     }
 
     private static int number(String text, String name, int fallback) {
-        String value = field(text, name);
-        if (value.isEmpty()) {
+        String needle = "\"" + name + "\"";
+        int at = text.indexOf(needle);
+        if (at < 0) {
+            return fallback;
+        }
+        int colon = text.indexOf(':', at + needle.length());
+        if (colon < 0) {
+            return fallback;
+        }
+        int start = colon + 1;
+        while (start < text.length() && Character.isWhitespace(text.charAt(start))) {
+            start++;
+        }
+        if (start < text.length() && text.charAt(start) == '"') {
+            return fallback;
+        }
+        int end = start;
+        while (end < text.length() && (Character.isDigit(text.charAt(end)) || text.charAt(end) == '-')) {
+            end++;
+        }
+        if (end == start) {
             return fallback;
         }
         try {
-            return Integer.parseInt(value.trim());
+            return Integer.parseInt(text.substring(start, end));
         } catch (NumberFormatException error) {
             return fallback;
         }
