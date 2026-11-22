@@ -100,6 +100,10 @@
 - **OpenCL 在 app 进程里拿不到厂商驱动** ✗✗：设备没有 `/vendor/etc/OpenCL/vendors` ✗✗（也没有 `/system/vendor/Khronos/OpenCL/vendors` ✗✗）；`OCL_ICD_VENDORS` 自建 icd ✗✗、`OCL_ICD_FILENAMES` 直给驱动名 ✗✗、把 `libOpenCL_adreno.so` 复制进 app 目录 ✗✗ 都试过 ✗✗，probe 仍然静默返回空 ✗✗。判定是**链接命名空间**把厂商驱动挡在 app 之外 ✗✗。**这条路线在不做系统改动的前提下走不通** ✗✗。
 - **APK 打包的 zip 是 Update 模式** ✗✗ → 上一次的 `lib/arm64-v8a/libat2isd.so` 条目会**留在包里** ✗✗ → 装上去的是**上一次的运行时** ✗✗（踩过一次：明明编了 Vulkan，装的却是 OpenCL ✓✓）。现在打包前先删旧条目 ✓✓，并且**校验包里那份的字节数等于要装的那份** ✗✗ 不等就报错 ✓✓。
 - **`LD_LIBRARY_PATH` 里不能放 `/vendor/lib64`** ✗✗：会让**厂商的 libc++.so** 抢走系统的 ✗✗，系统 libvulkan.so 需要的 `_ZNSt3__13__hash_memoryEPKvm` ✗✗ 就找不到了 ✗✗ → `CANNOT LINK EXECUTABLE` ✗✗。只留 app 自己的目录 + `/system/lib64` ✓✓。
+- **GPU 路径的真正拦路虎查到了** ✓✓✓：sd.cpp 的图**默认用 f16** ✓✓ —— `src/model/common/ggml_block.hpp` 里 `get_type(prefix + "weight", tensor_storage_map, GGML_TYPE_F16)` ✓✓（卷积权重查不到条目就用 f16 ✓✓），图里因此**必然有 f16 张量** ✗✗ → 需要 f16 着色器 ✗✗ → 这台设备（`fp16: 0` ✓✓）**必然失败** ✗✗✗。
+- **f16 的来源逐个排除过** ✓✓：LoRA 合并 ✗✗（去掉照样失败 ✓✓）、taesd VAE ✗✗（挪回 CPU 照样失败 ✓✓）、flash attention ✗✗（`--flash-attn off` 照样失败 ✓✓）、权重本身 ✗✗（Q8_0 模型是 `f32: 825 | q8_0: 440` ✓✓，没有 f16 ✓✓）。
+- **要在 ggml 里定位是哪种张型缺失** ✓✓：在 `GGML_ASSERT(dmmv != nullptr)` 前面加一行 `GGML_LOG_ERROR` 打出 `src0/src1/dst` ✓✓ → 立刻看到 `no dmmv for src0 f16 src1 f16 dst f32` ✓✓✓（**src0 是权重 ✗✗ → 权重被转成了 f16** ✗✗）✓✓。
+- **下一步的修法** ✓✓：把 sd.cpp 的 `get_type` 默认类型从 F16 改成 F32（按后端能力选 ✓✓），图里就没有 f16 ✗✗ → 这台设备的 Vulkan 路径就能通 ✓✓✓。**这是改 sd.cpp 源码的活** ✓✓（我们是本地编译 ✓✓）。
 - **CPU 跑 MOSS 不现实** ✓✓：实测 **50 分钟没出图** ✓✓（5B DiT + 9B 文本编码器全在 CPU ✓✓），进程一直占着 3.17 GB ✓✓。
 - **MOSS 在 Vulkan 上能装进显存但提交时丢设备** ✓✓：3.17 GB VRAM ✓✓ + 378 tensors ✓✓ + 加载 2.22 s ✓✓ → `vk::Queue::submit: ErrorDeviceLost` ✓✓（多半是 GPU 看门狗 ✓✓，5B DiT 在 1024×1024 的单次 dispatch 太重 ✓✓）。
 - **ggml-vulkan 的 CMake 依赖** ✓✓：`find_package(Vulkan COMPONENTS glslc)` ✓✓ + `find_package(SPIRV-Headers CONFIG)` ✓✓；Vulkan SDK 装不动（要管理员 ✓✗），就手写 `tools\apk\vulkan-cmake\VulkanConfig.cmake` ✓✓ + `SPIRV-HeadersConfig.cmake` ✓✓（带 `Vulkan::glslc` ✓✓ 与 `Vulkan::Vulkan` → `libvulkan.so` ✓✓）。

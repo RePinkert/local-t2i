@@ -119,3 +119,17 @@ Success |
 | 绕开 37 秒瓶颈的路 | **全量化权重 + Vulkan** | `v1-5-pruned_Q8_0.gguf`（3.23 GB）没有 f16 张量 |
 
 这一轮还修掉三个真 bug：`sd.cpp` 的 `SD_OPENCL` 不注册 ggml 后端、APK 的 zip 留下上一次的运行时、`LD_LIBRARY_PATH` 里的厂商 libc++ 抢走系统 libc++。
+
+### GPU 路径的根因（第二轮续）
+
+把 ggml 的断言改成会打印类型之后，答案直接落地：
+
+```
+ggml_vulkan: no dmmv for src0 f16 src1 f16 dst f32
+```
+
+`src0` 是**权重**。而 Q8_0 模型本身的权重是 `f32: 825 | q8_0: 440`，没有 f16 —— 说明 **sd.cpp 在建图时把权重转成了 f16**。出处是 `src/model/common/ggml_block.hpp` 里 `get_type(prefix + "weight", tensor_storage_map, GGML_TYPE_F16)`：**查不到条目就默认 f16**。
+
+于是整条链闭合了：驱动 `fp16: 0`（没有 shaderFloat16）→ 任何 f16 着色器都链接不了 → sd.cpp 的图里必有 f16 → ggml 必须要 f16 的 matvec 管线 → `vkCreateComputePipeline: ErrorUnknown` → 整条 GPU 路径走不通。
+
+要在这台设备上跑通，就得让 sd.cpp 的图**保持 f32**：把 `get_type` 的默认类型按后端能力选，而不是写死 F16。

@@ -200,6 +200,10 @@ public class ModelStore {
         return new File(models(), "tokenizer.json");
     }
 
+    public File loraDir() {
+        return new File(root(), "loras");
+    }
+
     public File lora() {
         File dir = new File(models(), "loras");
         if (!dir.isDirectory() && !dir.mkdirs()) {

@@ -181,9 +181,15 @@ public class NodeServer {
             command.add("--taesd");
             command.add(store.vae().getAbsolutePath());
             command.add("--lora-model-dir");
-            command.add(store.lora().getParentFile().getAbsolutePath());
+            if ("sd15q8".equals(store.model())) {
+                command.add(store.loraDir().getAbsolutePath() + "-empty");
+            } else {
+                command.add(store.lora().getParentFile().getAbsolutePath());
+            }
             command.add("--cfg-scale");
             command.add("1");
+            command.add("--flash-attn");
+            command.add("off");
             command.add("-H");
             command.add(String.valueOf(height));
             command.add("-W");
@@ -204,9 +210,9 @@ public class NodeServer {
             command.add("diffusion=" + backend + ",te=cpu,vae=" + backend);
         } else {
             command.add("--backend");
-            command.add("diffusion=" + backend + ",te=cpu,vae=" + backend);
+            command.add("diffusion=" + backend + ",te=cpu,vae=cpu");
             command.add("--params-backend");
-            command.add("diffusion=" + backend + ",te=cpu,vae=" + backend);
+            command.add("diffusion=" + backend + ",te=cpu,vae=cpu");
         }
         command.add("-s");
         command.add(String.valueOf(seed));
