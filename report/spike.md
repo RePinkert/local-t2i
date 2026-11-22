@@ -133,3 +133,19 @@ ggml_vulkan: no dmmv for src0 f16 src1 f16 dst f32
 于是整条链闭合了：驱动 `fp16: 0`（没有 shaderFloat16）→ 任何 f16 着色器都链接不了 → sd.cpp 的图里必有 f16 → ggml 必须要 f16 的 matvec 管线 → `vkCreateComputePipeline: ErrorUnknown` → 整条 GPU 路径走不通。
 
 要在这台设备上跑通，就得让 sd.cpp 的图**保持 f32**：把 `get_type` 的默认类型按后端能力选，而不是写死 F16。
+
+### 第三轮：把 f16 赶出图里
+
+改法落在 sd.cpp：`src/model/common/ggml_block.hpp` 里所有取权重类型的地方都过一道 `sd_weight_type()`，设备没有 f16 着色器时（`SD_NO_F16=1`）把 f16/bf16 降级成 f32。改之前 Conv2d / Conv2d_grouped / Conv3d 的权重类型是写死的 `GGML_TYPE_F16`，跟模型无关。
+
+改完之后报错从 `mul_mat_vec_f16_f16_f32` 变成 `mul_mat_vec_f16_f32_f32`：激活已经是 f32 了，卷积权重也已经降级（显存 1404 MB → 2400 MB 与此一致），但仍有 f16 权重残留。
+
+同时发现一个工具价值的事实：**文件名会骗人**。`scripts/gguf-types.py` 用 HTTP Range 只取 GGUF 头部就能列出全部张量的量化类型：kostakoff 的 `v1-5-pruned_Q8_0.gguf` 确实是 `F32: 691 | Q8_0: 440`（没有 f16），而 `gpustack` 的 `stable-diffusion-v1-5-Q8_0.gguf` 名字写着 Q8_0、实际还带着 q4_0 与 f16。下完模型先看这个统计再决定用不用。
+
+这一轮结束时 GPU 路径的状态：
+
+| 模型 | 后端 | 结果 |
+| --- | --- | --- |
+| MOSS-Image Q4_K | Vulkan | 文本编码器跑通，DiT 采样第 10 秒丢设备 |
+| SD1.5-Q8 | Vulkan | 图里仍有 f16 权重，matvec 管线建不出来 |
+| SD1.5-Q8 | CPU | **HTTP 200，40.9 s 出图** |

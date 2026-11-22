@@ -244,6 +244,7 @@ public class NodeServer {
             + " exists=" + new File(store.openclVendors(), "adreno.icd").isFile()
             + " LD_LIBRARY_PATH=" + builder.environment().get("LD_LIBRARY_PATH"));
         if (!"cpu".equals(store.backend())) {
+            builder.environment().put("SD_NO_F16", "1");
             builder.environment().put("GGML_VK_DISABLE_F16", "1");
             builder.environment().put("GGML_VK_DISABLE_MULTI_ADD", "1");
             builder.environment().put("GGML_VK_DISABLE_MMVQ", "1");
