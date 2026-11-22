@@ -114,6 +114,8 @@
 - **下载条目不能跟着当前选中的模型走** ✓✓✓：`ModelStore.checkpoint()` 在选中 `sd15q8` 时返回 **Q8 的路径** ✓✓ → 于是下载清单里那条 Q4_0 用了 `store.checkpoint()` ✓✓ → **Q4_0 的内容被下到了 Q8 文件名下** ✓✓ → 设备上的「Q8」其实是 Q4_0 ✓✓（权重统计 `f16: 395 | q4_0: 291` ✓✓ 就是 Q4_0 的指纹 ✓✓）。**每个下载条目都要有自己的固定目标文件** ✓✓（`checkpointQ4()` / `checkpointQ8()` ✓✓）。
 - **app 不是 debuggable 就没人能查它的目录** ✓✓：`run-as com.at2i.node` 报「package not debuggable」 ✓✓ → 文件被污染也发现不了 ✓✓ → **只能靠 app 自己的 SHA 校验** ✓✓（SHA 不过就重下 ✓✓，这轮就是这么自愈的 ✓✓）。
 - **中文通知会变乱码** ✓✓：源文件里那两条字符串是 GBK 存的 ✓✓（`姝ｅ湪涓嬭浇` ✓✓），javac 按 UTF-8 读就出乱码 ✓✓。**在源码里直接写 UTF-8** ✓✓。
+- **conv2d 的 im2col 输出类型写死 F16** ✓✓✓✓（**GPU 路径的最后一堵墙** ✓✓）：ggml 的 `ggml.c` 里 `ggml_conv_2d` 调 `ggml_im2col(..., a->type == GGML_TYPE_BF16 ? GGML_TYPE_F32 : GGML_TYPE_F16)` ✓✓ —— **只有 BF16 权重走 F32** ✓✓，其余（含 F32 权重 ✓✓）**一律 F16** ✓✓。→ 整条 UNet 的激活都是 f16 ✓✓ → 这台设备（`fp16: 0` ✓✓）**必然建不出 f16 着色器** ✓✓。**改成跟随权重的实际类型** ✓✓（F32 权重 → im2col 也用 F32 ✓✓）→ **Vulkan 路径第一次真正跑通** ✓✓✓✓（HTTP 200 ✓✓，50.7 s ✓✓，UNet 560 MB 显存 ✓✓）。
+- **GPU 出图目前是噪声** ✗✗：跑完了 ✓✓（50.7 s ✓✓、HTTP 200 ✓✓、PNG 593 248 字节 ✓✓）但**图是蓝色噪点** ✗✗（50 256 色 ✓✓，均值 `(2.91, 133.04, 196.48)` ✗✗，CPU 同一张图是 `(121.94, 104.63, 108.58)` ✓✓）→ **计算结果数值不对** ✗✗，不是「跑不了」的问题 ✓✓。**下一步是查 q8_0 反量化在 Vulkan 上的精度** ✗✗。
 - **CPU 跑 MOSS 不现实** ✓✓：实测 **50 分钟没出图** ✓✓（5B DiT + 9B 文本编码器全在 CPU ✓✓），进程一直占着 3.17 GB ✓✓。
 - **MOSS 在 Vulkan 上能装进显存但提交时丢设备** ✓✓：3.17 GB VRAM ✓✓ + 378 tensors ✓✓ + 加载 2.22 s ✓✓ → `vk::Queue::submit: ErrorDeviceLost` ✓✓（多半是 GPU 看门狗 ✓✓，5B DiT 在 1024×1024 的单次 dispatch 太重 ✓✓）。
 - **ggml-vulkan 的 CMake 依赖** ✓✓：`find_package(Vulkan COMPONENTS glslc)` ✓✓ + `find_package(SPIRV-Headers CONFIG)` ✓✓；Vulkan SDK 装不动（要管理员 ✓✗），就手写 `tools\apk\vulkan-cmake\VulkanConfig.cmake` ✓✓ + `SPIRV-HeadersConfig.cmake` ✓✓（带 `Vulkan::glslc` ✓✓ 与 `Vulkan::Vulkan` → `libvulkan.so` ✓✓）。
