@@ -83,6 +83,13 @@ public class MainActivity extends Activity {
         status.setTextColor(0xFF6B7280);
         root.addView(status);
 
+        root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            @Override
+            public android.view.WindowInsets onApplyWindowInsets(View v, android.view.WindowInsets insets) {
+                v.setPadding(pad, insets.getSystemWindowInsetTop() + pad, pad, pad);
+                return insets;
+            }
+        });
         setContentView(root);
 
         Intent service = new Intent(this, NodeService.class);

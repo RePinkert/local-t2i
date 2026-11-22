@@ -20,6 +20,8 @@ public class NodeServer {
 
     public static final String TAG = "at2i";
 
+    public static final int DISCOVERY_PORT = 4711;
+
     private final Context context;
     private final ModelStore store;
     private TinyHttp server;
@@ -43,7 +45,44 @@ public class NodeServer {
         });
         port = server.port();
         server.start();
+        startDiscovery();
         Log.i(TAG, "node server on " + port);
+    }
+
+    private void startDiscovery() {
+        Thread worker = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    java.net.DatagramSocket udp = new java.net.DatagramSocket();
+                    udp.setBroadcast(true);
+                    udp.setSoTimeout(1000);
+                    byte[] ping = "at2i?".getBytes(StandardCharsets.UTF_8);
+                    udp.send(new java.net.DatagramPacket(ping, ping.length,
+                            java.net.InetAddress.getByName("255.255.255.255"), DISCOVERY_PORT));
+                    while (true) {
+                        byte[] buffer = new byte[256];
+                        java.net.DatagramPacket packet = new java.net.DatagramPacket(buffer, buffer.length);
+                        try {
+                            udp.receive(packet);
+                        } catch (java.net.SocketTimeoutException timeout) {
+                            continue;
+                        }
+                        String text = new String(packet.getData(), StandardCharsets.UTF_8).trim();
+                        if (!text.startsWith("at2i?")) {
+                            continue;
+                        }
+                        byte[] reply = ("at2i " + port).getBytes(StandardCharsets.UTF_8);
+                        udp.send(new java.net.DatagramPacket(reply, reply.length,
+                                packet.getAddress(), packet.getPort()));
+                    }
+                } catch (Exception error) {
+                    Log.e(TAG, "the discovery thread stopped", error);
+                }
+            }
+        });
+        worker.setDaemon(true);
+        worker.start();
     }
 
     public void stop() {
@@ -154,14 +193,19 @@ public class NodeServer {
         ProcessBuilder builder = new ProcessBuilder(command);
         builder.redirectErrorStream(true);
         builder.directory(store.root());
+        Log.i(TAG, "starting the runtime: " + command);
         Process process = builder.start();
+        Log.i(TAG, "the runtime started");
         BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()));
         StringBuilder log = new StringBuilder();
         String line;
         while ((line = reader.readLine()) != null) {
             log.append(line).append('\n');
         }
-        process.waitFor();
+        if (!process.waitFor(900, java.util.concurrent.TimeUnit.SECONDS)) {
+            process.destroyForcibly();
+            Log.e(TAG, "the runtime did not finish in time");
+        }
         Log.i(TAG, "runtime said:\n" + log);
         return log.toString();
     }

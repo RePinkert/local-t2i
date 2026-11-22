@@ -1,0 +1,112 @@
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+NODE = ROOT / "src" / "apk" / "node"
+
+
+def read(name):
+    return (NODE / "com" / "at2i" / "node" / name).read_text(encoding="utf-8")
+
+
+def test_the_node_ships_the_runtime_and_the_interface():
+    manifest = (NODE / "AndroidManifest.xml").read_text(encoding="utf-8")
+    assert 'package="com.at2i.node"' in manifest
+    assert "android.permission.INTERNET" in manifest
+    assert "android.permission.FOREGROUND_SERVICE" in manifest
+    build = (ROOT / "scripts" / "build-apk.ps1").read_text(encoding="utf-8")
+    assert "assets" in build
+    assert "build-android-runtime.ps1" in build
+    assert "index.html" in build
+
+
+def test_the_node_runs_in_the_foreground():
+    service = read("NodeService.java")
+    assert "startForeground" in service
+    assert "NodeService" in read("MainActivity.java")
+    assert "startForegroundService" in read("MainActivity.java")
+
+
+def test_the_node_speaks_http_without_the_jdk_server():
+    server = read("NodeServer.java")
+    assert "com.sun.net.httpserver" not in server
+    assert "TinyHttp" in server
+    tiny = read("TinyHttp.java")
+    assert "ServerSocket" in tiny
+    assert "0.0.0.0" in tiny
+
+
+def test_the_node_downloads_the_weights_with_a_checksum():
+    store = read("ModelStore.java")
+    assert "SHA-256" in store
+    assert "checksum mismatch" in store
+    service = read("NodeService.java")
+    assert "huggingface.co" in service
+    assert "c2f6e92f9d08d69cc673a1003528ac8199274b3c0eaec88d5fbefe5af67bd42b" in service
+
+
+def test_the_node_runs_the_runtime_with_the_prompt_it_was_given():
+    server = read("NodeServer.java")
+    assert 'command.add("-p")' in server
+    assert "prompt + " in server
+    assert "--backend" in server
+    assert '"cpu"' in server
+
+
+def test_the_node_apk_avoids_what_android_cannot_compile():
+    for name in ("MainActivity.java", "NodeServer.java", "NodeService.java", "ModelStore.java", "TinyHttp.java"):
+        text = read(name)
+        assert "->" not in text, name
+        assert ".resolve(" not in text, name
+        assert "com.sun.net.httpserver" not in text, name
+
+
+def test_the_client_app_also_avoids_lambdas():
+    text = (ROOT / "src" / "apk" / "client" / "com" / "at2i" / "client" / "MainActivity.java").read_text(encoding="utf-8")
+    assert "->" not in text
+    assert "com.sun.net.httpserver" not in text
+
+
+def test_the_cross_build_asks_for_the_toolchain_we_need():
+    script = (ROOT / "scripts" / "build-android-runtime.ps1").read_text(encoding="utf-8")
+    assert "android.toolchain.cmake" in script
+    assert "cmake-3.22.1-windows-x86_64" in script
+    assert "GGML_VULKAN=OFF" in script
+    assert "arm64-v8a" in script
+
+
+def test_the_client_prefers_a_discovered_node_over_the_local_default():
+    text = (ROOT / "src" / "apk" / "client" / "com" / "at2i" / "client" / "MainActivity.java").read_text(encoding="utf-8")
+    assert "DISCOVERY_PORT = 4711" in text
+    assert "255.255.255.255" in text
+    assert "startsWith(\"127.0.0.1\")" in text
+    assert "getPreferences" in text
+
+
+def test_the_node_answers_the_discovery_broadcast():
+    text = read("NodeServer.java")
+    assert "DISCOVERY_PORT" in text
+    assert "at2i?" in text
+    assert "startDiscovery" in text
+
+
+def test_the_client_finds_a_node_without_being_told_where_it_is():
+    text = (ROOT / "src" / "apk" / "client" / "com" / "at2i" / "client" / "MainActivity.java").read_text(encoding="utf-8")
+    assert "127.0.0.1:8082" in text
+    assert "127.0.0.1:8081" in text
+    assert "probe(" in text
+    assert "/health" in text
+
+
+def test_the_client_keeps_its_rows_below_the_status_bar():
+    text = (ROOT / "src" / "apk" / "client" / "com" / "at2i" / "client" / "MainActivity.java").read_text(encoding="utf-8")
+    assert "setOnApplyWindowInsetsListener" in text
+    assert "getSystemWindowInsetTop" in text
+
+
+def test_the_client_can_share_the_picture_it_drew():
+    text = (ROOT / "src" / "apk" / "client" / "com" / "at2i" / "client" / "MainActivity.java").read_text(encoding="utf-8")
+    assert "ACTION_SEND" in text
+    assert "FLAG_GRANT_READ_URI_PERMISSION" in text
+    assert "MediaStore.Images.Media.RELATIVE_PATH" in text

@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Bundle;
@@ -61,7 +62,14 @@ public class MainActivity extends Activity {
         address.setBackgroundColor(0xFFFFFFFF);
         address.setTextColor(0xFF16181D);
         address.setPadding(pad, 0, pad, 0);
-        bar.addView(address, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        address.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+            @Override
+            public void onFocusChange(View v, boolean hasFocus) {
+                if (hasFocus) {
+                    address.selectAll();
+                }
+            }
+        });
         Button go = new Button(this);
         go.setText("连接");
         go.setOnClickListener(new View.OnClickListener() {
@@ -71,6 +79,7 @@ public class MainActivity extends Activity {
             }
         });
         bar.addView(go);
+        bar.addView(address, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         root.addView(bar);
 
         LinearLayout promptBar = new LinearLayout(this);
@@ -106,6 +115,16 @@ public class MainActivity extends Activity {
         status.setTextColor(0xFF6B7280);
         root.addView(status);
 
+        Button share = new Button(this);
+        share.setText("分享");
+        share.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                shareCurrent();
+            }
+        });
+        root.addView(share);
+
         Button save = new Button(this);
         save.setText("保存当前图片到相册");
         save.setOnClickListener(new View.OnClickListener() {
@@ -126,20 +145,57 @@ public class MainActivity extends Activity {
         });
         root.addView(save);
 
+        root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            @Override
+            public android.view.WindowInsets onApplyWindowInsets(View v, android.view.WindowInsets insets) {
+                v.setPadding(pad, insets.getSystemWindowInsetTop() + pad, pad, pad);
+                return insets;
+            }
+        });
         setContentView(root);
 
         String last = getPreferences(Context.MODE_PRIVATE).getString("node", "");
         if (!last.isEmpty()) {
             address.setText(last);
             connect(last);
-        } else {
-            address.setText("127.0.0.1:8081");
-            connect("127.0.0.1:8081");
-            discover();
         }
+        probe("127.0.0.1:8082");
+        probe("127.0.0.1:8081");
+        discover();
+    }
+
+    private void probe(final String candidate) {
+        Thread worker = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    java.net.HttpURLConnection connection =
+                            (java.net.HttpURLConnection) new java.net.URL(
+                                    "http://" + candidate + "/health").openConnection();
+                    connection.setConnectTimeout(1500);
+                    connection.setReadTimeout(1500);
+                    connection.getResponseCode();
+                    connection.disconnect();
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            String current = address.getText().toString().trim();
+                            if (current.isEmpty() || current.equals("127.0.0.1:8081")
+                                    || current.equals("127.0.0.1:8082")) {
+                                address.setText(candidate);
+                                connect(candidate);
+                            }
+                        }
+                    });
+                } catch (Exception error) {
+                }
+            }
+        });
+        worker.start();
     }
 
     private void discover() {
+        status.setText("正在找附近的节点…");
         Thread worker = new Thread(new Runnable() {
             @Override
             public void run() {
@@ -162,7 +218,8 @@ public class MainActivity extends Activity {
                             runOnUiThread(new Runnable() {
                                 @Override
                                 public void run() {
-                                    if (address.getText().toString().trim().isEmpty()) {
+                                    if (address.getText().toString().trim().isEmpty()
+                                            || address.getText().toString().trim().startsWith("127.0.0.1")) {
                                         address.setText(found);
                                         status.setText("找到了节点 " + found + "，点连接");
                                     }
@@ -220,6 +277,48 @@ public class MainActivity extends Activity {
 
     private void toast(String text) {
         Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
+    }
+
+    private void shareCurrent() {
+        web.evaluateJavascript("window.currentImage ? window.currentImage() : ''",
+                new ValueCallback<String>() {
+                    @Override
+                    public void onReceiveValue(String value) {
+                        if (value == null || value.length() < 10) {
+                            toast("还没有图片");
+                            return;
+                        }
+                        shareToGallery(value.replace("\"", ""));
+                    }
+                });
+    }
+
+    private void shareToGallery(String encoded) {
+        try {
+            byte[] raw = Base64.decode(encoded, Base64.DEFAULT);
+            String name = "at2i-" + System.currentTimeMillis() + ".png";
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Images.Media.DISPLAY_NAME, name);
+            values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+            values.put(MediaStore.Images.Media.RELATIVE_PATH,
+                    Environment.DIRECTORY_PICTURES + "/at2i");
+            Uri uri = getContentResolver().insert(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+            if (uri == null) {
+                toast("相册不接受这张图");
+                return;
+            }
+            OutputStream out = getContentResolver().openOutputStream(uri);
+            out.write(raw);
+            out.close();
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("image/png");
+            send.putExtra(Intent.EXTRA_STREAM, uri);
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(send, "分享这张图"));
+        } catch (Exception error) {
+            toast("分享失败：" + error.getMessage());
+        }
     }
 
     private void saveToGallery(String encoded) {

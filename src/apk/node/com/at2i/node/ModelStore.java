@@ -48,7 +48,20 @@ public class ModelStore {
     }
 
     public File binary() {
+        File library = new File(context.getApplicationInfo().nativeLibraryDir, "libat2isd.so");
+        if (library.isFile()) {
+            return library;
+        }
         return new File(root(), "sd");
+    }
+
+    public void makeBinaryRunnable() {
+        File library = binary();
+        if (!library.isFile()) {
+            throw new IllegalStateException("the runtime is not installed");
+        }
+        library.setExecutable(true, false);
+        library.setReadable(true, false);
     }
 
     public File checkpoint() {
@@ -72,10 +85,12 @@ public class ModelStore {
     }
 
     public void unpackBinary() throws Exception {
-        File target = binary();
-        if (target.isFile() && target.length() > 0) {
+        File library = new File(context.getApplicationInfo().nativeLibraryDir, "libat2isd.so");
+        if (library.isFile()) {
+            makeBinaryRunnable();
             return;
         }
+        File target = new File(root(), "sd");
         InputStream input = context.getAssets().open("sd");
         OutputStream output = new FileOutputStream(target);
         byte[] buffer = new byte[65536];
@@ -85,8 +100,7 @@ public class ModelStore {
         }
         output.close();
         input.close();
-        target.setExecutable(true, false);
-        target.setReadable(true, false);
+        makeBinaryRunnable();
     }
 
     public void download(String url, File target, String sha256, Progress progress) throws Exception {

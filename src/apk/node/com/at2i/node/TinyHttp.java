@@ -95,12 +95,30 @@ public class TinyHttp {
         }
     }
 
+    private static String readLine(InputStream input) throws IOException {
+        java.io.ByteArrayOutputStream line = new java.io.ByteArrayOutputStream();
+        int value;
+        while ((value = input.read()) >= 0) {
+            if (value == '\n') {
+                break;
+            }
+            if (value != '\r') {
+                line.write(value);
+            }
+        }
+        if (value < 0 && line.size() == 0) {
+            return null;
+        }
+        return new String(line.toByteArray(), StandardCharsets.UTF_8);
+    }
+
     private void serve(Socket client) {
         try {
-            BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8));
+            client.setSoTimeout(120000);
+            client.setSendBufferSize(65536);
+            InputStream raw = client.getInputStream();
             Request request = new Request();
-            String line = reader.readLine();
+            String line = readLine(raw);
             if (line == null) {
                 client.close();
                 return;
@@ -112,7 +130,7 @@ public class TinyHttp {
             }
             String header;
             int length = 0;
-            while ((header = reader.readLine()) != null && !header.isEmpty()) {
+            while ((header = readLine(raw)) != null && !header.isEmpty()) {
                 int colon = header.indexOf(':');
                 if (colon > 0) {
                     String name = header.substring(0, colon).trim().toLowerCase();
@@ -129,10 +147,9 @@ public class TinyHttp {
             }
             if (length > 0) {
                 byte[] body = new byte[length];
-                InputStream input = client.getInputStream();
                 int read = 0;
                 while (read < length) {
-                    int got = input.read(body, read, length - read);
+                    int got = raw.read(body, read, length - read);
                     if (got < 0) {
                         break;
                     }

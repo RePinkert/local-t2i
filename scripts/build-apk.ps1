@@ -70,6 +70,15 @@ foreach ($dex in Get-ChildItem (Join-Path $build 'dex') -Filter '*.dex') {
   $stream.Write($bytes, 0, $bytes.Length)
   $stream.Close()
 }
+if ($Variant -eq 'node') {
+  $runtime = Join-Path $root 'artifacts\android-build\sd-cli-arm64'
+  $entry = $zip.CreateEntry('lib/arm64-v8a/libat2isd.so')
+  $stream = $entry.Open()
+  $bytes = [System.IO.File]::ReadAllBytes($runtime)
+  $stream.Write($bytes, 0, $bytes.Length)
+  $stream.Close()
+  Write-Output "the runtime ships as lib/arm64-v8a/libat2isd.so"
+}
 $zip.Dispose()
 
 $keystore = Join-Path $root 'artifacts\keystore\debug.keystore'

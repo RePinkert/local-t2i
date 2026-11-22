@@ -81,6 +81,10 @@ powershell -File scripts\install-apk.ps1 -Apk artifacts\at2i-node.apk
 
 这个 APK 里带着 sd.cpp 的 arm64 运行时 ✓，装上就是一台节点 ✓：前台服务监听 8082 ✓，界面在 `http://<设备>:8082/` ✓，首次点「准备模型」从 Hugging Face 下权重（1.7 GB）✓，之后局域网里任何客户端都能调它 ✓。
 
+实测（小米 Pad 8 Pro ✓✓）：模型下完校验通过 ✓✓，出图 **37.6 秒**（采样 33.8 秒 ✓✓），`POST /v1/images/generations` 返 HTTP 200 ✓✓，图 468 900 字节 PNG ✓✓。
+
+两个 APK 都装上之后：客户端自己会找到节点 ✓（先探 `127.0.0.1:8082` ✓✓，再探 `8081` ✓✓，再找局域网广播应答的 ✓✓），**不用手填地址** ✓✓。
+
 ## 局域网里用起来
 
 设备侧服务（Termux 里的 `serve.py`）在设备上监听，局域网里任何客户端都能调：

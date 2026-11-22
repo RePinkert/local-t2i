@@ -80,6 +80,11 @@
 - **节点用前台服务** ✓（`NodeService` ✓，`dataSync` 类型 ✓）：APP 一启动就起它 ✓；模型下载也在服务里做 ✓，进度写进通知 ✓。
 - **节点默认端口 8082** ✓✓：8081 留给 Termux 那个节点 ✓（两个节点同机不抢端口 ✓）。
 - **模型首次运行时从 Hugging Face 下** ✓✓（1.7 GB ✓），落在 app 私有目录 ✓，SHA-256 校验 ✓✓。
+- **运行时必须当原生库装** ✓✓：APK 里放 `lib/arm64-v8a/libat2isd.so` ✓，app 从 `nativeLibraryDir` 拿它 ✓✓；放成 assets 再解到 app 数据目录**不让 exec** ✗（`error=13 Permission denied` ✓✓）。
+- **app 的 HTTP 服务要按字节读请求体** ✓✓：用 `BufferedReader` 读头再用原始流读体，body 会被缓冲吞掉 ✗✗（永远等不到 ✓）；按字符读也会错 ✗——**BOM 让字节数≠字符数** ✓（PowerShell 的 `Set-Content -Encoding UTF8` 会加 BOM ✓✓）。`tests	est_http_server.py` 拿真 JVM 跑这个坑 ✓✓。
+- **app 的界面要避开系统状态栏** ✓✓：edge-to-edge 下顶部两行会被状态栏盖住 ✓✓（这就是「地址栏不见了」的真凶 ✓），用 `setOnApplyWindowInsetsListener` 补上内边距 ✓✓。
+- **`adb shell input text` 会把数字和点搅乱** ✗（HyperOS 输入法 ✓✓），所以别用输入框做自动化 ✓✓：客户端改成**自动探测候选节点**（`127.0.0.1:8082` ✓、`127.0.0.1:8081` ✓、局域网广播发现的 ✓）✓✓，用户不用填地址 ✓✓。
+- **节点 APK 实测**（小米 Pad 8 Pro ✓✓）：模型下完校验通过 ✓✓，出图 **37.6 s**（采样 33.8 s ✓✓），`POST /v1/images/generations` 返回 HTTP 200 ✓✓，图 468 900 字节 PNG ✓✓。
 
 ## 图与界面
 
