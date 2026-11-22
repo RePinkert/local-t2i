@@ -209,15 +209,17 @@ public class NodeServer {
             command.add("--backend");
             command.add("cpu");
         } else if ("moss".equals(store.model())) {
+            command.add("--flash-attn");
+            command.add("off");
             command.add("--backend");
             command.add("diffusion=" + backend + ",te=cpu,vae=" + backend);
             command.add("--params-backend");
-            command.add("diffusion=" + backend + ",te=cpu,vae=" + backend);
+            command.add("cpu");
         } else {
             command.add("--backend");
             command.add("diffusion=" + backend + ",te=cpu,vae=cpu");
             command.add("--params-backend");
-            command.add("diffusion=" + backend + ",te=cpu,vae=cpu");
+            command.add("cpu");
         }
         command.add("-s");
         command.add(String.valueOf(seed));
@@ -265,8 +267,6 @@ public class NodeServer {
             + " LD_LIBRARY_PATH=" + builder.environment().get("LD_LIBRARY_PATH"));
         if (!"cpu".equals(store.backend())) {
             builder.environment().put("SD_NO_F16", "1");
-            builder.environment().put("GGML_VK_DISABLE_DOT", "1");
-            builder.environment().put("GGML_VK_DISABLE_COOPMAT", "1");
             builder.environment().put("GGML_VK_DISABLE_FUSION", "1");
             builder.environment().put("GGML_VK_DISABLE_MULTI_ADD", "1");
             builder.environment().put("GGML_VK_DISABLE_GRAPH_OPTIMIZE", "1");
