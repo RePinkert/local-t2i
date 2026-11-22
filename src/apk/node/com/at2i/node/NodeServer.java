@@ -199,6 +199,8 @@ public class NodeServer {
                 command.add("off");
                 command.add("--lora-apply-mode");
                 command.add("immediately");
+                command.add("--type");
+                command.add("q8_0");
             }
             command.add("-H");
             command.add(String.valueOf(height));
