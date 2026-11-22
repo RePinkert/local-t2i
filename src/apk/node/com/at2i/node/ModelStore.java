@@ -73,6 +73,14 @@ public class ModelStore {
         return new File(models(), "diffusion_pytorch_model.safetensors");
     }
 
+    public String model() {
+        return getPreferences().getString("model", "sd15");
+    }
+
+    public void setModel(String model) {
+        getPreferences().edit().putString("model", model).apply();
+    }
+
     public String backend() {
         return getPreferences().getString("backend", "cpu");
     }

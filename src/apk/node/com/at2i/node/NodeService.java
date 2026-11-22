@@ -86,7 +86,7 @@ public class NodeService extends Service {
             store.download(
                     "https://huggingface.co/leejet/MOSS-Image-SFT-GGUF/resolve/main/MOSS-Image-SFT-Q4_K.gguf",
                     store.moss(),
-                    null,
+                    "902dbb0364d8b313cd91792b3cfe7c87b987386f0c5414986f3f1027b82b2225",
                     new ModelStore.Progress() {
                         @Override
                         public void running(String name, long done, long total) {
@@ -101,7 +101,7 @@ public class NodeService extends Service {
             store.download(
                     "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-UD-IQ2_XXS.gguf",
                     store.textEncoder(),
-                    null,
+                    "570ce2bbc92545cffbcb01df43cba59d86093dadc34c25da9f554d256bc70b91",
                     new ModelStore.Progress() {
                         @Override
                         public void running(String name, long done, long total) {
@@ -116,11 +116,26 @@ public class NodeService extends Service {
             store.download(
                     "https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/vae/flux2-vae_small.safetensors",
                     store.mossVae(),
-                    null,
+                    "d8d52ba036475f5fb07c8b435e176d3d97ebfa82f0d1a1c317f9cc1e25bd013b",
                     new ModelStore.Progress() {
                         @Override
                         public void running(String name, long done, long total) {
                             startForeground(7, notification("正在下载 " + name + " " + (done * 100 / total) + "%"));
+                        }
+
+                        @Override
+                        public void done(String name) {
+                            startForeground(7, notification("已就绪：" + name));
+                        }
+                    });
+            store.download(
+                    "https://huggingface.co/OpenMOSS-Team/MOSS-Image-Base/resolve/main/tokenizer/tokenizer.json",
+                    store.mossTokenizer(),
+                    "06b9509352d2af50381ab2247e083b80d32d5c0aba91c272ca9ff729b6a0e523",
+                    new ModelStore.Progress() {
+                        @Override
+                        public void running(String name, long done, long total) {
+                            startForeground(7, notification("正在下载 " + name));
                         }
 
                         @Override

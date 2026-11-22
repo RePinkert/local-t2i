@@ -87,8 +87,13 @@
   1. **Vulkan**（ggml-vulkan ✓✓）：上面的 NDK r29 + app 进程两条 ✓✓。
   2. **OpenCL**（sd.cpp 的 `SD_OPENCL=ON` ✓✓，注释里写明「for Adreno GPU」 ✓✓）：要把 OpenCL 头文件和 ICD loader 装进 NDK sysroot ✓✓，跑的时候 `LD_LIBRARY_PATH=/vendor/lib64` ✓✓。**OpenCL 绕开 shaderc 问题** ✓✓（驱动自己编译 kernel ✓✓）。
   3. **NPU**（Hexagon ✓✓）：ExecuTorch/LiteRT 导出 + QNN ✓✓，有人跑通 31 tok/s 的 LLM ✓✓，但扩散模型要重新导出 ✓✗，工作量最大 ✓✓。
+- **这台平板的驱动不支持 f16 着色器** ✓✓：设备信息里 `fp16: 0` ✓✓（没有 shaderFloat16 ✓✓），所以**任何** f16 matvec 管线都链接不了 ✓✓——SHMEM 版 ✓✓、SUBGROUP 版 ✓✓、HYBRID 版 ✓✓ 都试过 ✓✓，驱动一律 `Failed to link shaders` ✓✓ 然后 `vkCreateComputePipeline: ErrorUnknown` ✓✓。SD1.5-Q4_0 的 DiT 里有 395 个 f16 张量 ✓✓ → **GPU 路径必须用全量化权重** ✓✓（MOSS Q4_K 就没有 f16 ✓✓✓）。
+- **ggml 的 f16 管线是无条件创建的** ✓✓（`ggml_vk_load_shaders` ✓✓），`GGML_VK_DISABLE_F16` 只关计算 ✗✗ 不关建管线 ✗✗；把它们跳过会导致 `GGML_ASSERT(dmmv != nullptr) failed` ✓✓（因为 f16 权重确实需要 f16 matvec ✓✓）。**所以「跳过 f16 管线」不是修法** ✓✓。
+- **Vulkan 后端缺 GET_ROWS(f16, i32)** ✓✓：`ggml_vulkan: Error: Missing op: GET_ROWS for f16 and i32 to f32` ✓✓ → 文本编码器必须在 CPU 上 ✓✓（`--backend diffusion=Vulkan0,te=cpu,vae=Vulkan0` ✓✓，且要同时给 `--params-backend` ✓✓ 否则 auto-fit 还会把 TE 放回 GPU ✓✓）。
+- **MOSS-Image 在 Vulkan 上能装进显存** ✓✓：3173.97 MB VRAM ✓✓、378 tensors ✓✓、加载 2.22 s ✓✓，但提交时 `device lost` ✓✓（`vk::Queue::submit: ErrorDeviceLost` ✓✓）——多半是 GPU 看门狗 ✓✓（5B DiT 在 1024×1024 的单次 dispatch 太重 ✓✓）。
 - **ggml-vulkan 的 CMake 依赖** ✓✓：`find_package(Vulkan COMPONENTS glslc)` ✓✓ + `find_package(SPIRV-Headers CONFIG)` ✓✓；Vulkan SDK 装不动（要管理员 ✓✗），就手写 `tools\apk\vulkan-cmake\VulkanConfig.cmake` ✓✓ + `SPIRV-HeadersConfig.cmake` ✓✓（带 `Vulkan::glslc` ✓✓ 与 `Vulkan::Vulkan` → `libvulkan.so` ✓✓）。
 - **sd.cpp 的自有 Vulkan 核心（`src/core/vulkan` ✓✓）自己不调 find_package** ✓✓，所以 `Vulkan_GLSLC_EXECUTABLE` 必须**当缓存变量显式传进去** ✓✓（否则 NOTFOUND ✓✓）。
+- **ggml 子模块要打补丁** ✓✓：`scripts\patches\0001-vulkan-use-the-subgroup-shader-for-f16-pipelines.patch` ✓✓（把 f16 管线指向 subgroup 着色器 ✓✓）——注意它**只能解决一半** ✓✓（驱动仍然不认 f16 ✓✓），真正的解是换模型 ✓✓。
 - **host 端要 vcvars64** ✓✓：着色器生成器是 host 程序 ✓✓，用 NDK 自带的 clang ✓✓ 编译但要 MSVC 的 link.exe ✓✓，所以构建命令要在 `vcvars64.bat` 之后跑 ✓✓，并且 ninja 要在 PATH 上 ✓✓。
 
 ## 节点 APK
@@ -102,6 +107,7 @@
 - **运行时必须当原生库装** ✓✓：APK 里放 `lib/arm64-v8a/libat2isd.so` ✓，app 从 `nativeLibraryDir` 拿它 ✓✓；放成 assets 再解到 app 数据目录**不让 exec** ✗（`error=13 Permission denied` ✓✓）。
 - **app 的 HTTP 服务要按字节读请求体** ✓✓：用 `BufferedReader` 读头再用原始流读体，body 会被缓冲吞掉 ✗✗（永远等不到 ✓）；按字符读也会错 ✗——**BOM 让字节数≠字符数** ✓（PowerShell 的 `Set-Content -Encoding UTF8` 会加 BOM ✓✓）。`tests	est_http_server.py` 拿真 JVM 跑这个坑 ✓✓。
 - **app 的界面要避开系统状态栏** ✓✓：edge-to-edge 下顶部两行会被状态栏盖住 ✓✓（这就是「地址栏不见了」的真凶 ✓），用 `setOnApplyWindowInsetsListener` 补上内边距 ✓✓。
+- **app 里跑运行时要把输出逐行记日志** ✓✓：一次性打成一行会被 logcat 的单行上限截掉 ✓✓（4 KB ✓✓），错误信息就丢了 ✓✓。
 - **`adb shell input text` 会把数字和点搅乱** ✗（HyperOS 输入法 ✓✓），所以别用输入框做自动化 ✓✓：客户端改成**自动探测候选节点**（`127.0.0.1:8082` ✓、`127.0.0.1:8081` ✓、局域网广播发现的 ✓）✓✓，用户不用填地址 ✓✓。
 - **节点 APK 实测**（小米 Pad 8 Pro ✓✓）：模型下完校验通过 ✓✓，出图 **37.6 s**（采样 33.8 s ✓✓），`POST /v1/images/generations` 返回 HTTP 200 ✓✓，图 468 900 字节 PNG ✓✓。
 

@@ -156,7 +156,7 @@ public class NodeServer {
         }
         List<String> command = new ArrayList<>();
         command.add(store.binary().getAbsolutePath());
-        if (store.mossReady()) {
+        if ("moss".equals(store.model()) && store.mossReady()) {
             command.add("--diffusion-model");
             command.add(store.moss().getAbsolutePath());
             command.add("--llm");
@@ -192,8 +192,16 @@ public class NodeServer {
         command.add(prompt);
         command.add("--steps");
         command.add(String.valueOf(steps));
-        command.add("--backend");
-        command.add(store.backend());
+        String backend = store.backend();
+        if ("cpu".equals(backend)) {
+            command.add("--backend");
+            command.add("cpu");
+        } else {
+            command.add("--backend");
+            command.add("diffusion=" + backend + ",te=cpu,vae=" + backend);
+            command.add("--params-backend");
+            command.add("diffusion=" + backend + ",te=cpu,vae=" + backend);
+        }
         command.add("-s");
         command.add(String.valueOf(seed));
         command.add("-o");
@@ -224,17 +232,15 @@ public class NodeServer {
         Process process = builder.start();
         Log.i(TAG, "the runtime started");
         BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()));
-        StringBuilder log = new StringBuilder();
         String line;
         while ((line = reader.readLine()) != null) {
-            log.append(line).append('\n');
+            Log.i(TAG, "runtime: " + line);
         }
         if (!process.waitFor(900, java.util.concurrent.TimeUnit.SECONDS)) {
             process.destroyForcibly();
             Log.e(TAG, "the runtime did not finish in time");
         }
-        Log.i(TAG, "runtime said:\n" + log);
-        return log.toString();
+        return "";
     }
 
     private static String field(String text, String name) {
