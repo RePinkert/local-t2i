@@ -1,0 +1,150 @@
+package com.at2i.node;
+
+import android.content.Context;
+import android.util.Log;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.security.MessageDigest;
+
+public class ModelStore {
+
+    public static final String TAG = "at2i";
+
+    private final Context context;
+
+    public ModelStore(Context context) {
+        this.context = context;
+    }
+
+    public File root() {
+        File dir = new File(context.getFilesDir(), "at2i");
+        if (!dir.isDirectory() && !dir.mkdirs()) {
+            Log.e(TAG, "could not make " + dir);
+        }
+        return dir;
+    }
+
+    public File models() {
+        File dir = new File(root(), "models");
+        if (!dir.isDirectory() && !dir.mkdirs()) {
+            Log.e(TAG, "could not make " + dir);
+        }
+        return dir;
+    }
+
+    public File out() {
+        File dir = new File(root(), "out");
+        if (!dir.isDirectory() && !dir.mkdirs()) {
+            Log.e(TAG, "could not make " + dir);
+        }
+        return dir;
+    }
+
+    public File binary() {
+        return new File(root(), "sd");
+    }
+
+    public File checkpoint() {
+        return new File(models(), "stable-diffusion-v1-5-Q4_0.gguf");
+    }
+
+    public File vae() {
+        return new File(models(), "diffusion_pytorch_model.safetensors");
+    }
+
+    public File lora() {
+        File dir = new File(models(), "loras");
+        if (!dir.isDirectory() && !dir.mkdirs()) {
+            Log.e(TAG, "could not make " + dir);
+        }
+        return new File(dir, "lcm-lora-sdv1-5.safetensors");
+    }
+
+    public boolean ready() {
+        return checkpoint().isFile() && vae().isFile() && binary().isFile();
+    }
+
+    public void unpackBinary() throws Exception {
+        File target = binary();
+        if (target.isFile() && target.length() > 0) {
+            return;
+        }
+        InputStream input = context.getAssets().open("sd");
+        OutputStream output = new FileOutputStream(target);
+        byte[] buffer = new byte[65536];
+        int read;
+        while ((read = input.read(buffer)) > 0) {
+            output.write(buffer, 0, read);
+        }
+        output.close();
+        input.close();
+        target.setExecutable(true, false);
+        target.setReadable(true, false);
+    }
+
+    public void download(String url, File target, String sha256, Progress progress) throws Exception {
+        if (target.isFile() && target.length() > 0 && sha256 != null && sha256(target, sha256)) {
+            progress.done(target.getName());
+            return;
+        }
+        File part = new File(target.getParentFile(), target.getName() + ".part");
+        HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
+        connection.setConnectTimeout(30000);
+        connection.setReadTimeout(60000);
+        connection.setInstanceFollowRedirects(true);
+        long total = connection.getContentLengthLong();
+        InputStream input = connection.getInputStream();
+        OutputStream output = new FileOutputStream(part);
+        byte[] buffer = new byte[65536];
+        long done = 0;
+        int read;
+        while ((read = input.read(buffer)) > 0) {
+            output.write(buffer, 0, read);
+            done += read;
+            if (total > 0) {
+                progress.running(target.getName(), done, total);
+            }
+        }
+        output.close();
+        input.close();
+        connection.disconnect();
+        if (sha256 != null && !sha256(part, sha256)) {
+            part.delete();
+            throw new IllegalStateException("checksum mismatch for " + target.getName());
+        }
+        if (target.isFile()) {
+            target.delete();
+        }
+        part.renameTo(target);
+        progress.done(target.getName());
+    }
+
+    private boolean sha256(File file, String wanted) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        InputStream input = new java.io.FileInputStream(file);
+        byte[] buffer = new byte[65536];
+        int read;
+        while ((read = input.read(buffer)) > 0) {
+            digest.update(buffer, 0, read);
+        }
+        input.close();
+        StringBuilder hex = new StringBuilder();
+        for (byte value : digest.digest()) {
+            hex.append(String.format("%02x", value));
+        }
+        return hex.toString().equalsIgnoreCase(wanted);
+    }
+
+    public interface Progress {
+        void running(String name, long done, long total);
+
+        void done(String name);
+    }
+}

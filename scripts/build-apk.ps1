@@ -30,9 +30,21 @@ $source = Join-Path $root "src\apk\$Variant"
 $package = (Get-Content (Join-Path $source 'AndroidManifest.xml') -Raw | Select-String -Pattern 'package="([^"]+)"').Matches[0].Groups[1].Value
 $appName = (Get-Content (Join-Path $source 'AndroidManifest.xml') -Raw | Select-String -Pattern 'android:label="([^"]+)"').Matches[0].Groups[1].Value
 
+$assets = Join-Path $source 'assets'
+New-Item -ItemType Directory -Force -Path $assets | Out-Null
+Copy-Item (Join-Path $root 'src\device\index.html') (Join-Path $assets 'index.html') -Force
+if ($Variant -eq 'node') {
+    $runtime = Join-Path $root 'artifacts\android-build\sd-cli-arm64'
+    if (-not (Test-Path $runtime)) {
+        throw 'the android runtime is missing, run scripts\build-android-runtime.ps1 first'
+    }
+    Copy-Item $runtime (Join-Path $assets 'sd') -Force
+    Write-Output "the runtime in the apk: $([math]::Round((Get-Item (Join-Path $assets 'sd')).Length/1MB,1)) MB"
+}
+
 & $aapt2 compile --dir (Join-Path $source 'res') -o (Join-Path $build 'res.zip')
 if ($LASTEXITCODE -ne 0) { throw 'aapt2 compile failed' }
-& $aapt2 link -o (Join-Path $build 'base.apk') -I $androidJar --manifest (Join-Path $source 'AndroidManifest.xml') --java (Join-Path $build 'gen') --min-sdk-version 26 --target-sdk-version 35 --version-code 1 --version-name 1.0 (Join-Path $build 'res.zip')
+& $aapt2 link -o (Join-Path $build 'base.apk') -I $androidJar --manifest (Join-Path $source 'AndroidManifest.xml') --java (Join-Path $build 'gen') --min-sdk-version 26 --target-sdk-version 35 --version-code 1 --version-name 1.0 -A $assets (Join-Path $build 'res.zip')
 if ($LASTEXITCODE -ne 0) { throw 'aapt2 link failed' }
 
 $sources = Get-ChildItem $source -Recurse -Filter '*.java' | ForEach-Object { $_.FullName }

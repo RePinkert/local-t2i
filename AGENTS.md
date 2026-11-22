@@ -72,6 +72,15 @@
 - **但 PC 能经 mesh 访问平板上的服务**：`adb` 的无线调试端口只绑在平板的 WiFi 网卡上（打不通 ✓），而自己的 HTTP 服务绑 `0.0.0.0` 后 PC 直接可达（`http://100.78.146.50:8099` → HTTP 200 ✓）。**局域网触发这条路成立** ✓。
 - **结论**：载体选 Termux（run-as 驱动 ✓，不需要 APK 工具链 ✓）；后端默认 CPU（接受它的慢），Vulkan 留给别的 GPU（Adreno 6xx/7xx、Mali、Tensor 都能编出这些着色器 ✓）。
 
+## 节点 APK
+
+- **节点 APK 自带运行时**：`scripts\build-android-runtime.ps1` 用 NDK r27c 交叉编译 sd.cpp（**CPU-only** ✓，`GGML_VULKAN=OFF` ✓——Vulkan 进 app 是研究课题 ✓，且这台设备的 Vulkan 本来就不行 ✓），产物 `artifacts\android-build\sd-cli-arm64`（strip 后 38 MB ✓），打进 APK 的 `assets/sd` ✓✓。
+- **交叉编译要 CMake 3.22**（不是 4.4 ✓）：NDK r27 的 toolchain 文件与 CMake 4 不兼容 ✓✓，会掉回 Visual Studio 生成器 ✓。还得自带 ninja ✓（NDK 不带 ✓）。
+- **APK 里不能写 lambda 与方法引用** ✓✓：`-bootclasspath android.jar` 里没有 `LambdaMetafactory` ✓，只能用匿名内部类 ✓；同理不能用 `File.resolve`（Java 9+ ✓），也不能用 `com.sun.net.httpserver`（不在 android.jar ✓）——节点的 HTTP 服务是自己写的 `TinyHttp`（`ServerSocket` ✓✓）。
+- **节点用前台服务** ✓（`NodeService` ✓，`dataSync` 类型 ✓）：APP 一启动就起它 ✓；模型下载也在服务里做 ✓，进度写进通知 ✓。
+- **节点默认端口 8082** ✓✓：8081 留给 Termux 那个节点 ✓（两个节点同机不抢端口 ✓）。
+- **模型首次运行时从 Hugging Face 下** ✓✓（1.7 GB ✓），落在 app 私有目录 ✓，SHA-256 校验 ✓✓。
+
 ## 图与界面
 
 - **界面只有一份**：`src\device\index.html`，节点自己托管（`GET /`），浏览器和 APK 共用 ✓✓。

@@ -1,0 +1,225 @@
+package com.at2i.node;
+
+import android.content.Context;
+import android.util.Log;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+
+
+public class NodeServer {
+
+    public static final String TAG = "at2i";
+
+    private final Context context;
+    private final ModelStore store;
+    private TinyHttp server;
+    private int port;
+
+    public NodeServer(Context context) {
+        this.context = context;
+        this.store = new ModelStore(context);
+    }
+
+    public int port() {
+        return port;
+    }
+
+    public void start(int wanted) throws IOException {
+        server = new TinyHttp(wanted, new TinyHttp.Handler() {
+            @Override
+            public TinyHttp.Answer handle(TinyHttp.Request request) {
+                return NodeServer.this.handle(request);
+            }
+        });
+        port = server.port();
+        server.start();
+        Log.i(TAG, "node server on " + port);
+    }
+
+    public void stop() {
+        if (server != null) {
+            server.stop();
+        }
+    }
+
+    private TinyHttp.Answer handle(TinyHttp.Request request) {
+        String path = request.path;
+        try {
+            if ("POST".equals(request.method) && path.equals("/v1/images/generations")) {
+                return generate(request);
+            }
+            if (path.equals("/gallery")) {
+                return TinyHttp.Answer.json(gallery());
+            }
+            if (path.equals("/health")) {
+                return TinyHttp.Answer.json("{\"ok\":true,\"ready\":" + store.ready() + "}");
+            }
+            if (path.equals("/") || path.equals("/index.html")) {
+                return page();
+            }
+            TinyHttp.Answer missing = TinyHttp.Answer.json("{\"error\":\"not found\"}");
+            missing.code = 404;
+            return missing;
+        } catch (Exception error) {
+            Log.e(TAG, "request failed", error);
+            TinyHttp.Answer broken = TinyHttp.Answer.json("{\"error\":\"" + error.getMessage() + "\"}");
+            broken.code = 500;
+            return broken;
+        }
+    }
+
+    private TinyHttp.Answer page() throws IOException {
+        InputStream input = context.getAssets().open("index.html");
+        return TinyHttp.Answer.html(readAll(input));
+    }
+
+    private String gallery() {
+        StringBuilder items = new StringBuilder("[");
+        File[] files = store.out().listFiles();
+        if (files != null) {
+            java.util.Arrays.sort(files);
+            for (File file : files) {
+                if (!file.getName().endsWith(".png")) {
+                    continue;
+                }
+                if (items.length() > 1) {
+                    items.append(',');
+                }
+                items.append("{\"name\":\"").append(file.getName()).append("\"}");
+            }
+        }
+        return items.append(']').toString();
+    }
+
+    private TinyHttp.Answer generate(TinyHttp.Request incoming) throws Exception {
+        String text = new String(incoming.body, StandardCharsets.UTF_8);
+        String prompt = field(text, "prompt");
+        int steps = number(text, "steps", 4);
+        int seed = number(text, "seed", 42);
+        int width = number(text, "width", 512);
+        int height = number(text, "height", 512);
+        if (prompt.isEmpty()) {
+            prompt = "a lovely cat";
+        }
+        File picture = new File(store.out(), "request.png");
+        if (picture.isFile()) {
+            picture.delete();
+        }
+        List<String> command = new ArrayList<>();
+        command.add(store.binary().getAbsolutePath());
+        command.add("-m");
+        command.add(store.checkpoint().getAbsolutePath());
+        command.add("--taesd");
+        command.add(store.vae().getAbsolutePath());
+        command.add("--lora-model-dir");
+        command.add(store.lora().getParentFile().getAbsolutePath());
+        command.add("-p");
+        command.add(prompt + "<lora:lcm-lora-sdv1-5:1>");
+        command.add("--steps");
+        command.add(String.valueOf(steps));
+        command.add("--cfg-scale");
+        command.add("1");
+        command.add("--backend");
+        command.add("cpu");
+        command.add("-s");
+        command.add(String.valueOf(seed));
+        command.add("-W");
+        command.add(String.valueOf(width));
+        command.add("-H");
+        command.add(String.valueOf(height));
+        command.add("-o");
+        command.add(picture.getAbsolutePath());
+        command.add("-v");
+        run(command);
+        if (!picture.isFile()) {
+            TinyHttp.Answer broken = TinyHttp.Answer.json("{\"error\":\"the runtime produced no picture\"}");
+            broken.code = 500;
+            return broken;
+        }
+        String encoded = base64(picture);
+        return TinyHttp.Answer.json("{\"created\":0,\"data\":[{\"b64_json\":\"" + encoded + "\"}]}");
+    }
+
+    private String run(List<String> command) throws Exception {
+        ProcessBuilder builder = new ProcessBuilder(command);
+        builder.redirectErrorStream(true);
+        builder.directory(store.root());
+        Process process = builder.start();
+        BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()));
+        StringBuilder log = new StringBuilder();
+        String line;
+        while ((line = reader.readLine()) != null) {
+            log.append(line).append('\n');
+        }
+        process.waitFor();
+        Log.i(TAG, "runtime said:\n" + log);
+        return log.toString();
+    }
+
+    private static String field(String text, String name) {
+        String needle = "\"" + name + "\"";
+        int at = text.indexOf(needle);
+        if (at < 0) {
+            return "";
+        }
+        int colon = text.indexOf(':', at + needle.length());
+        if (colon < 0) {
+            return "";
+        }
+        int quote = text.indexOf('"', colon + 1);
+        if (quote < 0) {
+            return "";
+        }
+        int end = text.indexOf('"', quote + 1);
+        if (end < 0) {
+            return "";
+        }
+        return text.substring(quote + 1, end);
+    }
+
+    private static int number(String text, String name, int fallback) {
+        String value = field(text, name);
+        if (value.isEmpty()) {
+            return fallback;
+        }
+        try {
+            return Integer.parseInt(value.trim());
+        } catch (NumberFormatException error) {
+            return fallback;
+        }
+    }
+
+    private static String base64(File file) throws IOException {
+        InputStream input = new java.io.FileInputStream(file);
+        java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+        byte[] chunk = new byte[65536];
+        int read;
+        while ((read = input.read(chunk)) > 0) {
+            buffer.write(chunk, 0, read);
+        }
+        input.close();
+        return android.util.Base64.encodeToString(buffer.toByteArray(), android.util.Base64.NO_WRAP);
+    }
+
+    private static byte[] readAll(InputStream input) throws IOException {
+        java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+        byte[] chunk = new byte[65536];
+        int read;
+        while ((read = input.read(chunk)) > 0) {
+            buffer.write(chunk, 0, read);
+        }
+        input.close();
+        return buffer.toByteArray();
+    }
+
+}

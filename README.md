@@ -71,6 +71,16 @@ powershell -File scripts\install-apk.ps1 -Apk artifacts\at2i-client.apk
 
 界面本体是节点自己托管的一份 HTML（`src\device\index.html`），浏览器直接打开节点地址也能用；app 只是把它放进 WebView，再加两个原生输入框和相册保存。
 
+## 节点 APK（设备自己就是节点）
+
+```powershell
+powershell -File scripts\build-android-runtime.ps1 -Abi arm64-v8a
+powershell -File scripts\build-apk.ps1 -Variant node
+powershell -File scripts\install-apk.ps1 -Apk artifacts\at2i-node.apk
+```
+
+这个 APK 里带着 sd.cpp 的 arm64 运行时 ✓，装上就是一台节点 ✓：前台服务监听 8082 ✓，界面在 `http://<设备>:8082/` ✓，首次点「准备模型」从 Hugging Face 下权重（1.7 GB）✓，之后局域网里任何客户端都能调它 ✓。
+
 ## 局域网里用起来
 
 设备侧服务（Termux 里的 `serve.py`）在设备上监听，局域网里任何客户端都能调：

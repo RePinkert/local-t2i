@@ -1,0 +1,122 @@
+package com.at2i.node;
+
+import android.content.Intent;
+import android.os.Build;
+import android.os.Bundle;
+import android.view.View;
+import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import android.app.Activity;
+
+public class MainActivity extends Activity {
+
+    private WebView web;
+    private TextView status;
+    private EditText prompt;
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        int pad = (int) (14 * getResources().getDisplayMetrics().density);
+        root.setPadding(pad, pad, pad, pad);
+        root.setBackgroundColor(0xFFF5F6F8);
+
+        TextView title = new TextView(this);
+        title.setText("文生图节点");
+        title.setTextSize(20);
+        title.setTextColor(0xFF16181D);
+        root.addView(title);
+
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        prompt = new EditText(this);
+        prompt.setHint("写一句想看什么");
+        prompt.setSingleLine(true);
+        prompt.setBackgroundColor(0xFFFFFFFF);
+        prompt.setTextColor(0xFF16181D);
+        prompt.setPadding(pad, 0, pad, 0);
+        Button make = new Button(this);
+        make.setText("出图");
+        make.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                send();
+            }
+        });
+        bar.addView(make);
+        bar.addView(prompt, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        root.addView(bar);
+
+        Button prepare = new Button(this);
+        prepare.setText("准备模型（首次要下 1.7 GB）");
+        prepare.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Intent intent = new Intent(MainActivity.this, NodeService.class);
+                intent.setAction("prepare");
+                startService(intent);
+                status.setText("开始下载模型，进度看通知栏");
+            }
+        });
+        root.addView(prepare);
+
+        web = new WebView(this);
+        web.getSettings().setJavaScriptEnabled(true);
+        web.getSettings().setDomStorageEnabled(true);
+        web.setWebViewClient(new WebViewClient());
+        web.addJavascriptInterface(new Bridge(), "android");
+        web.loadUrl("http://127.0.0.1:8082/");
+        root.addView(web, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        status = new TextView(this);
+        status.setTextColor(0xFF6B7280);
+        root.addView(status);
+
+        setContentView(root);
+
+        Intent service = new Intent(this, NodeService.class);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(service);
+        } else {
+            startService(service);
+        }
+    }
+
+    private void send() {
+        String text = prompt.getText().toString().trim();
+        if (text.isEmpty()) {
+            toast("先写一句想看什么");
+            return;
+        }
+        String quoted = text.replace("\\", "\\\\").replace("'", "\\'");
+        web.evaluateJavascript("window.at2iRun ? window.at2iRun('" + quoted + "') : ''", null);
+        status.setText("设备正在出图…");
+    }
+
+    private void toast(String text) {
+        Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
+    }
+
+    private class Bridge {
+        @JavascriptInterface
+        public void say(final String text) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    status.setText(text);
+                }
+            });
+        }
+    }
+}
