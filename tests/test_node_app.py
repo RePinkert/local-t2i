@@ -185,7 +185,7 @@ def test_moss_gets_more_steps_than_sd15():
 
 def test_the_node_falls_back_to_the_cpu_when_the_gpu_gives_nothing():
     server = read("NodeServer.java")
-    assert "looksLikeNoise" in server
+    assert "looksWrong" in server
     assert "falling back to the cpu" in server
     assert "PictureCheck" in server
 
@@ -194,3 +194,10 @@ def test_the_noise_check_compares_the_picture_with_its_own_blocks():
     check = read("PictureCheck.java")
     assert "deviation" in check
     assert "small / full" in check
+    assert "tooFewColors" in check
+
+
+def test_the_node_watches_the_numbers_the_runtime_reports():
+    server = read("NodeServer.java")
+    assert "unet out:" in server
+    assert "unetPeak" in server

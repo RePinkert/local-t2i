@@ -14,6 +14,38 @@ public class PictureCheck {
     private PictureCheck() {
     }
 
+    public static boolean looksWrong(File file) {
+        Bitmap bitmap = BitmapFactory.decodeFile(file.getAbsolutePath());
+        if (bitmap == null) {
+            return false;
+        }
+        try {
+            int width = bitmap.getWidth();
+            int height = bitmap.getHeight();
+            if (width < 64 || height < 64) {
+                return false;
+            }
+            if (looksLikeNoise(bitmap, width, height)) {
+                return true;
+            }
+            return tooFewColors(bitmap, width, height);
+        } finally {
+            bitmap.recycle();
+        }
+    }
+
+    private static boolean tooFewColors(Bitmap bitmap, int width, int height) {
+        final java.util.HashSet<Integer> seen = new java.util.HashSet<>();
+        int stepX = Math.max(1, width / 128);
+        int stepY = Math.max(1, height / 128);
+        for (int y = 0; y < height; y += stepY) {
+            for (int x = 0; x < width; x += stepX) {
+                seen.add(bitmap.getPixel(x, y));
+            }
+        }
+        return seen.size() < 2000;
+    }
+
     public static boolean looksLikeNoise(File file) {
         Bitmap bitmap = BitmapFactory.decodeFile(file.getAbsolutePath());
         if (bitmap == null) {
@@ -34,6 +66,15 @@ public class PictureCheck {
         } finally {
             bitmap.recycle();
         }
+    }
+
+    private static boolean looksLikeNoise(Bitmap bitmap, int width, int height) {
+        double full = deviation(bitmap, width, height, 1);
+        double small = deviation(bitmap, width, height, BLOCKS);
+        if (full < 1.0) {
+            return false;
+        }
+        return small / full < 0.6;
     }
 
     private static double deviation(Bitmap bitmap, int width, int height, int blocks) {

@@ -194,6 +194,8 @@ public class NodeServer {
                 command.add("on");
                 command.add("--lora-apply-mode");
                 command.add("immediately");
+                command.add("--type");
+                command.add("q4_0");
             }
             command.add("-H");
             command.add(String.valueOf(height));
@@ -226,18 +228,36 @@ public class NodeServer {
         command.add("-o");
         command.add(picture.getAbsolutePath());
         command.add("-v");
+        unetPeak = 0.0;
         run(command);
-        boolean noise = picture.isFile() && !"cpu".equals(store.backend()) && PictureCheck.looksLikeNoise(picture);
+        boolean wrongNumbers = unetPeak > 0.0 && (unetPeak < 2.0 || unetPeak > 20.0);
+        boolean noise = picture.isFile() && !"cpu".equals(store.backend())
+                && (PictureCheck.looksWrong(picture) || wrongNumbers);
+        if (wrongNumbers) {
+            Log.w(TAG, "the gpu produced numbers outside the sane range: " + unetPeak);
+        }
         if (!picture.isFile() || noise) {
             if (!"cpu".equals(store.backend())) {
                 Log.w(TAG, noise ? "the gpu result looks like noise, falling back to the cpu"
                                  : "the gpu run produced no picture, falling back to the cpu");
                 picture.delete();
-                List<String> fallback = new ArrayList<>(command);
-                for (int at = 0; at + 1 < fallback.size(); at++) {
-                    if ("--backend".equals(fallback.get(at)) || "--params-backend".equals(fallback.get(at))) {
-                        fallback.set(at + 1, "cpu");
+                List<String> fallback = new ArrayList<>();
+                int at = 0;
+                while (at < command.size()) {
+                    String item = command.get(at);
+                    if ("--backend".equals(item) || "--params-backend".equals(item)) {
+                        fallback.add(item);
+                        fallback.add("cpu");
+                        at += 2;
+                        continue;
                     }
+                    if ("--type".equals(item) || "--conv-direct".equals(item) || "--flash-attn".equals(item)
+                            || "--lora-apply-mode".equals(item)) {
+                        at += 2;
+                        continue;
+                    }
+                    fallback.add(item);
+                    at += 1;
                 }
                 run(fallback);
             }
@@ -267,8 +287,6 @@ public class NodeServer {
             + " LD_LIBRARY_PATH=" + builder.environment().get("LD_LIBRARY_PATH"));
         if (!"cpu".equals(store.backend())) {
             builder.environment().put("GGML_IM2COL_F32", "1");
-            command.add("--type");
-            command.add("q4_0");
             builder.environment().put("GGML_VK_FORCE_MMVQ", "1");
             builder.environment().put("GGML_VK_DISABLE_SPLIT_K", "1");
             builder.environment().put("GGML_VK_DISABLE_DOT2", "1");
@@ -284,12 +302,42 @@ public class NodeServer {
         String line;
         while ((line = reader.readLine()) != null) {
             Log.i(TAG, "runtime: " + line);
+            unetPeak = Math.max(unetPeak, unetPeakIn(line));
         }
         if (!process.waitFor(900, java.util.concurrent.TimeUnit.SECONDS)) {
             process.destroyForcibly();
             Log.e(TAG, "the runtime did not finish in time");
         }
         return "";
+    }
+
+    private static double unetPeak = 0.0;
+
+    private static double unetPeakIn(String line) {
+        final String marker = "unet out:";
+        int at = line.indexOf(marker);
+        if (at < 0) {
+            return 0.0;
+        }
+        String rest = line.substring(at + marker.length());
+        int maxAt = rest.indexOf("max ");
+        if (maxAt < 0) {
+            return 0.0;
+        }
+        rest = rest.substring(maxAt + 4);
+        int end = 0;
+        while (end < rest.length()) {
+            char c = rest.charAt(end);
+            if (c != '-' && c != '.' && (c < '0' || c > '9')) {
+                break;
+            }
+            end++;
+        }
+        try {
+            return Math.abs(Double.parseDouble(rest.substring(0, end)));
+        } catch (NumberFormatException error) {
+            return 0.0;
+        }
     }
 
     private static String field(String text, String name) {
