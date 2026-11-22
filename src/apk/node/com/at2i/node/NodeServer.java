@@ -191,6 +191,8 @@ public class NodeServer {
             if (!"cpu".equals(store.backend())) {
                 command.add("--flash-attn");
                 command.add("off");
+                command.add("--conv-direct");
+                command.add("off");
             }
             command.add("-H");
             command.add(String.valueOf(height));
