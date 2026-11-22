@@ -143,10 +143,11 @@ public class NodeServer {
     private TinyHttp.Answer generate(TinyHttp.Request incoming) throws Exception {
         String text = new String(incoming.body, StandardCharsets.UTF_8);
         String prompt = field(text, "prompt");
-        int steps = number(text, "steps", 4);
+        String chosen = store.model();
+        int steps = number(text, "steps", store.stepsFor(chosen));
         int seed = number(text, "seed", 42);
-        int width = number(text, "width", 512);
-        int height = number(text, "height", 512);
+        int width = number(text, "width", store.sideFor(chosen));
+        int height = number(text, "height", store.sideFor(chosen));
         if (prompt.isEmpty()) {
             prompt = "a lovely cat";
         }

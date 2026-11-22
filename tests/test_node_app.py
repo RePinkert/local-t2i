@@ -154,3 +154,30 @@ def test_the_client_can_share_the_picture_it_drew():
     assert "ACTION_SEND" in text
     assert "FLAG_GRANT_READ_URI_PERMISSION" in text
     assert "MediaStore.Images.Media.RELATIVE_PATH" in text
+
+
+def test_the_node_reads_the_size_and_the_step_count_from_the_request():
+    server = read("NodeServer.java")
+    assert 'number(text, "steps"' in server
+    assert 'number(text, "width"' in server
+    assert 'number(text, "height"' in server
+
+
+def test_a_number_field_is_not_read_as_a_quoted_string():
+    server = read("NodeServer.java")
+    assert "text.charAt(start)" in server
+    assert 'Integer.parseInt(text.substring(start, end))' in server
+
+
+def test_the_app_offers_a_quality_switch():
+    store = read("ModelStore.java")
+    main = read("MainActivity.java")
+    assert "nextQuality" in store
+    assert "qualityName" in store
+    assert "quality" in main
+
+
+def test_moss_gets_more_steps_than_sd15():
+    store = read("ModelStore.java")
+    assert "stepsFor" in store
+    assert '"moss".equals(model)' in store

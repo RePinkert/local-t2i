@@ -132,6 +132,47 @@ public class ModelStore {
 
     public static final String[] MODELS = {"sd15", "sd15q8", "moss"};
 
+    public static final String[] QUALITIES = {"quick", "good"};
+
+    public String quality() {
+        return getPreferences().getString("quality", "good");
+    }
+
+    public void setQuality(String quality) {
+        getPreferences().edit().putString("quality", quality).apply();
+    }
+
+    public String nextQuality() {
+        int at = 0;
+        for (int i = 0; i < QUALITIES.length; i++) {
+            if (QUALITIES[i].equals(quality())) {
+                at = i;
+            }
+        }
+        return QUALITIES[(at + 1) % QUALITIES.length];
+    }
+
+    public String qualityName() {
+        if ("quick".equals(quality())) {
+            return "快（256 px，少步数）";
+        }
+        return "好（512 px，多步数）";
+    }
+
+    public int stepsFor(String model) {
+        if ("moss".equals(model)) {
+            return "quick".equals(quality()) ? 4 : 10;
+        }
+        return "quick".equals(quality()) ? 2 : 4;
+    }
+
+    public int sideFor(String model) {
+        if ("moss".equals(model)) {
+            return "quick".equals(quality()) ? 256 : 512;
+        }
+        return "quick".equals(quality()) ? 256 : 512;
+    }
+
     public String nextModel() {
         int at = 0;
         for (int i = 0; i < MODELS.length; i++) {

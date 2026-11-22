@@ -84,6 +84,19 @@ public class MainActivity extends Activity {
         });
         root.addView(backend);
 
+        Button quality = new Button(this);
+        quality.setText("画质：" + store().qualityName());
+        quality.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ModelStore store = store();
+                store.setQuality(store.nextQuality());
+                quality.setText("画质：" + store.qualityName());
+                status.setText("画质切到 " + store.qualityName());
+            }
+        });
+        root.addView(quality);
+
         Button prepare = new Button(this);
         prepare.setText("准备模型（首次要下 1.7 GB）");
         prepare.setOnClickListener(new View.OnClickListener() {
