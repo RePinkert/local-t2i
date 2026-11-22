@@ -16,15 +16,16 @@ def endpoint(host, port=DEFAULT_PORT, path="/"):
     return "http://%s:%d%s" % (host, port, path)
 
 
-def request(host, path, token="", method="GET", payload=None, timeout=600, port=DEFAULT_PORT):
+def request(host, path, token="", method="GET", payload=None, timeout=600, port=DEFAULT_PORT, headers=None):
     url = endpoint(host, port, path)
     data = None
-    headers = {}
+    request_headers = dict(headers) if headers else {}
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
-        headers["Content-Type"] = "application/json"
+        request_headers["Content-Type"] = "application/json"
     if token:
-        headers["Authorization"] = "Bearer %s" % token
+        request_headers["Authorization"] = "Bearer %s" % token
+    headers = request_headers
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as response:

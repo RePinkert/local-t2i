@@ -1,0 +1,78 @@
+param(
+    [string]$Variant = 'client'
+)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
+$tools = Join-Path $root 'tools\apk'
+$build = Join-Path $root 'artifacts\apk-build'
+
+$javaHome = (Get-ChildItem (Join-Path $tools 'jdk17') -Directory | Select-Object -First 1).FullName
+$buildTools = (Get-ChildItem (Join-Path $tools 'build-tools-34') -Directory | Select-Object -First 1).FullName
+$platform = (Get-ChildItem (Join-Path $tools 'platform-35') -Directory | Select-Object -First 1).FullName
+$androidJar = Join-Path $platform 'android.jar'
+$aapt2 = Join-Path $buildTools 'aapt2.exe'
+$d8 = Join-Path $buildTools 'd8.bat'
+$apksigner = Join-Path $buildTools 'apksigner.bat'
+$zipalign = Join-Path $buildTools 'zipalign.exe'
+$keytool = Join-Path $javaHome 'bin\keytool.exe'
+$javac = Join-Path $javaHome 'bin\javac.exe'
+
+if (-not (Test-Path $androidJar)) { throw "android.jar missing at $androidJar" }
+if (-not (Test-Path $aapt2)) { throw "aapt2 missing at $aapt2" }
+
+$env:JAVA_HOME = $javaHome
+$env:PATH = (Join-Path $javaHome 'bin') + ';' + $env:PATH
+
+Remove-Item $build -Recurse -Force -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force -Path "$build\res", "$build\classes", "$build\dex", "$build\gen" | Out-Null
+
+$source = Join-Path $root "src\apk\$Variant"
+$package = (Get-Content (Join-Path $source 'AndroidManifest.xml') -Raw | Select-String -Pattern 'package="([^"]+)"').Matches[0].Groups[1].Value
+$appName = (Get-Content (Join-Path $source 'AndroidManifest.xml') -Raw | Select-String -Pattern 'android:label="([^"]+)"').Matches[0].Groups[1].Value
+
+& $aapt2 compile --dir (Join-Path $source 'res') -o (Join-Path $build 'res.zip')
+if ($LASTEXITCODE -ne 0) { throw 'aapt2 compile failed' }
+& $aapt2 link -o (Join-Path $build 'base.apk') -I $androidJar --manifest (Join-Path $source 'AndroidManifest.xml') --java (Join-Path $build 'gen') --min-sdk-version 26 --target-sdk-version 35 --version-code 1 --version-name 1.0 (Join-Path $build 'res.zip')
+if ($LASTEXITCODE -ne 0) { throw 'aapt2 link failed' }
+
+$sources = Get-ChildItem $source -Recurse -Filter '*.java' | ForEach-Object { $_.FullName }
+& $javac -encoding UTF-8 -source 8 -target 8 -bootclasspath $androidJar -cp $androidJar -d (Join-Path $build 'classes') $sources
+if ($LASTEXITCODE -ne 0) { throw 'javac failed' }
+
+$classFiles = Get-ChildItem (Join-Path $build 'classes') -Recurse -Filter '*.class' | ForEach-Object { $_.FullName }
+& $d8 --lib $androidJar --min-api 26 --output (Join-Path $build 'dex') $classFiles
+if ($LASTEXITCODE -ne 0) { throw 'd8 failed' }
+
+Push-Location (Join-Path $build 'dex')
+& $aapt2 version | Out-Null
+Pop-Location
+
+$apk = Join-Path $build "$Variant-unsigned.apk"
+Copy-Item (Join-Path $build 'base.apk') $apk -Force
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zip = [System.IO.Compression.ZipFile]::Open($apk, 'Update')
+foreach ($dex in Get-ChildItem (Join-Path $build 'dex') -Filter '*.dex') {
+  $entry = $zip.CreateEntry($dex.Name)
+  $stream = $entry.Open()
+  $bytes = [System.IO.File]::ReadAllBytes($dex.FullName)
+  $stream.Write($bytes, 0, $bytes.Length)
+  $stream.Close()
+}
+$zip.Dispose()
+
+$keystore = Join-Path $root 'artifacts\keystore\debug.keystore'
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $keystore) | Out-Null
+if (-not (Test-Path $keystore)) {
+  & $keytool -genkeypair -keystore $keystore -storepass android -keypass android -alias at2i -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=at2i, OU=dev, O=at2i, L=none, S=none, C=CN" | Out-Null
+}
+$aligned = Join-Path $build "$Variant-aligned.apk"
+& $zipalign -f 4 $apk $aligned
+if ($LASTEXITCODE -ne 0) { throw 'zipalign failed' }
+$signed = Join-Path $root "artifacts\at2i-$Variant.apk"
+& $apksigner sign --ks $keystore --ks-pass pass:android --key-pass pass:android --ks-key-alias at2i --out $signed $aligned
+if ($LASTEXITCODE -ne 0) { throw 'apksigner failed' }
+& $apksigner verify --verbose $signed | Select-Object -Last 3
+
+Write-Output "apk: $signed"
+Write-Output "package: $package  label: $appName"
+exit 0

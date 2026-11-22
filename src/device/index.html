@@ -160,6 +160,23 @@ box.addEventListener('keydown', function (event) {
 
 const given = new URLSearchParams(location.search).get('token');
 if (given) { localStorage.setItem('at2i-token', given); }
+
+window.at2iRun = function (value) {
+  box.value = value;
+  run();
+  return 'started';
+};
+
+window.currentImage = function () {
+  if (!shot.src || shot.src.indexOf('data:image') !== 0) { return ''; }
+  return shot.src.split(',')[1];
+};
+
+window.at2iSay = function (text) {
+  if (window.android && window.android.say) { window.android.say(text); }
+};
+
+if (window.android && window.android.say) { window.android.say('已连接 ' + location.host); }
 where.textContent = location.host;
 refreshStrip();
 </script>

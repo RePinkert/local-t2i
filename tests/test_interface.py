@@ -194,3 +194,38 @@ def test_a_gallery_name_that_escapes_the_folder_is_refused(tmp_path):
         assert "400" in str(error)
     finally:
         server.shutdown()
+
+
+def test_the_interface_gets_a_session_cookie(tmp_path):
+    server, port = start_device_service(tmp_path, token="secret")
+    try:
+        proc = client.urllib.request.Request("http://127.0.0.1:%d/" % port)
+        with client.urllib.request.urlopen(proc, timeout=30) as response:
+            cookie = response.headers.get("Set-Cookie", "")
+            assert "at2i_session=" in cookie
+    finally:
+        server.shutdown()
+
+
+def test_a_session_cookie_can_call_the_api_without_the_token(tmp_path, monkeypatch):
+    server, port = start_device_service(tmp_path, token="secret")
+    module = load_device_service()
+    monkeypatch.setattr(module, "generate", lambda *args: ("cG5n", None))
+    try:
+        body, status = client.request("127.0.0.1", "/health", port=port)
+        assert status == 401
+    except client.ClientError as error:
+        assert "401" in str(error)
+    try:
+        proc = client.urllib.request.Request("http://127.0.0.1:%d/" % port)
+        with client.urllib.request.urlopen(proc, timeout=30) as response:
+            cookie = response.headers.get("Set-Cookie", "").split(";")[0]
+        body, status = client.request(
+            "127.0.0.1",
+            "/health",
+            port=port,
+            headers={"Cookie": cookie},
+        )
+        assert status == 200
+    finally:
+        server.shutdown()

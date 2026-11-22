@@ -2,13 +2,58 @@ import argparse
 import base64
 import json
 import os
+import socket
 import subprocess
 import sys
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 TOKEN_PATH = Path.home() / ".config" / "at2i" / "token"
+
+
+DISCOVERY_PORT = 4711
+
+
+def announce(port, name):
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    udp.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    udp.settimeout(1.0)
+    try:
+        udp.sendto(b"at2i?", ("255.255.255.255", DISCOVERY_PORT))
+    except OSError:
+        pass
+    while True:
+        try:
+            data, peer = udp.recvfrom(64)
+        except OSError:
+            break
+        if data.decode("utf-8", "replace").strip().startswith("at2i?"):
+            try:
+                udp.sendto(("at2i %s:%d" % (name, port)).encode("utf-8"), peer)
+            except OSError:
+                pass
+    udp.close()
+
+
+def start_discovery(port, name):
+    worker = threading.Thread(target=announce, args=(port, name), daemon=True)
+    worker.start()
+    return worker
+
+
+SESSIONS = {}
+
+
+def new_session():
+    name = "%s-%s" % (int(time.time()), os.urandom(6).hex())
+    SESSIONS[name] = True
+    return name
+
+
+def session_ok(name):
+    return bool(name) and name in SESSIONS
 
 
 def read_token(path):
@@ -151,6 +196,11 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.write("%s\n" % (format % args))
 
     def authorized(self):
+        cookie = self.headers.get("Cookie", "")
+        for part in cookie.split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == "at2i_session" and session_ok(value):
+                return True
         if not self.expected:
             return True
         header = self.headers.get("Authorization", "")
@@ -177,7 +227,13 @@ class Handler(BaseHTTPRequestHandler):
             if not page.is_file():
                 self.send_json({"error": "the interface is not on the device"}, 404)
                 return
-            self.send_bytes(page.read_bytes(), "text/html; charset=utf-8")
+            body = page.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Set-Cookie", "at2i_session=%s; Path=/" % new_session())
+            self.end_headers()
+            self.wfile.write(body)
             return
         if not self.authorized():
             self.send_json({"error": "unauthorized"}, 401)
@@ -266,6 +322,8 @@ def main(argv):
     parser.add_argument("--root", default=os.path.expanduser("~/.local/at2i"))
     parser.add_argument("--token-file", default=str(TOKEN_PATH))
     parser.add_argument("--no-gallery", action="store_true")
+    parser.add_argument("--no-discovery", action="store_true")
+    parser.add_argument("--name", default="at2i")
     args = parser.parse_args(argv)
     Handler.root = args.root
     Handler.expected = read_token(args.token_file)
@@ -273,6 +331,8 @@ def main(argv):
     global GALLERY_ROOT
     GALLERY_ROOT = args.root
     server = ThreadingHTTPServer(("0.0.0.0", args.port), Handler)
+    if not args.no_discovery:
+        start_discovery(args.port, args.name)
     sys.stderr.write("at2i lan service on %d root %s\n" % (args.port, args.root))
     server.serve_forever()
     return 0

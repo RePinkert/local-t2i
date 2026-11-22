@@ -28,7 +28,10 @@
 - **这台机器上的 adb 服务默认没有密钥**：`adb.exe` 写不进 `C:\Users\28174\.android`（`Permission denied`），服务日志会出现 `Failed to get user public key`。密钥改由 `ADB_VENDOR_KEYS` 指向 `artifacts\adbhome\.android` 供给（变量名就是 `ADB_VENDOR_KEYS`，`ANDROID_VENDOR_KEYS` 这个名字 adb 二进制里根本没有）。
 - **平板信任哪把钥匙，就用哪把**：网页版 WebADB（搞机工具箱 Web 移植版）把 PKCS#8 私钥存在浏览器 IndexedDB 里，`scripts\adopt-browser-key.py` 能把它捞出来写进项目目录，于是平板直接认我们。`scripts\adopt-adb-key.ps1` 则从 `C:\Users\28174\.android` 领养别的工具的密钥。两条路都验证过可用。
 - **不要频繁重启 adb 服务**：平板上的「允许 USB 调试」默认只对本次连接有效，重连会让它作废，用户点的那一下就白点了。看门狗的重启间隔不短于 20 分钟（`scripts\autorun.ps1` 的 `RestartMinutes`），并且所有 adb 调用都要带超时，免得服务卡住把看门狗一起拖死。
-- **APK 路线（JDK / Android SDK / NDK）在 S0 判定出 Termux 不可行之前禁止安装**，省掉一整套 Android 构建维护。
+- **APK 路线**：S0 判定 Termux 可行之后，APK 只做「壳」——界面、地址、提示词、相册保存；出图仍在设备侧的 Termux 里跑。工具链固定在 `tools\apk`（Temurin JDK 17 + build-tools 34 + platform 35），**不用 Gradle**：`aapt2 compile/link` → `javac` → `d8` → `zipalign` → `apksigner`。
+- **签名密钥固定在 `artifacts\keystore\debug.keystore`**：每次构建重生密钥会让已装的 app 变成 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`。
+- **javac 要 `-encoding UTF-8`**（否则中文按 GBK 报「不可映射字符」），**不能写 lambda**（`-bootclasspath android.jar` 里没有 LambdaMetafactory），只能用匿名内部类。
+- **`input text` 喂不进 WebView**：安卓的 `input text` 对 WebView 里的 `textarea` 不生效，所以 app 用**原生 EditText**，再用 `evaluateJavascript` 把文本喂给页面（页面暴露 `window.at2iRun(text)`）。
 - 验证结论只认进程表、端口、HTTP 响应与像素统计，截图不算证据。
 
 ## 设备侧怎么被驱动
@@ -68,6 +71,14 @@
 - **Vulkan 路径在这台机器上不可用**：`ggml_vulkan: compute pipeline creation failed for mul_mat_vec_f16_f16_f32: vk::Device::createComputePipeline: ErrorUnknown` —— 驱动编不出 ggml 的 f16 matvec 着色器。`GGML_VK_DISABLE_F16` / `DISABLE_COOPMAT` / `DISABLE_ASYNC` / `DISABLE_GRAPH_OPTIMIZE` / `DISABLE_MULTI_ADD` / `DISABLE_FUSION` / `DISABLE_DESCRIPTOR_REUSE` 四组组合全部报同一个错。
 - **但 PC 能经 mesh 访问平板上的服务**：`adb` 的无线调试端口只绑在平板的 WiFi 网卡上（打不通 ✓），而自己的 HTTP 服务绑 `0.0.0.0` 后 PC 直接可达（`http://100.78.146.50:8099` → HTTP 200 ✓）。**局域网触发这条路成立** ✓。
 - **结论**：载体选 Termux（run-as 驱动 ✓，不需要 APK 工具链 ✓）；后端默认 CPU（接受它的慢），Vulkan 留给别的 GPU（Adreno 6xx/7xx、Mali、Tensor 都能编出这些着色器 ✓）。
+
+## 图与界面
+
+- **界面只有一份**：`src\device\index.html`，节点自己托管（`GET /`），浏览器和 APK 共用 ✓✓。
+- **节点发页面时给会话 cookie**（`at2i_session`）：同源页面调 API 不需要令牌 ✓，局域网里别的设备调 API 仍然要令牌 ✓。
+- **每张图都落在三个地方**：设备私有图库 `~/.local/at2i/out/at2i-*.png` ✓、系统相册 `/sdcard/Pictures/at2i/at2i-*.png` ✓（由宿主侧 `scripts\sync-gallery.ps1` 搬运并通知媒体扫描 ✓）、APK 里点「保存当前图片到相册」写进本机相册 ✓。
+- **Termux 写不了 `/sdcard`**（Android 11+ 分区存储 ✗），但 **`adb shell` 可以写**（`media_rw` 组 ✓）——所以相册那一段只能由宿主侧搬 ✓✓。
+- **`adb shell` 的重定向会写出 0 字节的文件** ✗：搬二进制要走 `base64` 取回再 `adb push` ✓✓。
 
 ## 杀死条件
 

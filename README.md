@@ -60,6 +60,17 @@ powershell -File scripts\conclude.ps1
 
 `report\spike.md` 是实测表，`report\verdict.json` 是判定：后端取 cpu 还是 vulkan、载体取 termux 还是 apk、设备端到底可不可行。判定规则写在代码里（`src\host\at2i\verdict.py`），不靠人读文档判断。
 
+## 装到设备上用
+
+```powershell
+powershell -File scripts\build-apk.ps1 -Variant client
+powershell -File scripts\install-apk.ps1 -Apk artifacts\at2i-client.apk
+```
+
+装出来的 `文生图` 是一个单屏 app：上面是节点地址与提示词，一个「出图」按钮，出图后就地显示，底部「保存当前图片到相册」把图写进系统相册（`Pictures/at2i`）。节点地址填 `192.168.1.20:8081`；同一个设备上跑节点就填 `127.0.0.1:8081`。也可以在地址后面接令牌：`192.168.1.20:8081?token=xxx`。
+
+界面本体是节点自己托管的一份 HTML（`src\device\index.html`），浏览器直接打开节点地址也能用；app 只是把它放进 WebView，再加两个原生输入框和相册保存。
+
 ## 局域网里用起来
 
 设备侧服务（Termux 里的 `serve.py`）在设备上监听，局域网里任何客户端都能调：
@@ -99,9 +110,10 @@ powershell -File scripts\fetch-models.ps1 -Id sd15-q4-0-gguf -LocalPath D:\weigh
 
 ```
 android-t2i/
-  scripts/        fetch-tools / fetch-models / doctor / spike / autorun / adb / conclude / check-all
-  src/host/at2i/  adb 封装、doctor 采集器、像素比对、编排、判定、报表
-  src/device/     设备侧脚本（Termux 里跑）
+  scripts/        fetch-tools / fetch-models / doctor / spike / autorun / adb / conclude / check-all / build-apk / install-apk / serve-device / sync-gallery
+  src/host/at2i/  adb 封装、doctor 采集器、像素比对、编排、判定、报表、HTTP 客户端
+  src/device/     设备侧脚本与界面（Termux 里跑）
+  src/apk/        安卓 app 源码（java + manifest + res）
   tests/          单元测试
   hooks/          pre-commit：静态检查 + 测试
   report/         实测结论（脚本生成的交付物，进版本库）
