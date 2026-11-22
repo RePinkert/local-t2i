@@ -1,0 +1,196 @@
+import base64
+import importlib.util
+import json
+import sys
+import threading
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src" / "host"))
+
+from at2i import client
+
+DEVICE_SERVICE = None
+
+
+def load_device_service():
+    global DEVICE_SERVICE
+    if DEVICE_SERVICE is not None:
+        return DEVICE_SERVICE
+    path = ROOT / "src" / "device" / "serve.py"
+    spec = importlib.util.spec_from_file_location("at2i_device_serve", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    DEVICE_SERVICE = module
+    return module
+
+
+def start_device_service(tmp_path, token="", keep=True):
+    module = load_device_service()
+    root = tmp_path / "device"
+    (root / "out").mkdir(parents=True)
+    (root / "out" / "result.json").write_text(
+        json.dumps({"schema": "at2i-standalone/1", "total_seconds": 42.0}),
+        encoding="utf-8",
+    )
+    (root / "out" / "standalone-ref.png").write_bytes(b"\x89PNG\r\n\x1a\nfake")
+    module.Handler.root = str(root)
+    module.Handler.expected = token
+    module.Handler.keep_in_gallery = keep
+    module.SHARED_DIRS = [tmp_path / "shared"]
+    module.gallery_folder = lambda: tmp_path / "gallery"
+    (tmp_path / "gallery").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "shared").mkdir(parents=True, exist_ok=True)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), module.Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, server.server_address[1]
+
+
+def test_the_interface_is_served_without_a_token(tmp_path):
+    server, port = start_device_service(tmp_path, token="secret")
+    try:
+        body, status = client.request("127.0.0.1", "/", port=port)
+        assert status == 200
+        text = body.decode("utf-8")
+        assert "文生图" in text
+        assert "/v1/images/generations" in text
+    finally:
+        server.shutdown()
+
+
+def test_the_interface_has_one_prompt_box_and_one_main_button(tmp_path):
+    server, port = start_device_service(tmp_path)
+    try:
+        body, _ = client.request("127.0.0.1", "/", port=port)
+        text = body.decode("utf-8")
+        assert text.count("id=\"prompt\"") == 1
+        assert text.count("id=\"go\"") == 1
+        assert "max-width" in text
+    finally:
+        server.shutdown()
+
+
+def test_the_gallery_is_listed(tmp_path):
+    server, port = start_device_service(tmp_path)
+    module = load_device_service()
+    module.save_to_gallery(b"\x89PNG\r\n\x1a\none", "a cat")
+    try:
+        body, _ = client.request("127.0.0.1", "/gallery", port=port)
+        answer = json.loads(body.decode("utf-8"))
+        assert answer["items"]
+        assert answer["items"][0]["prompt"] == "a cat"
+        assert answer["folder"]
+    finally:
+        server.shutdown()
+
+
+def test_a_picture_can_be_fetched_back_from_the_gallery(tmp_path):
+    server, port = start_device_service(tmp_path)
+    module = load_device_service()
+    module.save_to_gallery(b"\x89PNG\r\n\x1a\ntwo", "a fox")
+    try:
+        body, status = client.request("127.0.0.1", "/gallery", port=port)
+        name = json.loads(body.decode("utf-8"))["items"][0]["name"]
+        raw, status = client.request("127.0.0.1", "/gallery/" + name, port=port)
+        assert status == 200
+        assert raw.startswith(b"\x89PNG")
+    finally:
+        server.shutdown()
+
+
+def test_saving_a_picture_writes_it_into_the_gallery_folder(tmp_path):
+    server, port = start_device_service(tmp_path)
+    raw = base64.b64encode(b"\x89PNG\r\n\x1a\nthree").decode("ascii")
+    try:
+        body, status = client.request(
+            "127.0.0.1",
+            "/save",
+            method="POST",
+            payload={"b64": raw, "prompt": "a bird"},
+            port=port,
+        )
+        answer = json.loads(body.decode("utf-8"))
+        assert answer["path"].endswith(".png")
+        written = list((tmp_path / "gallery").glob("at2i-*.png"))
+        assert len(written) == 1
+    finally:
+        server.shutdown()
+
+
+def test_a_saved_picture_also_lands_in_the_shared_album_folder(tmp_path):
+    server, port = start_device_service(tmp_path)
+    raw = base64.b64encode(b"\x89PNG\r\n\x1a\nshared").decode("ascii")
+    try:
+        client.request(
+            "127.0.0.1",
+            "/save",
+            method="POST",
+            payload={"b64": raw, "prompt": "a bird"},
+            port=port,
+        )
+        shared = list((tmp_path / "shared").glob("at2i-*.png"))
+        assert len(shared) == 1
+    finally:
+        server.shutdown()
+
+
+def test_a_generated_picture_lands_in_the_gallery_by_itself(tmp_path, monkeypatch):
+    server, port = start_device_service(tmp_path)
+    module = load_device_service()
+
+    def fake_generate(root, prompt, steps, seed, width, height):
+        return base64.b64encode(b"\x89PNG\r\n\x1a\ngenerated").decode("ascii"), None
+
+    monkeypatch.setattr(module, "generate", fake_generate)
+    try:
+        body, _ = client.request(
+            "127.0.0.1",
+            "/v1/images/generations",
+            method="POST",
+            payload={"prompt": "a dog"},
+            port=port,
+        )
+        answer = json.loads(body.decode("utf-8"))
+        assert answer["saved"].endswith(".png")
+        written = list((tmp_path / "gallery").glob("at2i-*.png"))
+        assert len(written) == 1
+        sidecar = list((tmp_path / "gallery").glob("at2i-*.txt"))
+        assert sidecar[0].read_text(encoding="utf-8") == "a dog"
+    finally:
+        server.shutdown()
+
+
+def test_the_gallery_can_be_turned_off(tmp_path, monkeypatch):
+    server, port = start_device_service(tmp_path, keep=False)
+    module = load_device_service()
+
+    def fake_generate(root, prompt, steps, seed, width, height):
+        return base64.b64encode(b"\x89PNG\r\n\x1a\nquiet").decode("ascii"), None
+
+    monkeypatch.setattr(module, "generate", fake_generate)
+    try:
+        body, _ = client.request(
+            "127.0.0.1",
+            "/v1/images/generations",
+            method="POST",
+            payload={"prompt": "a dog"},
+            port=port,
+        )
+        answer = json.loads(body.decode("utf-8"))
+        assert answer["saved"] == ""
+        assert list((tmp_path / "gallery").glob("at2i-*.png")) == []
+    finally:
+        server.shutdown()
+
+
+def test_a_gallery_name_that_escapes_the_folder_is_refused(tmp_path):
+    server, port = start_device_service(tmp_path)
+    try:
+        client.request("127.0.0.1", "/gallery/../secret", port=port)
+        raise AssertionError("the device served a file outside the gallery")
+    except client.ClientError as error:
+        assert "400" in str(error)
+    finally:
+        server.shutdown()

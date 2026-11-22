@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -15,6 +16,69 @@ def read_token(path):
     if candidate.is_file():
         return candidate.read_text(encoding="utf-8").strip()
     return ""
+
+
+SHARED_DIRS = [
+    Path("/sdcard/Pictures/at2i"),
+    Path("/storage/emulated/0/Pictures/at2i"),
+    Path("/sdcard/DCIM/at2i"),
+]
+
+
+def shared_folder():
+    for candidate in SHARED_DIRS:
+        try:
+            if candidate.is_dir():
+                candidate.mkdir(parents=True, exist_ok=True)
+                probe = candidate / ".at2i-write-probe"
+                probe.write_text("ok", encoding="utf-8")
+                probe.unlink()
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+GALLERY_ROOT = None
+
+
+def gallery_folder():
+    if GALLERY_ROOT is not None:
+        return Path(GALLERY_ROOT) / "out"
+    return Path(os.path.expanduser("~/.local/at2i/out"))
+
+
+def save_to_gallery(raw, prompt):
+    target = gallery_folder()
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    path = target / ("at2i-%s.png" % stamp)
+    counter = 1
+    while path.exists():
+        path = target / ("at2i-%s-%d.png" % (stamp, counter))
+        counter += 1
+    path.write_bytes(raw)
+    path.with_suffix(".txt").write_text(prompt or "", encoding="utf-8")
+    shared = shared_folder()
+    if shared is not None:
+        try:
+            (shared / path.name).write_bytes(raw)
+        except OSError:
+            pass
+    return path
+
+
+def gallery_items():
+    items = []
+    try:
+        for item in sorted(gallery_folder().glob("at2i-*.png"), reverse=True)[:24]:
+            prompt = ""
+            sidecar = item.with_suffix(".txt")
+            if sidecar.is_file():
+                prompt = sidecar.read_text(encoding="utf-8", errors="replace").strip()
+            items.append({"name": item.name, "prompt": prompt, "bytes": item.stat().st_size})
+    except OSError:
+        pass
+    return items
 
 
 def runtime(root):
@@ -81,6 +145,7 @@ def generate(root, prompt, steps, seed, width, height):
 class Handler(BaseHTTPRequestHandler):
     root = ""
     expected = ""
+    keep_in_gallery = True
 
     def log_message(self, format, *args):
         sys.stderr.write("%s\n" % (format % args))
@@ -107,8 +172,29 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if self.path == "/" or self.path == "/index.html":
+            page = Path(__file__).resolve().parent / "index.html"
+            if not page.is_file():
+                self.send_json({"error": "the interface is not on the device"}, 404)
+                return
+            self.send_bytes(page.read_bytes(), "text/html; charset=utf-8")
+            return
         if not self.authorized():
             self.send_json({"error": "unauthorized"}, 401)
+            return
+        if self.path == "/gallery":
+            self.send_json({"folder": str(gallery_folder()), "items": gallery_items()})
+            return
+        if self.path.startswith("/gallery/"):
+            name = self.path[len("/gallery/"):]
+            if "/" in name or "\\" in name or name.startswith("."):
+                self.send_json({"error": "bad name"}, 400)
+                return
+            image = gallery_folder() / name
+            if not image.is_file():
+                self.send_json({"error": "no such picture"}, 404)
+                return
+            self.send_bytes(image.read_bytes(), "image/png")
             return
         if self.path == "/health":
             self.send_json({"ok": True, "runtime": str(runtime(self.root)) is not None})
@@ -133,14 +219,27 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized():
             self.send_json({"error": "unauthorized"}, 401)
             return
-        if self.path != "/v1/images/generations":
-            self.send_json({"error": "not found"}, 404)
-            return
         length = int(self.headers.get("Content-Length", "0"))
         try:
             request = json.loads(self.rfile.read(length) or b"{}")
         except ValueError:
             self.send_json({"error": "bad json"}, 400)
+            return
+        if self.path == "/save":
+            encoded = request.get("b64", "")
+            try:
+                raw = base64.b64decode(encoded)
+            except Exception:
+                self.send_json({"error": "bad image"}, 400)
+                return
+            if not raw:
+                self.send_json({"error": "no image"}, 400)
+                return
+            target = save_to_gallery(raw, request.get("prompt", ""))
+            self.send_json({"path": str(target), "folder": str(gallery_folder())})
+            return
+        if self.path != "/v1/images/generations":
+            self.send_json({"error": "not found"}, 404)
             return
         prompt = request.get("prompt", "a lovely cat")
         steps = int(request.get("steps", 4))
@@ -151,7 +250,14 @@ class Handler(BaseHTTPRequestHandler):
         if error:
             self.send_json({"error": error}, 500)
             return
-        self.send_json({"created": 0, "data": [{"b64_json": data}]})
+        saved = ""
+        if self.keep_in_gallery:
+            try:
+                saved = str(save_to_gallery(base64.b64decode(data), prompt))
+            except Exception as failure:
+                saved = ""
+                sys.stderr.write("could not save the picture: %s\n" % failure)
+        self.send_json({"created": 0, "data": [{"b64_json": data}], "saved": saved})
 
 
 def main(argv):
@@ -159,9 +265,13 @@ def main(argv):
     parser.add_argument("--port", type=int, default=8081)
     parser.add_argument("--root", default=os.path.expanduser("~/.local/at2i"))
     parser.add_argument("--token-file", default=str(TOKEN_PATH))
+    parser.add_argument("--no-gallery", action="store_true")
     args = parser.parse_args(argv)
     Handler.root = args.root
     Handler.expected = read_token(args.token_file)
+    Handler.keep_in_gallery = not args.no_gallery
+    global GALLERY_ROOT
+    GALLERY_ROOT = args.root
     server = ThreadingHTTPServer(("0.0.0.0", args.port), Handler)
     sys.stderr.write("at2i lan service on %d root %s\n" % (args.port, args.root))
     server.serve_forever()

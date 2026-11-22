@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="zh-CN">
+</head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>文生图</title>
+<style>
+:root { --bg:#f5f6f8; --card:#fff; --ink:#16181d; --muted:#6b7280; --line:#e5e7eb; --accent:#2f6fed; }
+* { box-sizing: border-box; }
+html, body { height:100%; margin:0; }
+body { background:var(--bg); color:var(--ink);
+  font:16px/1.5 -apple-system, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  display:flex; justify-content:center; padding:24px 16px; }
+.app { width:100%; max-width:720px; display:flex; flex-direction:column; gap:14px; }
+header { display:flex; align-items:baseline; gap:10px; flex-wrap:wrap; }
+h1 { font-size:20px; margin:0; font-weight:600; }
+.sub { color:var(--muted); font-size:13px; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:16px; }
+textarea { width:100%; min-height:88px; border:0; outline:0; resize:none;
+  font:inherit; color:inherit; background:transparent; }
+textarea::placeholder { color:#9aa1ad; }
+.row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+button { font:inherit; border-radius:12px; border:1px solid var(--line);
+  background:var(--card); color:var(--ink); padding:12px 18px; cursor:pointer; }
+button.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
+button:disabled { opacity:.55; cursor:default; }
+.hint { color:var(--muted); font-size:13px; }
+#frame { width:100%; aspect-ratio:1/1; border-radius:12px; overflow:hidden;
+  background:repeating-conic-gradient(#f0f1f3 0% 25%, #fff 0% 50%) 50% / 24px 24px;
+  display:flex; align-items:center; justify-content:center; }
+#frame img { width:100%; height:100%; object-fit:contain; display:none; }
+#frame .idle { color:var(--muted); font-size:14px; }
+#status { min-height:20px; color:var(--muted); font-size:14px; }
+a.save { display:none; }
+#strip { display:flex; gap:8px; overflow-x:auto; padding-bottom:4px; }
+#strip img { width:64px; height:64px; object-fit:cover; border-radius:10px; border:1px solid var(--line); }
+</style>
+</head>
+</body>
+<div class="app">
+  <header>
+    <h1>文生图</h1>
+    <span class="sub" id="where"></span>
+  </header>
+  <div class="card">
+    <textarea id="prompt" placeholder="写一句想看什么，比如：&#21322;&#20195;&#21644;&#26085;&#38646;"></textarea>
+    <div class="row">
+      <button class="primary" id="go">出图</button>
+      <button id="again" disabled>再来一张</button>
+      <span class="hint">Ctrl+Enter 也可以</span>
+    </div>
+  </div>
+  <div class="card" id="stage">
+    <div id="frame"><span class="idle" id="idle">还没有图</span><img id="shot" alt=""></div>
+    <div class="row">
+      <a class="save" id="save" download="at2i.png">保存图片</a>
+      <button id="toAlbum">存进相册</button>
+      <span id="status"></span>
+    </div>
+  </div>
+  <div class="card">
+    <div class="hint">最近几张</div>
+    <div id="strip"></div>
+  </div>
+</div>
+<script>
+const box = document.getElementById('prompt');
+const go = document.getElementById('go');
+const again = document.getElementById('again');
+const status = document.getElementById('status');
+const shot = document.getElementById('shot');
+const idle = document.getElementById('idle');
+const save = document.getElementById('save');
+const album = document.getElementById('toAlbum');
+const strip = document.getElementById('strip');
+const where = document.getElementById('where');
+
+function token() { return localStorage.getItem('at2i-token') || ''; }
+function say(text) { status.textContent = text; }
+
+async function refreshStrip() {
+  try {
+    const answer = await fetch('/gallery', { headers: { 'Authorization': 'Bearer ' + token() } });
+    if (!answer.ok) { return; }
+    const data = await answer.json();
+    strip.innerHTML = '';
+    for (const item of data.items || []) {
+      const image = document.createElement('img');
+      image.src = '/gallery/' + item.name;
+      image.title = item.prompt || item.name;
+      image.addEventListener('click', function () {
+        shot.src = image.src;
+        shot.style.display = 'block';
+        idle.style.display = 'none';
+      });
+      strip.appendChild(image);
+    }
+  } catch (error) { }
+}
+
+async function run() {
+  const prompt = box.value.trim();
+  if (!prompt) { say('先写一句想看什么'); return; }
+  go.disabled = true;
+  again.disabled = true;
+  save.style.display = 'none';
+  shot.style.display = 'none';
+  idle.style.display = 'block';
+  say('设备正在出图，这台机器大约要一分钟…');
+  const started = Date.now();
+  try {
+    const answer = await fetch('/v1/images/generations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token() },
+      body: JSON.stringify({ prompt: prompt, steps: 4, seed: Math.floor(Math.random() * 100000), width: 512, height: 512 })
+    });
+    if (!answer.ok) { say('设备拒绝了这次请求：' + answer.status); return; }
+    const data = await answer.json();
+    const encoded = data.data && data.data[0] && data.data[0].b64_json;
+    if (!encoded) { say('设备没有返回图片'); return; }
+    shot.src = 'data:image/png;base64,' + encoded;
+    shot.style.display = 'block';
+    idle.style.display = 'none';
+    save.href = shot.src;
+    save.style.display = 'inline-block';
+    say('好了，用时 ' + Math.round((Date.now() - started) / 1000) + ' 秒');
+    refreshStrip();
+  } catch (error) {
+    say('连不上设备：' + error.message);
+  } finally {
+    go.disabled = false;
+    again.disabled = false;
+  }
+}
+
+album.addEventListener('click', async function () {
+  if (!shot.src) { say('先生成一张'); return; }
+  album.disabled = true;
+  try {
+    const encoded = shot.src.split(',')[1];
+    const answer = await fetch('/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token() },
+      body: JSON.stringify({ b64: encoded, prompt: box.value.trim() })
+    });
+    const data = await answer.json();
+    say(data.path ? '已存进相册：' + data.path : '没能存进相册');
+  } catch (error) {
+    say('存相册失败：' + error.message);
+  } finally {
+    album.disabled = false;
+  }
+});
+
+go.addEventListener('click', run);
+again.addEventListener('click', run);
+box.addEventListener('keydown', function (event) {
+  if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { run(); }
+});
+
+const given = new URLSearchParams(location.search).get('token');
+if (given) { localStorage.setItem('at2i-token', given); }
+where.textContent = location.host;
+refreshStrip();
+</script>
+</body>
+</html>
