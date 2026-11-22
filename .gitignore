@@ -1,5 +1,7 @@
 tools/
 artifacts/
+src/apk/*/assets/sd
+src/apk/*/assets/index.html
 .scratch/
 models/*
 !models/models.manifest.json
