@@ -201,3 +201,23 @@ def test_the_node_watches_the_numbers_the_runtime_reports():
     server = read("NodeServer.java")
     assert "unet out:" in server
     assert "unetPeak" in server
+
+
+def test_the_moss_model_always_runs_on_the_cpu():
+    server = read("NodeServer.java")
+    assert "the moss model runs on the cpu" in server
+    store = read("ModelStore.java")
+    assert '"moss".equals(store.model())' in server
+
+
+def test_moss_is_the_model_the_node_starts_with():
+    store = read("ModelStore.java")
+    assert 'getString("model", "moss")' in store
+
+
+def test_the_quality_label_names_the_size_the_steps_and_the_time():
+    store = read("ModelStore.java")
+    assert "qualityName" in store
+    assert "px" in store
+    assert "步" in store
+    assert "分" in store

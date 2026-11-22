@@ -98,7 +98,7 @@ public class MainActivity extends Activity {
         root.addView(quality);
 
         Button prepare = new Button(this);
-        prepare.setText("准备模型（首次要下 1.7 GB）");
+        prepare.setText("准备模型（首次要下约 12 GB）");
         prepare.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {

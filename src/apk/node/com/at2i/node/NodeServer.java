@@ -207,6 +207,10 @@ public class NodeServer {
         command.add("--steps");
         command.add(String.valueOf(steps));
         String backend = store.backend();
+        if ("moss".equals(store.model())) {
+            backend = "cpu";
+            Log.w(TAG, "the moss model runs on the cpu");
+        }
         if ("cpu".equals(backend)) {
             command.add("--backend");
             command.add("cpu");
@@ -231,13 +235,13 @@ public class NodeServer {
         unetPeak = 0.0;
         run(command);
         boolean wrongNumbers = unetPeak > 0.0 && (unetPeak < 2.0 || unetPeak > 20.0);
-        boolean noise = picture.isFile() && !"cpu".equals(store.backend())
+        boolean noise = picture.isFile() && !"cpu".equals(backend)
                 && (PictureCheck.looksWrong(picture) || wrongNumbers);
         if (wrongNumbers) {
             Log.w(TAG, "the gpu produced numbers outside the sane range: " + unetPeak);
         }
         if (!picture.isFile() || noise) {
-            if (!"cpu".equals(store.backend())) {
+            if (!"cpu".equals(backend)) {
                 Log.w(TAG, noise ? "the gpu result looks like noise, falling back to the cpu"
                                  : "the gpu run produced no picture, falling back to the cpu");
                 picture.delete();
@@ -245,9 +249,13 @@ public class NodeServer {
                 int at = 0;
                 while (at < command.size()) {
                     String item = command.get(at);
-                    if ("--backend".equals(item) || "--params-backend".equals(item)) {
+                    if ("--backend".equals(item)) {
                         fallback.add(item);
                         fallback.add("cpu");
+                        at += 2;
+                        continue;
+                    }
+                    if ("--params-backend".equals(item)) {
                         at += 2;
                         continue;
                     }

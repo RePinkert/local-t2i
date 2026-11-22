@@ -130,7 +130,7 @@ public class ModelStore {
         return checkpointQ4();
     }
 
-    public static final String[] MODELS = {"sd15", "sd15q8", "moss"};
+    public static final String[] MODELS = {"moss", "sd15", "sd15q8"};
 
     public static final String[] QUALITIES = {"quick", "good"};
 
@@ -153,24 +153,36 @@ public class ModelStore {
     }
 
     public String qualityName() {
-        if ("quick".equals(quality())) {
-            return "快（256 px，少步数）";
+        String model = model();
+        int steps = stepsFor(model);
+        int side = sideFor(model);
+        int seconds = secondsFor(model, steps, side);
+        if (seconds < 90) {
+            return (quick() ? "快" : "好") + "（" + side + " px，" + steps + " 步，约 " + seconds + " 秒）";
         }
-        return "好（512 px，多步数）";
+        return (quick() ? "快" : "好") + "（" + side + " px，" + steps + " 步，约 " + ((seconds + 59) / 60) + " 分）";
+    }
+
+    private boolean quick() {
+        return "quick".equals(quality());
+    }
+
+    private int secondsFor(String model, int steps, int side) {
+        if ("moss".equals(model)) {
+            return side >= 512 ? 592 : 175;
+        }
+        return side >= 512 ? 41 : 7;
     }
 
     public int stepsFor(String model) {
         if ("moss".equals(model)) {
-            return "quick".equals(quality()) ? 4 : 10;
+            return 4;
         }
-        return "quick".equals(quality()) ? 2 : 4;
+        return quick() ? 2 : 4;
     }
 
     public int sideFor(String model) {
-        if ("moss".equals(model)) {
-            return "quick".equals(quality()) ? 256 : 512;
-        }
-        return "quick".equals(quality()) ? 256 : 512;
+        return quick() ? 256 : 512;
     }
 
     public String nextModel() {
@@ -198,7 +210,7 @@ public class ModelStore {
     }
 
     public String model() {
-        return getPreferences().getString("model", "sd15");
+        return getPreferences().getString("model", "moss");
     }
 
     public void setModel(String model) {
@@ -258,6 +270,9 @@ public class ModelStore {
     }
 
     public boolean ready() {
+        if ("moss".equals(model())) {
+            return mossReady() && binary().isFile();
+        }
         return checkpoint().isFile() && vae().isFile() && binary().isFile();
     }
 
