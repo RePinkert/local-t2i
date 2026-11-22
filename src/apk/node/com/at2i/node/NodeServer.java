@@ -225,10 +225,25 @@ public class NodeServer {
         command.add(picture.getAbsolutePath());
         command.add("-v");
         run(command);
-        if (!picture.isFile()) {
-            TinyHttp.Answer broken = TinyHttp.Answer.json("{\"error\":\"the runtime produced no picture\"}");
-            broken.code = 500;
-            return broken;
+        boolean noise = picture.isFile() && !"cpu".equals(store.backend()) && PictureCheck.looksLikeNoise(picture);
+        if (!picture.isFile() || noise) {
+            if (!"cpu".equals(store.backend())) {
+                Log.w(TAG, noise ? "the gpu result looks like noise, falling back to the cpu"
+                                 : "the gpu run produced no picture, falling back to the cpu");
+                picture.delete();
+                List<String> fallback = new ArrayList<>(command);
+                for (int at = 0; at + 1 < fallback.size(); at++) {
+                    if ("--backend".equals(fallback.get(at)) || "--params-backend".equals(fallback.get(at))) {
+                        fallback.set(at + 1, "cpu");
+                    }
+                }
+                run(fallback);
+            }
+            if (!picture.isFile()) {
+                TinyHttp.Answer broken = TinyHttp.Answer.json("{\"error\":\"the runtime produced no picture\"}");
+                broken.code = 500;
+                return broken;
+            }
         }
         String encoded = base64(picture);
         return TinyHttp.Answer.json("{\"created\":0,\"data\":[{\"b64_json\":\"" + encoded + "\"}]}");

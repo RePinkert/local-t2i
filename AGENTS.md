@@ -132,6 +132,8 @@
   3. **FP16 在 HTP 上也会数值不稳** ✗✗（那份 README 里 FP16 的解码器输出「correct sample count, garbage audio」 ✗✗）—— **和 GPU 上 f16 出噪声是同一类问题** ✓✓✓。
   4. **拆分策略** ✓✓：**重的部分上 NPU** ✓✓，**数值不稳的部分留 CPU FP32（XNNPACK）** ✓✓，**卷积多的部分留 CPU** ✓✓（QNN 有 pass 限制 ✗✗）✓✓ —— 这个模式可以直接搬到图像模型 ✓✓✓。
 - **NPU 路线在本机做不了** ✗✗：需要 **Linux x86_64 主机** ✗✗（这台是 Windows ✗✗）+ **QAIRT/QNN SDK 2.37+** ✗✗（要装 ✗✗）+ **重新导出模型** ✗✗✗（扩散模型要拆成多个 program ✗✗）—— **工作量比 Vulkan 大一个量级** ✗✗，但**可行性已被同款 SoC 的现成案例证明** ✓✓✓。
+- **GPU 出的噪声能自动认出来** ✓✓✓：真图与噪声的差别在**结构** ✓✓ —— 把图缩到 16×16 后算灰度的标准差，再和原图的标准差比 ✓✓：真图 **0.87~0.98** ✓✓（结构缩放后还在 ✓✓），GPU 噪声只有 **0.35** ✓✓（缩放后被抹平 ✓✓）。**判据：比值 < 0.6 就是噪声** ✓✓。Java 侧在 `PictureCheck.java` ✓✓（用 `BitmapFactory` ✓✓，安卓自带 ✓✓）。
+- **GPU 跑不出图时自动回退 CPU** ✓✓✓：节点在 Vulkan 路径后检查产物 ✓✓ —— **没出图或出的是噪声** ✓✓ → **换 CPU 重跑** ✓✓ → 用户照样拿到图 ✓✓（实测：GPU 失败 → CPU 出图 → HTTP 200 ✓✓）。**GPU 路径在这台设备上于是「慢但能用」而不是「坏」** ✓✓✓。
 - **CPU 跑 MOSS 不现实** ✓✓：实测 **50 分钟没出图** ✓✓（5B DiT + 9B 文本编码器全在 CPU ✓✓），进程一直占着 3.17 GB ✓✓。
 - **MOSS 在 Vulkan 上能装进显存但提交时丢设备** ✓✓：3.17 GB VRAM ✓✓ + 378 tensors ✓✓ + 加载 2.22 s ✓✓ → `vk::Queue::submit: ErrorDeviceLost` ✓✓（多半是 GPU 看门狗 ✓✓，5B DiT 在 1024×1024 的单次 dispatch 太重 ✓✓）。
 - **ggml-vulkan 的 CMake 依赖** ✓✓：`find_package(Vulkan COMPONENTS glslc)` ✓✓ + `find_package(SPIRV-Headers CONFIG)` ✓✓；Vulkan SDK 装不动（要管理员 ✓✗），就手写 `tools\apk\vulkan-cmake\VulkanConfig.cmake` ✓✓ + `SPIRV-HeadersConfig.cmake` ✓✓（带 `Vulkan::glslc` ✓✓ 与 `Vulkan::Vulkan` → `libvulkan.so` ✓✓）。
