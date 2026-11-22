@@ -74,10 +74,13 @@ powershell -File scripts\install-apk.ps1 -Apk artifacts\at2i-client.apk
 ## 节点 APK（设备自己就是节点）
 
 ```powershell
+git clone --recursive https://github.com/leejet/stable-diffusion.cpp artifacts\sd-src
 powershell -File scripts\build-android-runtime.ps1 -Abi arm64-v8a
 powershell -File scripts\build-apk.ps1 -Variant node
 powershell -File scripts\install-apk.ps1 -Apk artifacts\at2i-node.apk
 ```
+
+APK 不进版本库（产物不进仓库 ✓✓），所以新机器上要先跑一遍上面这几条 ✓✓：拉 sd.cpp（含 ggml 子模块 ✓✓）→ NDK 交叉编译 arm64 运行时 → 打包 → 装上 ✓✓。
 
 这个 APK 里带着 sd.cpp 的 arm64 运行时 ✓，装上就是一台节点 ✓：前台服务监听 8082 ✓，界面在 `http://<设备>:8082/` ✓，首次点「准备模型」从 Hugging Face 下权重（1.7 GB）✓，之后局域网里任何客户端都能调它 ✓。
 
