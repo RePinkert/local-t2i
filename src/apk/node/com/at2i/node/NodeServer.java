@@ -170,6 +170,8 @@ public class NodeServer {
             command.add("--cfg-scale");
             command.add("3.0");
             command.add("--offload-to-cpu");
+            command.add("--steps");
+            command.add(String.valueOf(steps));
             int side = Math.max(256, Math.min(1024, Math.max(width, height)));
             command.add("-H");
             command.add(String.valueOf(side));
@@ -177,19 +179,11 @@ public class NodeServer {
             command.add(String.valueOf(side));
         } else {
             command.add("-m");
-            if ("cpu".equals(store.backend())) {
-                command.add(store.checkpoint().getAbsolutePath());
-            } else {
-                command.add(store.checkpointQ4().getAbsolutePath());
-            }
+            command.add(store.checkpoint().getAbsolutePath());
             command.add("--taesd");
             command.add(store.vae().getAbsolutePath());
             command.add("--lora-model-dir");
-            if (false) {
-                command.add(store.loraDir().getAbsolutePath() + "-empty");
-            } else {
-                command.add(store.lora().getParentFile().getAbsolutePath());
-            }
+            command.add(store.lora().getParentFile().getAbsolutePath());
             command.add("--cfg-scale");
             command.add("1");
             if (!"cpu".equals(store.backend())) {
@@ -199,8 +193,6 @@ public class NodeServer {
                 command.add("off");
                 command.add("--lora-apply-mode");
                 command.add("immediately");
-                command.add("--type");
-                command.add("q8_0");
             }
             command.add("-H");
             command.add(String.valueOf(height));

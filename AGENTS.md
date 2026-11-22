@@ -126,6 +126,12 @@
 - **MOSS 在这台平板的 CPU 上真的出图了** ✓✓✓✓：**512×512 / 10 步 / 26 分钟** ✓✓（`HTTP 200` ✓✓，1557 s ✓✓，39 502 色 ✓✓，PNG 387 435 字节 ✓✓），图里的灯塔有光、有云、有岩石剪影 ✓✓ —— **画质明显超过 SD1.5** ✓✓（SD1.5 那张是平涂的 ✓✓）。**256×256 / 1 步只要 48 s** ✓✓。**MOSS 是 flow matching 模型，4 步偏暗、10 步正常** ✓✓（之前说「CPU 跑 MOSS 不现实」是因为一直跑 512×4 步且没法调参 ✗✗ —— 修好数字字段后才可能试小尺寸 ✗✗）。
 - **GPU 上算错的最深一层原因查到了** ✓✓✓✓：ggml-vulkan 的 matmul **只有 F16 权重的管线** ✓✓（`matmul_f16_f32` ✓✓，`matmul_q4_k_f16` ✓✓ —— 连量化权重的管线也只收 F16 激活 ✓✓）→ **F32 权重必须先转成 F16** ✓✓（`qx_needs_dequant` 分支 ✓✓，`to_fp16` 转换管线 ✓✓）→ **这台设备 `fp16: 0`** ✓✓ → **f16 数据在这套驱动上不可信** ✓✓ → **GPU 出的图是噪声** ✓✓✓。**着色器里的累加类型是对的** ✓✓（`FLOAT_TYPE` 在没有 fp16 时就是 float ✓✓），**问题出在 f16 的存储/转换** ✓✓。
 - **f16 权重在这台设备上连管线都建不出来** ✓✓：`ggml_vulkan: f16 matvec wanted for src0 f16` ✓✓ → `compute pipeline creation failed for mul_mat_vec_f16_f32_f32` ✓✓（`Failed to link shaders` ✓✓ —— 着色器用了 `float16_t` ✓✓，需要 `shaderFloat16` ✓✓）。**所以 GGUF 里的 conv 权重（天生 f16 ✓✓）是 SD1.5 走不了 GPU 的死结** ✓✓。
+- **NPU 这条路有人跑通了，而且就是同款 SoC** ✓✓✓：[acul3/omnivoice-executorch-qnn-sm8750](https://huggingface.co/acul3/omnivoice-executorch-qnn-sm8750) ✓✓ —— **Snapdragon 8 Elite（SM8750 ✓✓，就是这台平板 ✓✓）** 的 **Hexagon HTP V79** ✓✓ 跑 **ExecuTorch + QNN** ✓✓，Apache-2.0 ✓✓，带现成的 Android app ✓✓。**四条可直接照搬的结论** ✓✓：
+  1. **NPU 支持 FP16** ✓✓（HTP V79 ✓✓）—— **这正是 Adreno 830 缺的能力** ✓✓✓（`fp16: 0` ✗✗）。
+  2. **INT8/INT4 对扩散模型太损** ✗✗（实测 0.5% token 一致率 ✗✗，输出是垃圾 ✗✗）—— **量化不是免费的** ✓✓，别指望 NPU 上跑 Q4 ✓✓。
+  3. **FP16 在 HTP 上也会数值不稳** ✗✗（那份 README 里 FP16 的解码器输出「correct sample count, garbage audio」 ✗✗）—— **和 GPU 上 f16 出噪声是同一类问题** ✓✓✓。
+  4. **拆分策略** ✓✓：**重的部分上 NPU** ✓✓，**数值不稳的部分留 CPU FP32（XNNPACK）** ✓✓，**卷积多的部分留 CPU** ✓✓（QNN 有 pass 限制 ✗✗）✓✓ —— 这个模式可以直接搬到图像模型 ✓✓✓。
+- **NPU 路线在本机做不了** ✗✗：需要 **Linux x86_64 主机** ✗✗（这台是 Windows ✗✗）+ **QAIRT/QNN SDK 2.37+** ✗✗（要装 ✗✗）+ **重新导出模型** ✗✗✗（扩散模型要拆成多个 program ✗✗）—— **工作量比 Vulkan 大一个量级** ✗✗，但**可行性已被同款 SoC 的现成案例证明** ✓✓✓。
 - **CPU 跑 MOSS 不现实** ✓✓：实测 **50 分钟没出图** ✓✓（5B DiT + 9B 文本编码器全在 CPU ✓✓），进程一直占着 3.17 GB ✓✓。
 - **MOSS 在 Vulkan 上能装进显存但提交时丢设备** ✓✓：3.17 GB VRAM ✓✓ + 378 tensors ✓✓ + 加载 2.22 s ✓✓ → `vk::Queue::submit: ErrorDeviceLost` ✓✓（多半是 GPU 看门狗 ✓✓，5B DiT 在 1024×1024 的单次 dispatch 太重 ✓✓）。
 - **ggml-vulkan 的 CMake 依赖** ✓✓：`find_package(Vulkan COMPONENTS glslc)` ✓✓ + `find_package(SPIRV-Headers CONFIG)` ✓✓；Vulkan SDK 装不动（要管理员 ✓✗），就手写 `tools\apk\vulkan-cmake\VulkanConfig.cmake` ✓✓ + `SPIRV-HeadersConfig.cmake` ✓✓（带 `Vulkan::glslc` ✓✓ 与 `Vulkan::Vulkan` → `libvulkan.so` ✓✓）。
