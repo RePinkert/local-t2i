@@ -77,7 +77,7 @@ public class MainActivity extends Activity {
             @Override
             public void onClick(View v) {
                 ModelStore store = store();
-                String next = "cpu".equals(store.backend()) ? "Vulkan0" : "cpu";
+                String next = store.nextBackend();
                 store.setBackend(next);
                 backend.setText("后端：" + store.backend());
                 status.setText("后端切到 " + store.backend());

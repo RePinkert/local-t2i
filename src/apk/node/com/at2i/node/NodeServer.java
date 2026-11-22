@@ -221,6 +221,12 @@ public class NodeServer {
         ProcessBuilder builder = new ProcessBuilder(command);
         builder.redirectErrorStream(true);
         builder.directory(store.root());
+        builder.environment().put("LD_LIBRARY_PATH", "/vendor/lib64:/system/lib64");
+        builder.environment().put("OCL_ICD_VENDORS", store.openclVendors().getAbsolutePath());
+        store.writeOpenclRegistry();
+        Log.i(TAG, "env OCL_ICD_VENDORS=" + store.openclVendors().getAbsolutePath()
+            + " exists=" + new File(store.openclVendors(), "adreno.icd").isFile()
+            + " LD_LIBRARY_PATH=" + builder.environment().get("LD_LIBRARY_PATH"));
         if (!"cpu".equals(store.backend())) {
             builder.environment().put("GGML_VK_DISABLE_F16", "1");
             builder.environment().put("GGML_VK_DISABLE_MULTI_ADD", "1");

@@ -1,5 +1,7 @@
 param(
-    [string]$Variant = 'client'
+    [string]$Variant = 'client',
+    [ValidateSet('cpu', 'vulkan', 'opencl')]
+    [string]$Runtime = 'cpu'
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
@@ -34,14 +36,14 @@ $assets = Join-Path $source 'assets'
 New-Item -ItemType Directory -Force -Path $assets | Out-Null
 Copy-Item (Join-Path $root 'src\device\index.html') (Join-Path $assets 'index.html') -Force
 if ($Variant -eq 'node') {
-    $runtime = Join-Path $root 'artifacts\android-build\sd-cli-arm64-vulkan'
-    if (-not (Test-Path $runtime)) {
-        $runtime = Join-Path $root 'artifacts\android-build\sd-cli-arm64'
+    $runtimePath = Join-Path $root "artifacts\android-build\sd-cli-arm64-$Runtime"
+    if (-not (Test-Path $runtimePath)) {
+        $runtimePath = Join-Path $root 'artifacts\android-build\sd-cli-arm64'
     }
-    if (-not (Test-Path $runtime)) {
+    if (-not (Test-Path $runtimePath)) {
         throw 'the android runtime is missing, run scripts\build-android-runtime.ps1 first'
     }
-    Copy-Item $runtime (Join-Path $assets 'sd') -Force
+    Copy-Item $runtimePath (Join-Path $assets 'sd') -Force
     Write-Output "the runtime in the apk: $([math]::Round((Get-Item (Join-Path $assets 'sd')).Length/1MB,1)) MB"
 }
 
@@ -74,13 +76,13 @@ foreach ($dex in Get-ChildItem (Join-Path $build 'dex') -Filter '*.dex') {
   $stream.Close()
 }
 if ($Variant -eq 'node') {
-  $runtime = Join-Path $root 'artifacts\android-build\sd-cli-arm64-vulkan'
+  $runtimePath = Join-Path $root "artifacts\android-build\sd-cli-arm64-$Runtime"
   if (-not (Test-Path $runtime)) {
-    $runtime = Join-Path $root 'artifacts\android-build\sd-cli-arm64'
+    $runtimePath = Join-Path $root 'artifacts\android-build\sd-cli-arm64'
   }
   $entry = $zip.CreateEntry('lib/arm64-v8a/libat2isd.so')
   $stream = $entry.Open()
-  $bytes = [System.IO.File]::ReadAllBytes($runtime)
+  $bytes = [System.IO.File]::ReadAllBytes($runtimePath)
   $stream.Write($bytes, 0, $bytes.Length)
   $stream.Close()
   Write-Output "the runtime ships as lib/arm64-v8a/libat2isd.so"

@@ -91,6 +91,10 @@
 - **ggml 的 f16 管线是无条件创建的** ✓✓（`ggml_vk_load_shaders` ✓✓），`GGML_VK_DISABLE_F16` 只关计算 ✗✗ 不关建管线 ✗✗；把它们跳过会导致 `GGML_ASSERT(dmmv != nullptr) failed` ✓✓（因为 f16 权重确实需要 f16 matvec ✓✓）。**所以「跳过 f16 管线」不是修法** ✓✓。
 - **Vulkan 后端缺 GET_ROWS(f16, i32)** ✓✓：`ggml_vulkan: Error: Missing op: GET_ROWS for f16 and i32 to f32` ✓✓ → 文本编码器必须在 CPU 上 ✓✓（`--backend diffusion=Vulkan0,te=cpu,vae=Vulkan0` ✓✓，且要同时给 `--params-backend` ✓✓ 否则 auto-fit 还会把 TE 放回 GPU ✓✓）。
 - **MOSS-Image 在 Vulkan 上能装进显存** ✓✓：3173.97 MB VRAM ✓✓、378 tensors ✓✓、加载 2.22 s ✓✓，但提交时 `device lost` ✓✓（`vk::Queue::submit: ErrorDeviceLost` ✓✓）——多半是 GPU 看门狗 ✓✓（5B DiT 在 1024×1024 的单次 dispatch 太重 ✓✓）。
+- **OpenCL 后端在 sd.cpp 里是给 Adreno 用的** ✓✓：`-DSD_OPENCL=ON` ✓✓ → `GGML_OPENCL` ✓✓ → 编译时打印「OpenCL will use matmul kernels optimized for Adreno」 ✓✓✓，`get_adreno_gpu_gen` 明确列了 **830** ✓✓✓。头文件用 Khronos 的 OpenCL-Headers ✓✓，loader 用**设备上的 `/vendor/lib64/libOpenCL.so`** ✓✓（85 KB ✓✓，那是 ICD loader ✓✓），真正的驱动是 **`/vendor/lib64/libOpenCL_adreno.so`** ✓✓✓。
+- **这台设备没有 ICD 注册表** ✗✗：没有 `/vendor/etc/OpenCL/vendors/` ✗✗ → loader 找不到驱动 ✗✗。办法是自己写一个 `.icd` 文件（内容 `libOpenCL_adreno.so` ✓✓）并把 **`OCL_ICD_VENDORS`** 指过去 ✓✓、`LD_LIBRARY_PATH=/vendor/lib64` ✓✓。**在 app 进程里目前仍然探测不到设备** ✗✗（环境变量对得上 ✓✓，icd 文件在 ✓✓，SELinux 没拦 ✗✗，但 probe 静默返回空 ✓✓）——**这一条还没解决** ✗✗。
+- **CPU 跑 MOSS 不现实** ✓✓：实测 **50 分钟没出图** ✓✓（5B DiT + 9B 文本编码器全在 CPU ✓✓），进程一直占着 3.17 GB ✓✓。
+- **MOSS 在 Vulkan 上能装进显存但提交时丢设备** ✓✓：3.17 GB VRAM ✓✓ + 378 tensors ✓✓ + 加载 2.22 s ✓✓ → `vk::Queue::submit: ErrorDeviceLost` ✓✓（多半是 GPU 看门狗 ✓✓，5B DiT 在 1024×1024 的单次 dispatch 太重 ✓✓）。
 - **ggml-vulkan 的 CMake 依赖** ✓✓：`find_package(Vulkan COMPONENTS glslc)` ✓✓ + `find_package(SPIRV-Headers CONFIG)` ✓✓；Vulkan SDK 装不动（要管理员 ✓✗），就手写 `tools\apk\vulkan-cmake\VulkanConfig.cmake` ✓✓ + `SPIRV-HeadersConfig.cmake` ✓✓（带 `Vulkan::glslc` ✓✓ 与 `Vulkan::Vulkan` → `libvulkan.so` ✓✓）。
 - **sd.cpp 的自有 Vulkan 核心（`src/core/vulkan` ✓✓）自己不调 find_package** ✓✓，所以 `Vulkan_GLSLC_EXECUTABLE` 必须**当缓存变量显式传进去** ✓✓（否则 NOTFOUND ✓✓）。
 - **ggml 子模块要打补丁** ✓✓：`scripts\patches\0001-vulkan-use-the-subgroup-shader-for-f16-pipelines.patch` ✓✓（把 f16 管线指向 subgroup 着色器 ✓✓）——注意它**只能解决一半** ✓✓（驱动仍然不认 f16 ✓✓），真正的解是换模型 ✓✓。
@@ -99,6 +103,8 @@
 ## 节点 APK
 
 - **节点 APK 自带运行时**：`scripts\build-android-runtime.ps1` 用 NDK r27c 交叉编译 sd.cpp（**CPU-only** ✓，`GGML_VULKAN=OFF` ✓——Vulkan 进 app 是研究课题 ✓，且这台设备的 Vulkan 本来就不行 ✓），产物 `artifacts\android-build\sd-cli-arm64`（strip 后 38 MB ✓），打进 APK 的 `assets/sd` ✓✓。
+- **OpenCL 运行时用 `scripts\build-android-opencl.ps1`** ✓✓：要把 OpenCL 头文件与 loader 装进 NDK sysroot ✓✓（目录名是 `aarch64-linux-android` ✓✓ 不是 `arm64-v8a` ✓✓）；**ggml-opencl 的代码生成器是 python** ✓✓，这台机器上要用 **`PYTHONUTF8=1`** ✓✓ 否则读文件按 GBK 解码直接报错 ✓✓✓。
+- **三个运行时都能进 APK** ✓✓：`scripts\build-apk.ps1 -Variant node -Runtime cpu|vulkan|opencl` ✓✓。
 - **交叉编译要 CMake 3.22**（不是 4.4 ✓）：NDK r27 的 toolchain 文件与 CMake 4 不兼容 ✓✓，会掉回 Visual Studio 生成器 ✓。还得自带 ninja ✓（NDK 不带 ✓）。
 - **APK 里不能写 lambda 与方法引用** ✓✓：`-bootclasspath android.jar` 里没有 `LambdaMetafactory` ✓，只能用匿名内部类 ✓；同理不能用 `File.resolve`（Java 9+ ✓），也不能用 `com.sun.net.httpserver`（不在 android.jar ✓）——节点的 HTTP 服务是自己写的 `TinyHttp`（`ServerSocket` ✓✓）。
 - **节点用前台服务** ✓（`NodeService` ✓，`dataSync` 类型 ✓）：APP 一启动就起它 ✓；模型下载也在服务里做 ✓，进度写进通知 ✓。

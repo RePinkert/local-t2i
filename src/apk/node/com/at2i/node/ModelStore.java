@@ -48,6 +48,25 @@ public class ModelStore {
         return dir;
     }
 
+    public File openclVendors() {
+        File dir = new File(root(), "ocl");
+        if (!dir.isDirectory() && !dir.mkdirs()) {
+            Log.e(TAG, "could not make " + dir);
+        }
+        return dir;
+    }
+
+    public void writeOpenclRegistry() {
+        try {
+            File file = new File(openclVendors(), "adreno.icd");
+            java.io.PrintWriter writer = new java.io.PrintWriter(file, "UTF-8");
+            writer.println("libOpenCL_adreno.so");
+            writer.close();
+        } catch (Exception error) {
+            Log.e(TAG, "the opencl registry could not be written", error);
+        }
+    }
+
     public File binary() {
         File library = new File(context.getApplicationInfo().nativeLibraryDir, "libat2isd.so");
         if (library.isFile()) {
@@ -87,6 +106,18 @@ public class ModelStore {
 
     public void setBackend(String backend) {
         getPreferences().edit().putString("backend", backend).apply();
+    }
+
+    public static final String[] BACKENDS = {"cpu", "Vulkan0", "OpenCL0"};
+
+    public String nextBackend() {
+        int at = 0;
+        for (int i = 0; i < BACKENDS.length; i++) {
+            if (BACKENDS[i].equals(backend())) {
+                at = i;
+            }
+        }
+        return BACKENDS[(at + 1) % BACKENDS.length];
     }
 
     private SharedPreferences getPreferences() {
