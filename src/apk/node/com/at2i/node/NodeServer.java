@@ -156,26 +156,46 @@ public class NodeServer {
         }
         List<String> command = new ArrayList<>();
         command.add(store.binary().getAbsolutePath());
-        command.add("-m");
-        command.add(store.checkpoint().getAbsolutePath());
-        command.add("--taesd");
-        command.add(store.vae().getAbsolutePath());
-        command.add("--lora-model-dir");
-        command.add(store.lora().getParentFile().getAbsolutePath());
+        if (store.mossReady()) {
+            command.add("--diffusion-model");
+            command.add(store.moss().getAbsolutePath());
+            command.add("--llm");
+            command.add(store.textEncoder().getAbsolutePath());
+            command.add("--vae");
+            command.add(store.mossVae().getAbsolutePath());
+            if (store.mossTokenizer().isFile()) {
+                command.add("--tokenizer");
+                command.add(store.mossTokenizer().getAbsolutePath());
+            }
+            command.add("--cfg-scale");
+            command.add("3.0");
+            command.add("--offload-to-cpu");
+            command.add("-H");
+            command.add("1024");
+            command.add("-W");
+            command.add("1024");
+        } else {
+            command.add("-m");
+            command.add(store.checkpoint().getAbsolutePath());
+            command.add("--taesd");
+            command.add(store.vae().getAbsolutePath());
+            command.add("--lora-model-dir");
+            command.add(store.lora().getParentFile().getAbsolutePath());
+            command.add("--cfg-scale");
+            command.add("1");
+            command.add("-H");
+            command.add(String.valueOf(height));
+            command.add("-W");
+            command.add(String.valueOf(width));
+        }
         command.add("-p");
-        command.add(prompt + "<lora:lcm-lora-sdv1-5:1>");
+        command.add(prompt);
         command.add("--steps");
         command.add(String.valueOf(steps));
-        command.add("--cfg-scale");
-        command.add("1");
         command.add("--backend");
-        command.add("cpu");
+        command.add(store.backend());
         command.add("-s");
         command.add(String.valueOf(seed));
-        command.add("-W");
-        command.add(String.valueOf(width));
-        command.add("-H");
-        command.add(String.valueOf(height));
         command.add("-o");
         command.add(picture.getAbsolutePath());
         command.add("-v");
@@ -193,6 +213,13 @@ public class NodeServer {
         ProcessBuilder builder = new ProcessBuilder(command);
         builder.redirectErrorStream(true);
         builder.directory(store.root());
+        if (!"cpu".equals(store.backend())) {
+            builder.environment().put("GGML_VK_DISABLE_F16", "1");
+            builder.environment().put("GGML_VK_DISABLE_MULTI_ADD", "1");
+            builder.environment().put("GGML_VK_DISABLE_MMVQ", "1");
+            builder.environment().put("GGML_VK_DISABLE_FUSION", "1");
+            builder.environment().put("GGML_VK_DISABLE_DESCRIPTOR_REUSE", "1");
+        }
         Log.i(TAG, "starting the runtime: " + command);
         Process process = builder.start();
         Log.i(TAG, "the runtime started");

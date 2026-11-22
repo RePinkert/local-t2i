@@ -84,6 +84,51 @@ public class NodeService extends Service {
                         }
                     });
             store.download(
+                    "https://huggingface.co/leejet/MOSS-Image-SFT-GGUF/resolve/main/MOSS-Image-SFT-Q4_K.gguf",
+                    store.moss(),
+                    null,
+                    new ModelStore.Progress() {
+                        @Override
+                        public void running(String name, long done, long total) {
+                            startForeground(7, notification("正在下载 " + name + " " + (done * 100 / total) + "%"));
+                        }
+
+                        @Override
+                        public void done(String name) {
+                            startForeground(7, notification("已就绪：" + name));
+                        }
+                    });
+            store.download(
+                    "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-UD-IQ2_XXS.gguf",
+                    store.textEncoder(),
+                    null,
+                    new ModelStore.Progress() {
+                        @Override
+                        public void running(String name, long done, long total) {
+                            startForeground(7, notification("正在下载 " + name + " " + (done * 100 / total) + "%"));
+                        }
+
+                        @Override
+                        public void done(String name) {
+                            startForeground(7, notification("已就绪：" + name));
+                        }
+                    });
+            store.download(
+                    "https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/vae/flux2-vae_small.safetensors",
+                    store.mossVae(),
+                    null,
+                    new ModelStore.Progress() {
+                        @Override
+                        public void running(String name, long done, long total) {
+                            startForeground(7, notification("正在下载 " + name + " " + (done * 100 / total) + "%"));
+                        }
+
+                        @Override
+                        public void done(String name) {
+                            startForeground(7, notification("已就绪：" + name));
+                        }
+                    });
+            store.download(
                     "https://huggingface.co/latent-consistency/lcm-lora-sdv1-5/resolve/main/pytorch_lora_weights.safetensors",
                     store.lora(),
                     "8f90d840e075ff588a58e22c6586e2ae9a6f7922996ee6649a7f01072333afe4",

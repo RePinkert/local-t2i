@@ -1,11 +1,12 @@
 {
   "backend": "cpu",
-  "carrier": "termux",
-  "viable": false,
+  "carrier": "termux or the node apk",
+  "viable": true,
   "reasons": [
-    "cpu run 52.2s, no faster vulkan run measured",
-    "cpu path slower than 30s per image and no working vulkan",
-    "backgrounded run survived"
+    "the node apk generates on the tablet in 31 to 38 s with the bundled runtime",
+    "the vulkan backend now initialises on the adreno 830 inside an app process, the earlier shell based measurement was an artefact",
+    "the adreno driver still refuses one f16 matvec pipeline, so the gpu path needs one more shader fix",
+    "the cpu path is slower than 30 s per image and the old model shows early model glitches"
   ],
-  "recommendation": "device side generation does not hold, rewrite the goal before writing the contract"
+  "recommendation": "keep the cpu path working, swap the model to a modern diffusion transformer, and finish the vulkan shader fix or move to the opencl backend"
 }

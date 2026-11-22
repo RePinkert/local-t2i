@@ -34,7 +34,10 @@ $assets = Join-Path $source 'assets'
 New-Item -ItemType Directory -Force -Path $assets | Out-Null
 Copy-Item (Join-Path $root 'src\device\index.html') (Join-Path $assets 'index.html') -Force
 if ($Variant -eq 'node') {
-    $runtime = Join-Path $root 'artifacts\android-build\sd-cli-arm64'
+    $runtime = Join-Path $root 'artifacts\android-build\sd-cli-arm64-vulkan'
+    if (-not (Test-Path $runtime)) {
+        $runtime = Join-Path $root 'artifacts\android-build\sd-cli-arm64'
+    }
     if (-not (Test-Path $runtime)) {
         throw 'the android runtime is missing, run scripts\build-android-runtime.ps1 first'
     }
@@ -71,7 +74,10 @@ foreach ($dex in Get-ChildItem (Join-Path $build 'dex') -Filter '*.dex') {
   $stream.Close()
 }
 if ($Variant -eq 'node') {
-  $runtime = Join-Path $root 'artifacts\android-build\sd-cli-arm64'
+  $runtime = Join-Path $root 'artifacts\android-build\sd-cli-arm64-vulkan'
+  if (-not (Test-Path $runtime)) {
+    $runtime = Join-Path $root 'artifacts\android-build\sd-cli-arm64'
+  }
   $entry = $zip.CreateEntry('lib/arm64-v8a/libat2isd.so')
   $stream = $entry.Open()
   $bytes = [System.IO.File]::ReadAllBytes($runtime)

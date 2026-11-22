@@ -1,3 +1,4 @@
+import json
 import re
 import sys
 from pathlib import Path
@@ -49,9 +50,31 @@ def test_the_node_downloads_the_weights_with_a_checksum():
 def test_the_node_runs_the_runtime_with_the_prompt_it_was_given():
     server = read("NodeServer.java")
     assert 'command.add("-p")' in server
-    assert "prompt + " in server
+    assert 'command.add(prompt);' in server
     assert "--backend" in server
-    assert '"cpu"' in server
+    assert 'store.backend()' in server
+
+
+def test_the_node_can_run_the_modern_moss_model():
+    server = read("NodeServer.java")
+    assert '"--diffusion-model"' in server
+    assert '"--llm"' in server
+    assert '"--vae"' in server
+    assert '"--tokenizer"' in server
+    assert "mossReady()" in server
+    store = read("ModelStore.java")
+    assert "MOSS-Image-SFT-Q4_K.gguf" in store
+    assert "Qwen3.5-9B-UD-IQ2_XXS.gguf" in store
+    assert "flux2-vae_small.safetensors" in store
+
+
+def test_the_manifest_lists_the_modern_model():
+    manifest = json.loads((ROOT / "models" / "models.manifest.json").read_text(encoding="utf-8"))
+    files = {entry["file"] for entry in manifest["entries"]}
+    assert "MOSS-Image-SFT-Q4_K.gguf" in files
+    assert "Qwen3.5-9B-UD-IQ2_XXS.gguf" in files
+    assert "flux2-vae_small.safetensors" in files
+    assert "tokenizer.json" in files
 
 
 def test_the_node_apk_avoids_what_android_cannot_compile():

@@ -57,6 +57,20 @@ public class MainActivity extends Activity {
         bar.addView(prompt, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         root.addView(bar);
 
+        Button backend = new Button(this);
+        backend.setText("后端：" + store().backend());
+        backend.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ModelStore store = store();
+                String next = "cpu".equals(store.backend()) ? "Vulkan0" : "cpu";
+                store.setBackend(next);
+                backend.setText("后端：" + store.backend());
+                status.setText("后端切到 " + store.backend());
+            }
+        });
+        root.addView(backend);
+
         Button prepare = new Button(this);
         prepare.setText("准备模型（首次要下 1.7 GB）");
         prepare.setOnClickListener(new View.OnClickListener() {
@@ -83,6 +97,8 @@ public class MainActivity extends Activity {
         status.setTextColor(0xFF6B7280);
         root.addView(status);
 
+        ModelStore store = store();
+
         root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override
             public android.view.WindowInsets onApplyWindowInsets(View v, android.view.WindowInsets insets) {
@@ -98,6 +114,10 @@ public class MainActivity extends Activity {
         } else {
             startService(service);
         }
+    }
+
+    private ModelStore store() {
+        return new ModelStore(this);
     }
 
     private void send() {

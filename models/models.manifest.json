@@ -44,6 +44,50 @@
       "note": "4 to 8 step sampling on sd 1.5",
       "device_file": "loras/lcm-lora-sdv1-5.safetensors",
       "lora_tag": "lora:lcm-lora-sdv1-5:1"
+    },
+    {
+      "id": "moss-image-sft-q4-k-gguf",
+      "role": "diffusion-model-gguf",
+      "file": "MOSS-Image-SFT-Q4_K.gguf",
+      "url": "https://huggingface.co/leejet/MOSS-Image-SFT-GGUF/resolve/main/MOSS-Image-SFT-Q4_K.gguf",
+      "size_bytes": 3327400800,
+      "sha256": null,
+      "license": "apache-2.0",
+      "note": "5B diffusion transformer, modern architecture without the early model glitches",
+      "device_file": "models/MOSS-Image-SFT-Q4_K.gguf"
+    },
+    {
+      "id": "qwen3-5-9b-iq2-xxs-gguf",
+      "role": "text-encoder-gguf",
+      "file": "Qwen3.5-9B-UD-IQ2_XXS.gguf",
+      "url": "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-UD-IQ2_XXS.gguf",
+      "size_bytes": 3190613216,
+      "sha256": null,
+      "license": "apache-2.0",
+      "note": "the text encoder moss image needs, the smallest usable quantization",
+      "device_file": "models/Qwen3.5-9B-UD-IQ2_XXS.gguf"
+    },
+    {
+      "id": "flux2-vae-small",
+      "role": "vae",
+      "file": "flux2-vae_small.safetensors",
+      "url": "https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/vae/flux2-vae_small.safetensors",
+      "size_bytes": 249521340,
+      "sha256": null,
+      "license": "apache-2.0",
+      "note": "the flux 2 autoencoder moss image wants",
+      "device_file": "models/flux2-vae_small.safetensors"
+    },
+    {
+      "id": "moss-image-tokenizer",
+      "role": "tokenizer",
+      "file": "tokenizer.json",
+      "url": "https://huggingface.co/OpenMOSS-Team/MOSS-Image-Base/resolve/main/tokenizer/tokenizer.json",
+      "size_bytes": null,
+      "sha256": null,
+      "license": "apache-2.0",
+      "note": "the qwen 3.5 vocabulary moss image refuses to run without",
+      "device_file": "models/tokenizer.json"
     }
   ]
 }

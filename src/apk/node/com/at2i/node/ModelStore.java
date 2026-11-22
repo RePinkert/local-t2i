@@ -1,6 +1,7 @@
 package com.at2i.node;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.util.Log;
 
 import java.io.BufferedReader;
@@ -72,6 +73,34 @@ public class ModelStore {
         return new File(models(), "diffusion_pytorch_model.safetensors");
     }
 
+    public String backend() {
+        return getPreferences().getString("backend", "cpu");
+    }
+
+    public void setBackend(String backend) {
+        getPreferences().edit().putString("backend", backend).apply();
+    }
+
+    private SharedPreferences getPreferences() {
+        return context.getSharedPreferences("at2i", Context.MODE_PRIVATE);
+    }
+
+    public File moss() {
+        return new File(models(), "MOSS-Image-SFT-Q4_K.gguf");
+    }
+
+    public File textEncoder() {
+        return new File(models(), "Qwen3.5-9B-UD-IQ2_XXS.gguf");
+    }
+
+    public File mossVae() {
+        return new File(models(), "flux2-vae_small.safetensors");
+    }
+
+    public File mossTokenizer() {
+        return new File(models(), "tokenizer.json");
+    }
+
     public File lora() {
         File dir = new File(models(), "loras");
         if (!dir.isDirectory() && !dir.mkdirs()) {
@@ -82,6 +111,10 @@ public class ModelStore {
 
     public boolean ready() {
         return checkpoint().isFile() && vae().isFile() && binary().isFile();
+    }
+
+    public boolean mossReady() {
+        return moss().isFile() && textEncoder().isFile() && mossVae().isFile();
     }
 
     public void unpackBinary() throws Exception {

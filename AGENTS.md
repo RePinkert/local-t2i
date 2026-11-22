@@ -69,8 +69,27 @@
 - **整机**：Xiaomi Pad 8 Pro（25091RP04C），Android 17，SM8750P（骁龙 8 Elite），8 核，2136×3200 @440dpi，Adreno 830，统一内存 `uma: 1`。
 - **CPU 路径可用但慢**：512×512、4 步、LCM-LoRA，**39.56 s/it**（采样 ~158 s，峰值内存约 1.6 GB）。同 seed 同 prompt 与主机参考图的 **MAE 0.0061**，像素级一致 ✓。
 - **Vulkan 路径在这台机器上不可用**：`ggml_vulkan: compute pipeline creation failed for mul_mat_vec_f16_f16_f32: vk::Device::createComputePipeline: ErrorUnknown` —— 驱动编不出 ggml 的 f16 matvec 着色器。`GGML_VK_DISABLE_F16` / `DISABLE_COOPMAT` / `DISABLE_ASYNC` / `DISABLE_GRAPH_OPTIMIZE` / `DISABLE_MULTI_ADD` / `DISABLE_FUSION` / `DISABLE_DESCRIPTOR_REUSE` 四组组合全部报同一个错。
+- **「Vulkan 在这台机器上不可用」这个结论要作废重测** ✓✓：llama.cpp 的 issue #28635 报告**同款 SoC**（RedMagic 10 Pro / SM8750 / Adreno 830 ✓✓）上 `vkCreateComputePipelines` 返回 `VK_ERROR_UNKNOWN` ✓✓，而且给出两条根因 ✓✓：
+  1. **厂商驱动只在真正的 app 进程里肯建管线** ✓✓——`adb shell` 裸进程**每个管线都失败** ✓✓（`app_process` 就行 ✓✓）。我们 S0 是在 Termux（shell 进程 ✓✓）里测的 ✗✗，所以那个结论很可能是测量假象 ✓✓✓。
+  2. **同一份 GLSL 用不同 NDK 的 glslc 编译出的 SPIR-V 大小不同** ✓✓：NDK r26c 的（shaderc v2022.3 ndk-r26c ✓✓）失败 ✗✗，NDK r29 的（shaderc v2022.3 **ndk-r28b** ✓✓）成功 ✓✓——差别在 workgroup 共享内存归约那段指令 ✓✓。
+  → 所以 Vulkan 要**在 app 进程里**跑 ✓✓（我们的节点 APK 天然满足 ✓✓），并用 **NDK r29 的 glslc** 编着色器 ✓✓（`tools\apk\ndk\android-ndk-r29\shader-tools\windows-x86_64\glslc.exe` ✓✓）。
 - **但 PC 能经 mesh 访问平板上的服务**：`adb` 的无线调试端口只绑在平板的 WiFi 网卡上（打不通 ✓），而自己的 HTTP 服务绑 `0.0.0.0` 后 PC 直接可达（`http://100.78.146.50:8099` → HTTP 200 ✓）。**局域网触发这条路成立** ✓。
 - **结论**：载体选 Termux（run-as 驱动 ✓，不需要 APK 工具链 ✓）；后端默认 CPU（接受它的慢），Vulkan 留给别的 GPU（Adreno 6xx/7xx、Mali、Tensor 都能编出这些着色器 ✓）。
+
+## 现代模型与 GPU
+
+- **MOSS-Image 是 5B 扩散 Transformer** ✓✓（现代 DiT 架构 ✓✓，没有早期 UNet 的色带/特征融合 ✓✓），配 FLUX.2 VAE ✓✓ + **Qwen3.5 9B** 文本编码器 ✓✓。我们本地的 sd.cpp（`artifacts\sd-src` ✓✓）**已经带 MOSS-Image 支持** ✓✓（`src\model\integrations\moss_image.cpp` ✓✓，README 写着 2026/10/16 day-0 支持 ✓✓）。
+- **GGUF 量化在 `leejet/MOSS-Image-SFT-GGUF`** ✓✓：Q2_K 2.21 GB ✓✓ / Q3_K 2.70 GB ✓✓ / **Q4_K 3.33 GB** ✓✓ / Q5_K 3.92 GB ✓✓ / Q6_K 4.55 GB ✓✓ / Q8_0 5.71 GB ✓✓。
+- **文本编码器是体积大头** ✓✓（`unsloth/Qwen3.5-9B-GGUF` ✓✓）：**UD-IQ2_XXS 3.19 GB** ✓✓ / UD-IQ2_M 3.65 GB ✓✓ / Q4_K_M 5.68 GB ✓✓。这台平板 11.6 GB 内存 ✓✓，所以 DiT Q4_K + 编码器 IQ2_XXS + `flux2-vae_small`（249 MB ✓✓）≈ 6.8 GB ✓✓ 才装得下 ✓✓。
+- **VAE 在 `Comfy-Org/MOSS-Image` 的 `vae/`** ✓✓：`flux2-vae_small.safetensors` 249 MB ✓✓ / `flux2-vae.safetensors` 336 MB ✓✓。
+- **tokenizer 必须用官方 Qwen3.5 的** ✓✓（`OpenMOSS-Team/MOSS-Image-Base` 的 `tokenizer/tokenizer.json` ✓✓），sd.cpp 会直接报错 ✓✓。
+- **安卓 GPU 有三条路** ✓✓：
+  1. **Vulkan**（ggml-vulkan ✓✓）：上面的 NDK r29 + app 进程两条 ✓✓。
+  2. **OpenCL**（sd.cpp 的 `SD_OPENCL=ON` ✓✓，注释里写明「for Adreno GPU」 ✓✓）：要把 OpenCL 头文件和 ICD loader 装进 NDK sysroot ✓✓，跑的时候 `LD_LIBRARY_PATH=/vendor/lib64` ✓✓。**OpenCL 绕开 shaderc 问题** ✓✓（驱动自己编译 kernel ✓✓）。
+  3. **NPU**（Hexagon ✓✓）：ExecuTorch/LiteRT 导出 + QNN ✓✓，有人跑通 31 tok/s 的 LLM ✓✓，但扩散模型要重新导出 ✓✗，工作量最大 ✓✓。
+- **ggml-vulkan 的 CMake 依赖** ✓✓：`find_package(Vulkan COMPONENTS glslc)` ✓✓ + `find_package(SPIRV-Headers CONFIG)` ✓✓；Vulkan SDK 装不动（要管理员 ✓✗），就手写 `tools\apk\vulkan-cmake\VulkanConfig.cmake` ✓✓ + `SPIRV-HeadersConfig.cmake` ✓✓（带 `Vulkan::glslc` ✓✓ 与 `Vulkan::Vulkan` → `libvulkan.so` ✓✓）。
+- **sd.cpp 的自有 Vulkan 核心（`src/core/vulkan` ✓✓）自己不调 find_package** ✓✓，所以 `Vulkan_GLSLC_EXECUTABLE` 必须**当缓存变量显式传进去** ✓✓（否则 NOTFOUND ✓✓）。
+- **host 端要 vcvars64** ✓✓：着色器生成器是 host 程序 ✓✓，用 NDK 自带的 clang ✓✓ 编译但要 MSVC 的 link.exe ✓✓，所以构建命令要在 `vcvars64.bat` 之后跑 ✓✓，并且 ninja 要在 PATH 上 ✓✓。
 
 ## 节点 APK
 
