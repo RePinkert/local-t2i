@@ -93,6 +93,9 @@ $signed = Join-Path $root "artifacts\at2i-$Variant.apk"
 & $apksigner sign --ks $keystore --ks-pass pass:android --key-pass pass:android --ks-key-alias at2i --out $signed $aligned
 if ($LASTEXITCODE -ne 0) { throw 'apksigner failed' }
 & $apksigner verify --verbose $signed | Select-Object -Last 3
+$size = (Get-Item $signed).Length
+if ($size -lt 10000) { throw "the signed apk is only $size bytes" }
+Write-Output "the apk is $([math]::Round($size/1MB,1)) MB" 
 
 Write-Output "apk: $signed"
 Write-Output "package: $package  label: $appName"
