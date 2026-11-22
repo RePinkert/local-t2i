@@ -104,6 +104,9 @@
 - **f16 的来源逐个排除过** ✓✓：LoRA 合并 ✗✗（去掉照样失败 ✓✓）、taesd VAE ✗✗（挪回 CPU 照样失败 ✓✓）、flash attention ✗✗（`--flash-attn off` 照样失败 ✓✓）、权重本身 ✗✗（Q8_0 模型是 `f32: 825 | q8_0: 440` ✓✓，没有 f16 ✓✓）。
 - **要在 ggml 里定位是哪种张型缺失** ✓✓：在 `GGML_ASSERT(dmmv != nullptr)` 前面加一行 `GGML_LOG_ERROR` 打出 `src0/src1/dst` ✓✓ → 立刻看到 `no dmmv for src0 f16 src1 f16 dst f32` ✓✓✓（**src0 是权重 ✗✗ → 权重被转成了 f16** ✗✗）✓✓。
 - **下一步的修法** ✓✓：把 sd.cpp 的 `get_type` 默认类型从 F16 改成 F32（按后端能力选 ✓✓），图里就没有 f16 ✗✗ → 这台设备的 Vulkan 路径就能通 ✓✓✓。**这是改 sd.cpp 源码的活** ✓✓（我们是本地编译 ✓✓）。
+- **sd.cpp 的卷积权重类型写死 F16** ✓✓✓：`src/model/common/ggml_block.hpp` 里 Conv2d / Conv2d_grouped / Conv3d 的 `init_params` 都是 `enum ggml_type wtype = GGML_TYPE_F16;` ✓✓（**不看 tensor_storage_map** ✗✗），而 Conv1d / Linear 是对的 ✓✓（用 `get_type(...)` ✓✓）。**改成跟模型走，图里就没有 f16** ✓✓ —— 这是 GPU 路径的关键补丁 ✓✓。
+- **别信文件名，要信统计** ✓✓：`gpustack/stable-diffusion-v1-5-GGUF` 的 `stable-diffusion-v1-5-Q8_0.gguf` ✓✓（1.88 GB ✓✓）**里面其实还有 291 个 q4_0 和 395 个 f16** ✗✗（权重统计与 Q4_0 一模一样 ✗✗）✗✗。真正无 f16 的是 `kostakoff/stable-diffusion-v1-5-GGUF` 的 **`v1-5-pruned_Q8_0.gguf`** ✓✓（3.23 GB ✓✓，`f32: 395 | q8_0: 291` ✓✓，张量命名与能用的 Q4_0 同源 ✓✓）✓✓。**下完先看 sd.cpp 的「Weight type stat」再决定用不用** ✓✓。
+- **LoRA 合并会把卷积权重变回 f16** ✓✓：`src/model/adapter/lora.hpp` 里 conv2d 的 LoRA 张量 `ggml_cast(..., GGML_TYPE_F16)` ✓✓ → 合并后权重又变 f16 ✗✗ → GPU 路径要用 LoRA 就得一并改 ✓✓。
 - **CPU 跑 MOSS 不现实** ✓✓：实测 **50 分钟没出图** ✓✓（5B DiT + 9B 文本编码器全在 CPU ✓✓），进程一直占着 3.17 GB ✓✓。
 - **MOSS 在 Vulkan 上能装进显存但提交时丢设备** ✓✓：3.17 GB VRAM ✓✓ + 378 tensors ✓✓ + 加载 2.22 s ✓✓ → `vk::Queue::submit: ErrorDeviceLost` ✓✓（多半是 GPU 看门狗 ✓✓，5B DiT 在 1024×1024 的单次 dispatch 太重 ✓✓）。
 - **ggml-vulkan 的 CMake 依赖** ✓✓：`find_package(Vulkan COMPONENTS glslc)` ✓✓ + `find_package(SPIRV-Headers CONFIG)` ✓✓；Vulkan SDK 装不动（要管理员 ✓✗），就手写 `tools\apk\vulkan-cmake\VulkanConfig.cmake` ✓✓ + `SPIRV-HeadersConfig.cmake` ✓✓（带 `Vulkan::glslc` ✓✓ 与 `Vulkan::Vulkan` → `libvulkan.so` ✓✓）。
