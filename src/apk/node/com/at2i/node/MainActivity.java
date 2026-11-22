@@ -58,15 +58,14 @@ public class MainActivity extends Activity {
         root.addView(bar);
 
         Button model = new Button(this);
-        model.setText("模型：" + ("moss".equals(store().model()) ? "MOSS" : "SD1.5"));
+        model.setText("模型：" + store().modelName());
         model.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 ModelStore store = store();
-                String next = "moss".equals(store.model()) ? "sd15" : "moss";
-                store.setModel(next);
-                model.setText("模型：" + ("moss".equals(store.model()) ? "MOSS" : "SD1.5"));
-                status.setText("模型切到 " + ("moss".equals(store.model()) ? "MOSS" : "SD1.5"));
+                store.setModel(store.nextModel());
+                model.setText("模型：" + store.modelName());
+                status.setText("模型切到 " + store.modelName());
             }
         });
         root.addView(model);

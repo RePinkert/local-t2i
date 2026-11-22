@@ -49,6 +49,7 @@ $arguments = @(
     '-DCMAKE_BUILD_TYPE=Release',
     '-DSD_OPENCL=ON',
     '-DGGML_OPENCL=ON',
+    '-DCMAKE_CXX_FLAGS=-DGGML_USE_OPENCL',
     '-DGGML_NATIVE=OFF',
     '-DGGML_OPENMP=OFF',
     '-DGGML_VULKAN=OFF',

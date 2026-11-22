@@ -54,6 +54,21 @@ public class NodeService extends Service {
         try {
             store.unpackBinary();
             store.download(
+                    "https://huggingface.co/kostakoff/stable-diffusion-v1-5-GGUF/resolve/main/v1-5-pruned_Q8_0.gguf",
+                    store.checkpointQ8(),
+                    "148a269718917aec66470ed1c83f360908db2447a4421282db1530ad4acb703a",
+                    new ModelStore.Progress() {
+                        @Override
+                        public void running(String name, long done, long total) {
+                            startForeground(7, notification("姝ｅ湪涓嬭浇 " + name + " " + (done * 100 / total) + "%"));
+                        }
+
+                        @Override
+                        public void done(String name) {
+                            startForeground(7, notification("宸插氨缁細" + name));
+                        }
+                    });
+            store.download(
                     "https://huggingface.co/gpustack/stable-diffusion-v1-5-GGUF/resolve/main/stable-diffusion-v1-5-Q4_0.gguf",
                     store.checkpoint(),
                     "c2f6e92f9d08d69cc673a1003528ac8199274b3c0eaec88d5fbefe5af67bd42b",

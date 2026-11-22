@@ -68,6 +68,11 @@ $apk = Join-Path $build "$Variant-unsigned.apk"
 Copy-Item (Join-Path $build 'base.apk') $apk -Force
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = [System.IO.Compression.ZipFile]::Open($apk, 'Update')
+foreach ($old in @($zip.Entries)) {
+  if ($old.FullName -like 'lib/*' -or $old.FullName -like '*.dex') {
+    $old.Delete()
+  }
+}
 foreach ($dex in Get-ChildItem (Join-Path $build 'dex') -Filter '*.dex') {
   $entry = $zip.CreateEntry($dex.Name)
   $stream = $entry.Open()
@@ -77,7 +82,7 @@ foreach ($dex in Get-ChildItem (Join-Path $build 'dex') -Filter '*.dex') {
 }
 if ($Variant -eq 'node') {
   $runtimePath = Join-Path $root "artifacts\android-build\sd-cli-arm64-$Runtime"
-  if (-not (Test-Path $runtime)) {
+  if (-not (Test-Path $runtimePath)) {
     $runtimePath = Join-Path $root 'artifacts\android-build\sd-cli-arm64'
   }
   $entry = $zip.CreateEntry('lib/arm64-v8a/libat2isd.so')
@@ -88,6 +93,22 @@ if ($Variant -eq 'node') {
   Write-Output "the runtime ships as lib/arm64-v8a/libat2isd.so"
 }
 $zip.Dispose()
+$shipped = [System.IO.Compression.ZipFile]::OpenRead($apk)
+$libs = $shipped.Entries | Where-Object { $_.FullName -like 'lib/*' }
+foreach ($lib in $libs) {
+  Write-Output "the apk ships $($lib.FullName) ($([math]::Round($lib.Length/1MB,1)) MB)"
+}
+if (($libs | Measure-Object).Count -ne 1) {
+  $shipped.Dispose()
+  throw 'the apk must carry exactly one runtime library'
+}
+$shippedSize = ($libs | Select-Object -First 1).Length
+$shipped.Dispose()
+$wanted = (Get-Item $runtimePath).Length
+if ($shippedSize -ne $wanted) {
+  throw "the apk carries $shippedSize bytes but the runtime $runtimePath is $wanted bytes"
+}
+Write-Output "the runtime in the apk matches $runtimePath" 
 
 $keystore = Join-Path $root 'artifacts\keystore\debug.keystore'
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $keystore) | Out-Null

@@ -56,12 +56,43 @@ public class ModelStore {
         return dir;
     }
 
+    public void ensureOpenclDriver() {
+        File target = new File(openclVendors(), "libOpenCL_adreno.so");
+        if (target.isFile()) {
+            return;
+        }
+        File source = new File("/vendor/lib64/libOpenCL_adreno.so");
+        if (!source.isFile()) {
+            Log.e(TAG, "the adreno opencl driver is not on this device");
+            return;
+        }
+        try {
+            java.io.InputStream input = new java.io.FileInputStream(source);
+            java.io.FileOutputStream output = new java.io.FileOutputStream(target);
+            byte[] buffer = new byte[65536];
+            int read;
+            while ((read = input.read(buffer)) > 0) {
+                output.write(buffer, 0, read);
+            }
+            output.close();
+            input.close();
+            target.setReadable(true, false);
+            Log.i(TAG, "the adreno opencl driver was copied to " + target);
+        } catch (Exception error) {
+            Log.e(TAG, "the adreno opencl driver could not be copied", error);
+        }
+    }
+
     public void writeOpenclRegistry() {
         try {
             File file = new File(openclVendors(), "adreno.icd");
             java.io.PrintWriter writer = new java.io.PrintWriter(file, "UTF-8");
             writer.println("libOpenCL_adreno.so");
             writer.close();
+            File absolute = new File(openclVendors(), "adreno-abs.icd");
+            java.io.PrintWriter second = new java.io.PrintWriter(absolute, "UTF-8");
+            second.println(new File(openclVendors(), "libOpenCL_adreno.so").getAbsolutePath());
+            second.close();
         } catch (Exception error) {
             Log.e(TAG, "the opencl registry could not be written", error);
         }
@@ -84,8 +115,37 @@ public class ModelStore {
         library.setReadable(true, false);
     }
 
+    public File checkpointQ8() {
+        return new File(models(), "v1-5-pruned_Q8_0.gguf");
+    }
+
     public File checkpoint() {
+        if ("sd15q8".equals(model())) {
+            return checkpointQ8();
+        }
         return new File(models(), "stable-diffusion-v1-5-Q4_0.gguf");
+    }
+
+    public static final String[] MODELS = {"sd15", "sd15q8", "moss"};
+
+    public String nextModel() {
+        int at = 0;
+        for (int i = 0; i < MODELS.length; i++) {
+            if (MODELS[i].equals(model())) {
+                at = i;
+            }
+        }
+        return MODELS[(at + 1) % MODELS.length];
+    }
+
+    public String modelName() {
+        if ("moss".equals(model())) {
+            return "MOSS";
+        }
+        if ("sd15q8".equals(model())) {
+            return "SD1.5-Q8";
+        }
+        return "SD1.5";
     }
 
     public File vae() {

@@ -170,10 +170,11 @@ public class NodeServer {
             command.add("--cfg-scale");
             command.add("3.0");
             command.add("--offload-to-cpu");
+            int side = Math.max(256, Math.min(1024, Math.max(width, height)));
             command.add("-H");
-            command.add("1024");
+            command.add(String.valueOf(side));
             command.add("-W");
-            command.add("1024");
+            command.add(String.valueOf(side));
         } else {
             command.add("-m");
             command.add(store.checkpoint().getAbsolutePath());
@@ -196,6 +197,11 @@ public class NodeServer {
         if ("cpu".equals(backend)) {
             command.add("--backend");
             command.add("cpu");
+        } else if ("moss".equals(store.model())) {
+            command.add("--backend");
+            command.add("diffusion=" + backend + ",te=cpu,vae=" + backend);
+            command.add("--params-backend");
+            command.add("diffusion=" + backend + ",te=cpu,vae=" + backend);
         } else {
             command.add("--backend");
             command.add("diffusion=" + backend + ",te=cpu,vae=" + backend);
@@ -221,8 +227,12 @@ public class NodeServer {
         ProcessBuilder builder = new ProcessBuilder(command);
         builder.redirectErrorStream(true);
         builder.directory(store.root());
-        builder.environment().put("LD_LIBRARY_PATH", "/vendor/lib64:/system/lib64");
+        store.ensureOpenclDriver();
+        builder.environment().put("LD_LIBRARY_PATH",
+                store.openclVendors().getAbsolutePath() + ":/system/lib64");
         builder.environment().put("OCL_ICD_VENDORS", store.openclVendors().getAbsolutePath());
+        builder.environment().put("OCL_ICD_FILENAMES", "libOpenCL_adreno.so");
+        builder.environment().put("OCL_ICD_ENABLE_TRACE", "1");
         store.writeOpenclRegistry();
         Log.i(TAG, "env OCL_ICD_VENDORS=" + store.openclVendors().getAbsolutePath()
             + " exists=" + new File(store.openclVendors(), "adreno.icd").isFile()
@@ -232,6 +242,9 @@ public class NodeServer {
             builder.environment().put("GGML_VK_DISABLE_MULTI_ADD", "1");
             builder.environment().put("GGML_VK_DISABLE_MMVQ", "1");
             builder.environment().put("GGML_VK_DISABLE_FUSION", "1");
+            builder.environment().put("GGML_VK_DISABLE_DOT", "1");
+            builder.environment().put("GGML_VK_DISABLE_COOPMAT", "1");
+            builder.environment().put("GGML_VK_DISABLE_GRAPH_OPTIMIZE", "1");
             builder.environment().put("GGML_VK_DISABLE_DESCRIPTOR_REUSE", "1");
         }
         Log.i(TAG, "starting the runtime: " + command);

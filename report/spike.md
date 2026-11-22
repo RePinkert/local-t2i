@@ -103,3 +103,19 @@ Success |
 | 依据 | cpu run 52.2s, no faster vulkan run measured |
 | 依据 | cpu path slower than 30s per image and no working vulkan |
 | 依据 | backgrounded run survived |
+
+## 2026-11-22 第二轮：GPU 与现代模型（实测）
+
+| 问题 | 结论 | 证据 |
+| --- | --- | --- |
+| S0 的「Vulkan 在这台机器上不可用」 | **作废**，那是 shell 上下文的测量假象 | 在节点 APP（真 app 进程）里 Vulkan 设备初始化成功，识别出 Adreno 830 |
+| 驱动能否编 ggml 的 f16 着色器 | **不能**，设备报 `fp16: 0` | SHMEM/SUBGROUP/HYBRID 三版 f16 matvec 一律 `Failed to link shaders` |
+| f16 管线能不能跳过 | 不能，跳过只是把失败换成 `GGML_ASSERT(dmmv != nullptr)` | f16 权重确实需要 f16 matvec |
+| Vulkan 缺不缺算子 | 缺 `GET_ROWS(f16, i32)` | 文本编码器必须留在 CPU（SD1.5 路径） |
+| 现代模型能不能上这块 GPU | **能** | MOSS 的 9B Qwen3.5 IQ2_XXS 文本编码器在 Adreno 830 上完整算完 |
+| MOSS 的 DiT 能不能上这块 GPU | **不能** | 采样中 `vk::Queue::submit: ErrorDeviceLost`；非过热（38.7 °C）、非显存、非 dot kernel |
+| MOSS 在 CPU 上多久 | 50 分钟没出图 | 进程一直占 3.17 GB |
+| OpenCL 能不能用 | 编译可以（Adreno 专用内核），**app 里拿不到驱动** | 自建 ICD、直给驱动名、复制驱动都试过，probe 静默返回空 |
+| 绕开 37 秒瓶颈的路 | **全量化权重 + Vulkan** | `v1-5-pruned_Q8_0.gguf`（3.23 GB）没有 f16 张量 |
+
+这一轮还修掉三个真 bug：`sd.cpp` 的 `SD_OPENCL` 不注册 ggml 后端、APK 的 zip 留下上一次的运行时、`LD_LIBRARY_PATH` 里的厂商 libc++ 抢走系统 libc++。
