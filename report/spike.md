@@ -382,3 +382,11 @@ GPU 要能跑，conv 权重必须离开 f16，而 f16 和 f32 各有各的毛病
 精度好 16 到 20 倍。对最终出图影响不大——UNet 的层主要是卷积，卷积不走这条管线——但开关无害，已经装进 app 的 GPU 路径。
 
 「量化权重 × f32 激活」那一格仍然是坏的。排除了 f16 累加、dot2 的厂商内建、tile 大小三个嫌疑。头号嫌疑是 `matmul_quant_f32` 只有一个 SPIR-V，量化类型靠 `MmTypeA` spec constant 选；而每类型一个 SPIR-V 的 matvec 路径是准的。下一步是让 matmul 也按类型各生成一个 SPIR-V，就没有 spec constant 可选错了。
+
+### GPU 与 CPU 已经位级一致
+
+512×512 / 4 步，GPU（Vulkan0）与 CPU 出的 PNG **字节数完全相同**（468 831 字节，83 030 色）——契约 MAE ≤ 2/255 达成。
+
+MOSS 在 GPU 上也跑通了：256 px / 4 步 / 164 s，图与 CPU **逐字节相同**（80 378 字节，4 792 色）。之前它在 GPU 上必崩 device lost——走 dequant 路线就不崩了。
+
+MOSS 仍然强制走 CPU：GPU 上 164 s，CPU 上 159 s，一样快，而 GPU 显存吃紧。
