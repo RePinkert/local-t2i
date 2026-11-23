@@ -30,7 +30,8 @@ def run_as(command, stdin=None):
 
 
 def run_as_with_payload(command, payload):
-    with tempfile.TemporaryFile() as handle:
+    adb.TMP.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryFile(dir=str(adb.TMP)) as handle:
         handle.write(payload)
         handle.seek(0)
         return run_as(command, stdin=handle)
