@@ -219,6 +219,12 @@ def test_the_gpu_path_avoids_the_broken_quantized_matmul():
     assert b"GGML_VK_FORCE_DEQUANT_MMQ" in patch
 
 
+def test_the_quantized_matmul_is_forced_down_the_dequant_route():
+    patch = (ROOT / "scripts" / "patches" / "0001-vulkan-quantized-matmul-on-this-gpu.patch").read_bytes()
+    assert b'getenv("GGML_VK_FORCE_DEQUANT_MMQ")' in patch
+    assert b"qx_needs_dequant = mmp_map == nullptr || x_non_contig || force_dequant" in patch
+
+
 def test_the_gallery_serves_the_pictures_it_lists():
     server = read("NodeServer.java")
     assert '"/gallery/"' in server
