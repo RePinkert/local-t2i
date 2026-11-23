@@ -1,5 +1,5 @@
 diff --git a/src/ggml-vulkan/ggml-vulkan.cpp b/src/ggml-vulkan/ggml-vulkan.cpp
-index 47318cd2..50d02020 100644
+index 47318cd2..1cea5918 100644
 --- a/src/ggml-vulkan/ggml-vulkan.cpp
 +++ b/src/ggml-vulkan/ggml-vulkan.cpp
 @@ -3185,6 +3185,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
@@ -31,7 +31,15 @@ index 47318cd2..50d02020 100644
  
      const bool rdna = ctx->device->architecture == AMD_RDNA3 || ctx->device->architecture == AMD_RDNA4;
      uint32_t split_k = 1;
-@@ -6828,9 +6836,22 @@ static void ggml_vk_mul_mat_q_f16(ggml_backend_vk_context* ctx, vk_context& subc
+@@ -6404,6 +6412,7 @@ static bool ggml_vk_prec_allows_f16acc(ggml_prec prec) {
+ }
+ 
+ static bool ggml_vk_get_mul_mat_mat_f16acc(ggml_backend_vk_context * ctx, ggml_type src0_type, ggml_type src1_type, ggml_prec acc_prec) {
++    if (getenv("GGML_VK_NO_F16ACC") != nullptr) return false;
+     if (src0_type == GGML_TYPE_F32 || src0_type == GGML_TYPE_BF16) return false;
+     if (src1_type == GGML_TYPE_Q8_1) return false;
+     const bool prec_allows_f16 = ggml_vk_prec_allows_f16acc(acc_prec);
+@@ -6828,9 +6837,22 @@ static void ggml_vk_mul_mat_q_f16(ggml_backend_vk_context* ctx, vk_context& subc
      const std::vector<vk_matmul_pipeline_pair>* mmp_map =
          ggml_vk_get_mul_mat_mat_pipeline_map(ctx, src0->type, y_kernel_type, ggml_prec_get_acc(dst));
  
@@ -55,7 +63,7 @@ index 47318cd2..50d02020 100644
      if (qx_needs_dequant) {
          // dequant src0 to f16
          mmp_map = ggml_vk_get_mul_mat_mat_pipeline_map(ctx, f16_type, y_kernel_type, ggml_prec_get_acc(dst));
-@@ -7187,6 +7208,14 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
+@@ -7187,6 +7209,14 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
  
      if (dmmv == nullptr) {
          // Fall back to f16 dequant mul mat
@@ -70,7 +78,7 @@ index 47318cd2..50d02020 100644
          dmmv = ggml_vk_get_dequantize_mul_mat_vec(ctx, src0->type, y_kernel_type, ne11, ne20, ne00);
          quantize_y = false;
      }
-@@ -7207,6 +7236,12 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
+@@ -7207,6 +7237,12 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
  
      GGML_ASSERT(!qx_needs_dequant || to_fp16_vk_0 != nullptr);  // NOLINT
      GGML_ASSERT(!qy_needs_dequant || to_fp16_vk_1 != nullptr);  // NOLINT

@@ -335,6 +335,7 @@ public class NodeServer {
             builder.environment().put("GGML_IM2COL_F32", "1");
             builder.environment().put("SD_NO_F16", "1");
             builder.environment().put("GGML_VK_FORCE_DEQUANT_MMQ", "1");
+            builder.environment().put("GGML_VK_NO_F16ACC", "1");
         }
         Log.i(TAG, "starting the runtime: " + command);
         Process process = builder.start();
