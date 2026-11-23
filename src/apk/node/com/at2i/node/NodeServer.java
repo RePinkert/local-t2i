@@ -228,8 +228,6 @@ public class NodeServer {
                 command.add("on");
                 command.add("--lora-apply-mode");
                 command.add("immediately");
-                command.add("--type");
-                command.add("q4_0");
             }
             command.add("-H");
             command.add(String.valueOf(height));
@@ -297,7 +295,7 @@ public class NodeServer {
                         at += 2;
                         continue;
                     }
-                    if ("--type".equals(item) || "--conv-direct".equals(item) || "--flash-attn".equals(item)
+                    if ("--conv-direct".equals(item) || "--flash-attn".equals(item)
                             || "--lora-apply-mode".equals(item)) {
                         at += 2;
                         continue;
@@ -333,13 +331,7 @@ public class NodeServer {
             + " LD_LIBRARY_PATH=" + builder.environment().get("LD_LIBRARY_PATH"));
         if (!"cpu".equals(store.backend())) {
             builder.environment().put("GGML_IM2COL_F32", "1");
-            builder.environment().put("GGML_VK_FORCE_MMVQ", "1");
-            builder.environment().put("GGML_VK_DISABLE_SPLIT_K", "1");
-            builder.environment().put("GGML_VK_DISABLE_DOT2", "1");
-            builder.environment().put("GGML_VK_DISABLE_FUSION", "1");
-            builder.environment().put("GGML_VK_DISABLE_MULTI_ADD", "1");
-            builder.environment().put("GGML_VK_DISABLE_GRAPH_OPTIMIZE", "1");
-            builder.environment().put("GGML_VK_DISABLE_DESCRIPTOR_REUSE", "1");
+            builder.environment().put("GGML_VK_FORCE_DEQUANT_MMQ", "1");
         }
         Log.i(TAG, "starting the runtime: " + command);
         Process process = builder.start();

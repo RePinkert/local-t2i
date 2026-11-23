@@ -211,6 +211,14 @@ def test_the_node_reports_the_progress_of_a_run():
     assert "running" in server
 
 
+def test_the_gpu_path_avoids_the_broken_quantized_matmul():
+    server = read("NodeServer.java")
+    assert "GGML_VK_FORCE_DEQUANT_MMQ" in server
+    assert "GGML_IM2COL_F32" in server
+    patch = (ROOT / "scripts" / "patches" / "0001-vulkan-quantized-matmul-on-this-gpu.patch").read_bytes()
+    assert b"GGML_VK_FORCE_DEQUANT_MMQ" in patch
+
+
 def test_the_gallery_serves_the_pictures_it_lists():
     server = read("NodeServer.java")
     assert '"/gallery/"' in server

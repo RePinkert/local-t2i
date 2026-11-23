@@ -1,0 +1,127 @@
+diff --git a/src/ggml-vulkan/ggml-vulkan.cpp b/src/ggml-vulkan/ggml-vulkan.cpp
+index 47318cd2..50d02020 100644
+--- a/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -3185,6 +3185,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f32_f32[w][GGML_TYPE_MXFP4][i],   "mul_mat_vec_mxfp4_f32_f32",   OCP_DMMV_LEN(arr_dmmv_mxfp4_f32_f32, reduc16), OCP_DMMV_DATA(arr_dmmv_mxfp4_f32_f32, reduc16), "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq, i+1}, 1, true, use_subgroups16, force_subgroup_size16);
+             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f32_f32[w][GGML_TYPE_NVFP4][i],   "mul_mat_vec_nvfp4_f32_f32",   OCP_DMMV_LEN(arr_dmmv_nvfp4_f32_f32, reduc16), OCP_DMMV_DATA(arr_dmmv_nvfp4_f32_f32, reduc16), "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq, i+1}, 1, true, use_subgroups16, force_subgroup_size16);
+ 
++            if (device->fp16) {
+             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f16_f32[w][GGML_TYPE_F32 ][i], "mul_mat_vec_f32_f16_f32",  arr_dmmv_f32_f16_f32_len[reduc],  arr_dmmv_f32_f16_f32_data[reduc],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {1, 1, 1}, {wg_size_subgroup, 1, i+1}, 1, false, use_subgroups, force_subgroup_size);
+             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f16_f32[w][GGML_TYPE_F16 ][i], "mul_mat_vec_f16_f16_f32",  arr_dmmv_f16_f16_f32_len[reduc],  arr_dmmv_f16_f16_f32_data[reduc],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {2, 1, 1}, {wg_size_subgroup, 2, i+1}, 1, false, use_subgroups, force_subgroup_size);
+             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f16_f32[w][GGML_TYPE_BF16][i], "mul_mat_vec_bf16_f16_f32", arr_dmmv_bf16_f16_f32_len[reduc], arr_dmmv_bf16_f16_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {2, 1, 1}, {wg_size_subgroup, 2, i+1}, 1, false, use_subgroups, force_subgroup_size);
+@@ -3214,6 +3215,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f16_f32[w][GGML_TYPE_MXFP4][i],   "mul_mat_vec_mxfp4_f16_f32",   OCP_DMMV_LEN(arr_dmmv_mxfp4_f16_f32, reduc16), OCP_DMMV_DATA(arr_dmmv_mxfp4_f16_f32, reduc16), "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq, i+1}, 1, true, use_subgroups16, force_subgroup_size16);
+             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f16_f32[w][GGML_TYPE_NVFP4][i],   "mul_mat_vec_nvfp4_f16_f32",   OCP_DMMV_LEN(arr_dmmv_nvfp4_f16_f32, reduc16), OCP_DMMV_DATA(arr_dmmv_nvfp4_f16_f32, reduc16), "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq, i+1}, 1, true, use_subgroups16, force_subgroup_size16);
+ 
++            }
+ #if defined(GGML_VULKAN_INTEGER_DOT_GLSLC_SUPPORT)
+             if (device->integer_dot_product) {
+                 const uint32_t subgroup_size_int = (device->vendor_id == VK_VENDOR_ID_INTEL && device->subgroup_size_control) ? device->subgroup_min_size : device->subgroup_size;
+@@ -6259,6 +6261,12 @@ static uint32_t ggml_vk_guess_split_k(ggml_backend_vk_context * ctx, uint32_t m,
+     if (disable_split_k) {
+         return 1;
+     }
++    {
++        static const bool no_split_k = getenv("GGML_VK_DISABLE_SPLIT_K") != nullptr;
++        if (no_split_k) {
++            return 1;
++        }
++    }
+ 
+     const bool rdna = ctx->device->architecture == AMD_RDNA3 || ctx->device->architecture == AMD_RDNA4;
+     uint32_t split_k = 1;
+@@ -6828,9 +6836,22 @@ static void ggml_vk_mul_mat_q_f16(ggml_backend_vk_context* ctx, vk_context& subc
+     const std::vector<vk_matmul_pipeline_pair>* mmp_map =
+         ggml_vk_get_mul_mat_mat_pipeline_map(ctx, src0->type, y_kernel_type, ggml_prec_get_acc(dst));
+ 
+-    const bool qx_needs_dequant = mmp_map == nullptr || x_non_contig;
++    static const bool force_dequant = getenv("GGML_VK_FORCE_DEQUANT_MMQ") != nullptr;
++    const bool qx_needs_dequant = mmp_map == nullptr || x_non_contig || force_dequant;
+     const bool qy_needs_dequant = y_needs_reformat;
+ 
++    {
++        static int reported = 0;
++        if (reported < 12) {
++            reported++;
++            GGML_LOG_ERROR("ggml_vulkan: matmul src0 %s %s src1 %s %s -> y_kernel %s f16_type %s qx_dequant %d mmp %d\n",
++                           ggml_type_name(src0->type), ggml_get_name(src0),
++                           ggml_type_name(src1->type), ggml_get_name(src1),
++                           ggml_type_name(y_kernel_type), ggml_type_name(f16_type),
++                           (int) qx_needs_dequant, mmp_map != nullptr ? 1 : 0);
++        }
++    }
++
+     if (qx_needs_dequant) {
+         // dequant src0 to f16
+         mmp_map = ggml_vk_get_mul_mat_mat_pipeline_map(ctx, f16_type, y_kernel_type, ggml_prec_get_acc(dst));
+@@ -7187,6 +7208,14 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
+ 
+     if (dmmv == nullptr) {
+         // Fall back to f16 dequant mul mat
++        if (src0->type == GGML_TYPE_F16) {
++            GGML_LOG_ERROR("ggml_vulkan: f16 matvec wanted for src0 %s [%s] src1 %s [%s]\n",
++                           ggml_type_name(src0->type), ggml_get_name(src0),
++                           ggml_type_name(src1->type), ggml_get_name(src1));
++            GGML_LOG_ERROR("ggml_vulkan: src1 op %s ne %d %d %d %d\n",
++                           ggml_op_name(src1->op), (int)src1->ne[0], (int)src1->ne[1],
++                           (int)src1->ne[2], (int)src1->ne[3]);
++        }
+         dmmv = ggml_vk_get_dequantize_mul_mat_vec(ctx, src0->type, y_kernel_type, ne11, ne20, ne00);
+         quantize_y = false;
+     }
+@@ -7207,6 +7236,12 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
+ 
+     GGML_ASSERT(!qx_needs_dequant || to_fp16_vk_0 != nullptr);  // NOLINT
+     GGML_ASSERT(!qy_needs_dequant || to_fp16_vk_1 != nullptr);  // NOLINT
++    if (dmmv == nullptr) {
++        GGML_LOG_ERROR("ggml_vulkan: no dmmv for src0 %s [%s] src1 %s [%s] dst %s\n",
++                ggml_type_name(src0->type), ggml_get_name(src0),
++                ggml_type_name(src1->type), ggml_get_name(src1),
++                ggml_type_name(dst->type));
++    }
+     GGML_ASSERT(dmmv != nullptr);
+ 
+     const uint64_t x_ne = ggml_nelements(src0);
+diff --git a/src/ggml.c b/src/ggml.c
+index d2e77fe3..11bce4e7 100644
+--- a/src/ggml.c
++++ b/src/ggml.c
+@@ -4,6 +4,8 @@
+ #include "ggml-version.h"
+ #include "ggml-backend.h"
+ #include "ggml-impl.h"
++
++bool ggml_vk_im2col_f32(void);
+ #include "ggml-threading.h"
+ #include "ggml-cpu.h"
+ #include "ggml.h"
+@@ -4479,6 +4481,15 @@ static int64_t ggml_calc_conv_output_size(int64_t ins, int64_t ks, int s, int p,
+ // a: [OC，IC, KH, KW]
+ // b: [N, IC, IH, IW]
+ // result: [N, OH, OW, IC*KH*KW]
++bool ggml_vk_im2col_f32(void) {
++    static int value = -1;
++    if (value < 0) {
++        const char* env = getenv("GGML_IM2COL_F32");
++        value = (env != NULL && env[0] == '1') ? 1 : 0;
++    }
++    return value == 1;
++}
++
+ struct ggml_tensor * ggml_im2col(
+         struct ggml_context * ctx,
+         struct ggml_tensor  * a,
+@@ -4696,7 +4707,11 @@ struct ggml_tensor * ggml_conv_2d(
+         int                   p1,
+         int                   d0,
+         int                   d1) {
+-    struct ggml_tensor * im2col = ggml_im2col(ctx, a, b, s0, s1, p0, p1, d0, d1, true, a->type == GGML_TYPE_BF16 ? GGML_TYPE_F32 : GGML_TYPE_F16); // [N, OH, OW, IC * KH * KW]
++    enum ggml_type im2col_type = a->type == GGML_TYPE_BF16 || a->type == GGML_TYPE_F16 ? GGML_TYPE_F32 : GGML_TYPE_F16;
++    if (ggml_vk_im2col_f32()) {
++        im2col_type = GGML_TYPE_F32;
++    }
++    struct ggml_tensor * im2col = ggml_im2col(ctx, a, b, s0, s1, p0, p1, d0, d1, true, im2col_type); // [N, OH, OW, IC * KH * KW]
+ 
+     struct ggml_tensor * result =
+         ggml_mul_mat(ctx,
