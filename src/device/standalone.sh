@@ -1,4 +1,13 @@
 set -e
+if [ -d /data/data/com.termux/files/home ]; then
+  HOME=/data/data/com.termux/files/home
+  export HOME
+fi
+if [ -d /data/data/com.termux/files/usr/bin ]; then
+  PREFIX=/data/data/com.termux/files/usr
+  PATH="$PREFIX/bin:$PATH"
+  export PREFIX PATH
+fi
 BASE="$HOME/.local/at2i"
 SRC="$BASE/src"
 OUT="$BASE/out"
