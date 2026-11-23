@@ -4,8 +4,14 @@ import sys
 from pathlib import Path
 
 
+def cell(value):
+    if value is None:
+        return "未测"
+    return str(value)
+
+
 def row(label, *values):
-    cells = [str(label)] + [str(value) for value in values]
+    cells = [str(label)] + [cell(value) for value in values]
     return "| %s |" % " | ".join(cells)
 
 

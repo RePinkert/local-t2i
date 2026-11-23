@@ -173,6 +173,18 @@ def sample_battery_temperature(max_seconds, interval=15, stop_marker=None):
     return series
 
 
+def parse_thermal_log(text):
+    iterations = []
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) >= 4 and parts[0] == "iteration" and parts[2] == "ms":
+            try:
+                iterations.append({"iteration": int(parts[1]), "ms": int(parts[3])})
+            except ValueError:
+                continue
+    return iterations
+
+
 def run_thermal_loop(timeout_s=3600):
     launch_and_confirm("thermal-run.sh")
     series = sample_battery_temperature(timeout_s, 15, "%s/out/thermal.done" % APP_HOME)
@@ -180,15 +192,7 @@ def run_thermal_loop(timeout_s=3600):
     log_text = pull_log("%s/out/thermal.log" % APP_HOME)
     (ARTIFACTS / "thermal.log").write_text(log_text, encoding="utf-8")
     (ARTIFACTS / "thermal-temp.json").write_text(json.dumps(series, indent=2), encoding="utf-8")
-    iterations = []
-    for line in log_text.splitlines():
-        parts = line.split()
-        if len(parts) >= 4 and parts[0] == "iteration" and parts[2] == "ms":
-            try:
-                iterations.append({"index": int(parts[1]), "ms": int(parts[3])})
-            except ValueError:
-                continue
-            iterations.append({"iteration": int(parts[1]), "ms": int(parts[3])})
+    iterations = parse_thermal_log(log_text)
     return done, iterations, series
 
 

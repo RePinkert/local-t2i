@@ -64,7 +64,8 @@ def test_report_lists_the_thermal_drift_when_it_was_measured():
 def test_report_survives_a_missing_measurement():
     empty = {"serial": "x", "device": {}, "steps": []}
     table = report.build(empty, {})
-    assert "| 采样耗时 (s) | None |" in table
+    assert "| 采样耗时 (s) | 未测 |" in table
+    assert "None" not in table
 
 
 def test_report_lists_the_device_facts_when_they_are_known():
