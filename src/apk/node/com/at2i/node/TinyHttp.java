@@ -42,6 +42,13 @@ public class TinyHttp {
             answer.body = page;
             return answer;
         }
+
+        public static Answer image(byte[] data) {
+            Answer answer = new Answer();
+            answer.type = "image/png";
+            answer.body = data;
+            return answer;
+        }
     }
 
     private final ServerSocket socket;

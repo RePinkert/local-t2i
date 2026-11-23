@@ -100,6 +100,9 @@ public class NodeServer {
             if (path.equals("/gallery")) {
                 return TinyHttp.Answer.json(gallery());
             }
+            if (path.startsWith("/gallery/")) {
+                return picture(path.substring("/gallery/".length()));
+            }
             if (path.equals("/health")) {
                 return TinyHttp.Answer.json("{\"ok\":true,\"ready\":" + store.ready() + "}");
             }
@@ -140,6 +143,21 @@ public class NodeServer {
         return TinyHttp.Answer.html(readAll(input));
     }
 
+    private TinyHttp.Answer picture(String name) throws IOException {
+        if (name.isEmpty() || name.contains("/") || name.contains("..")) {
+            TinyHttp.Answer missing = TinyHttp.Answer.json("{\"error\":\"not found\"}");
+            missing.code = 404;
+            return missing;
+        }
+        File file = new File(store.out(), name);
+        if (!file.isFile()) {
+            TinyHttp.Answer missing = TinyHttp.Answer.json("{\"error\":\"not found\"}");
+            missing.code = 404;
+            return missing;
+        }
+        return TinyHttp.Answer.image(readAll(new java.io.FileInputStream(file)));
+    }
+
     private String gallery() {
         StringBuilder items = new StringBuilder("[");
         File[] files = store.out().listFiles();
@@ -169,10 +187,8 @@ public class NodeServer {
         if (prompt.isEmpty()) {
             prompt = "a lovely cat";
         }
-        File picture = new File(store.out(), "request.png");
-        if (picture.isFile()) {
-            picture.delete();
-        }
+        String stamp = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss").format(new java.util.Date());
+        File picture = new File(store.out(), "at2i-" + stamp + ".png");
         List<String> command = new ArrayList<>();
         command.add(store.binary().getAbsolutePath());
         if ("moss".equals(store.model()) && store.mossReady()) {
@@ -256,6 +272,7 @@ public class NodeServer {
         running = true;
         run(command);
         running = false;
+        startedAt = 0;
         boolean wrongNumbers = unetPeak > 0.0 && (unetPeak < 2.0 || unetPeak > 20.0);
         boolean noise = picture.isFile() && !"cpu".equals(backend)
                 && (PictureCheck.looksWrong(picture) || wrongNumbers);
@@ -266,7 +283,6 @@ public class NodeServer {
             if (!"cpu".equals(backend)) {
                 Log.w(TAG, noise ? "the gpu result looks like noise, falling back to the cpu"
                                  : "the gpu run produced no picture, falling back to the cpu");
-                picture.delete();
                 List<String> fallback = new ArrayList<>();
                 int at = 0;
                 while (at < command.size()) {

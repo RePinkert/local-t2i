@@ -211,6 +211,20 @@ def test_the_node_reports_the_progress_of_a_run():
     assert "running" in server
 
 
+def test_the_gallery_serves_the_pictures_it_lists():
+    server = read("NodeServer.java")
+    assert '"/gallery/"' in server
+    assert "image/png" in read("TinyHttp.java")
+    assert "at2i-" in server
+
+
+def test_the_web_view_waits_for_the_node_to_listen():
+    activity = read("MainActivity.java")
+    assert "onReceivedError" in activity
+    assert "pageReady" in activity
+    assert "127.0.0.1:8082" in activity
+
+
 def test_the_page_leaves_the_size_and_the_steps_to_the_node():
     page = (ROOT / "src" / "device" / "index.html").read_text(encoding="utf-8")
     assert "width: 512" not in page

@@ -8,6 +8,8 @@ import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -19,6 +21,10 @@ import android.app.Activity;
 public class MainActivity extends Activity {
 
     private WebView web;
+
+    private boolean pageReady = false;
+
+    private int reloads = 0;
     private TextView status;
     private EditText prompt;
 
@@ -113,9 +119,26 @@ public class MainActivity extends Activity {
         web = new WebView(this);
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setDomStorageEnabled(true);
-        web.setWebViewClient(new WebViewClient());
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                pageReady = true;
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                pageReady = false;
+                reload();
+            }
+        });
         web.addJavascriptInterface(new Bridge(), "android");
         web.loadUrl("http://127.0.0.1:8082/");
+        web.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                reload();
+            }
+        }, 1500);
         root.addView(web, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
@@ -146,10 +169,28 @@ public class MainActivity extends Activity {
         return new ModelStore(this);
     }
 
+    private void reload() {
+        if (reloads > 12) {
+            return;
+        }
+        reloads++;
+        web.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                web.loadUrl("http://127.0.0.1:8082/");
+            }
+        }, 1500);
+    }
+
     private void send() {
         String text = prompt.getText().toString().trim();
         if (text.isEmpty()) {
             toast("先写一句想看什么");
+            return;
+        }
+        if (!pageReady) {
+            reload();
+            toast("页面还没连上，稍等一下再试");
             return;
         }
         String quoted = text.replace("\\", "\\\\").replace("'", "\\'");

@@ -146,6 +146,8 @@
 - **MOSS 的 GPU 回退会 OOM** ✗✗：回退命令**不能带 `--params-backend cpu`** ✗✗（MOSS 的权重在 CPU 里放不下 ✗✗ → signal 9 ✗✗）✓✓ —— **回退要把它整个去掉** ✓✓（纯 CPU 路径本来就没有这个参数 ✓✓）。同理回退要去掉 `--type` ✓✓ / `--conv-direct` ✓✓（留着会让 CPU 路径直接段错误 ✗✗）/ `--flash-attn` ✓✓ / `--lora-apply-mode` ✓✓。
 - **画质开关曾经是摆设** ✓✓✗✗：客户端页面把 `steps: 4, width: 512, height: 512` **写死在请求里** ✓✓ → 节点优先用请求里的数字 ✓✓ → **app 的「画质」按钮完全没作用** ✗✗✗。**页面不要写死尺寸与步数** ✓✓ —— 让节点用 store 里的设定 ✓✓。
 - **十分钟的等待要有进度** ✓✓✓：节点暴露 `GET /progress` ✓✓（模型 ✓✓ / 画质标签 ✓✓ / 步数 ✓✓ / 已完成步数 ✓✓ / 已用秒数 ✓✓ / 是否在跑 ✓✓），**页面每 2 秒轮询一次** ✓✓ 并显示「第 2/4 步，已用 1 分 30 秒」✓✓。**进度信号来自运行时每步一行的那条 `unet out:`** ✓✓（节点数它的行数 ✓✓）✓✓ —— 不用改 sd.cpp 的进度打印 ✓✓。
+- **WebView 必须在服务起来之后再加载** ✓✓✓：`web.loadUrl("http://127.0.0.1:8082/")` 写在 `onCreate` 里 ✓✓ —— **而 HTTP 服务是同一个 `onCreate` 的最后才启动的** ✗✗ → **页面必然第一次连不上** ✗✗ → 用户看到「网页无法打开」 ✗✗✗。**要在 `onReceivedError` 里重试** ✓✓（并给一个 1.5 秒的延迟首载 ✓✓）✓✓，**页面没就绪时不要假装在出图** ✓✓（`pageReady` ✓✓ → 提示「页面还没连上」 ✓✓）✓✓。
+- **图库要能真的取到图** ✓✓✓：节点只实现了 `GET /gallery`（列表 ✓✓）**却没有取图片的路由** ✗✗✗ → 页面里的缩略图**全是 404** ✗✗✗。**要加 `/gallery/<文件名>`** ✓✓（返回 `image/png` ✓✓，并且挡住路径穿越 ✓✓）。**每次出图要用自己的文件名** ✓✓（`at2i-<时间戳>.png` ✓✓）—— **固定写 `request.png` 会把历史全覆盖掉** ✗✗✗。
 - **CPU 跑 MOSS 不现实** ✓✓：实测 **50 分钟没出图** ✓✓（5B DiT + 9B 文本编码器全在 CPU ✓✓），进程一直占着 3.17 GB ✓✓。
 - **MOSS 在 Vulkan 上能装进显存但提交时丢设备** ✓✓：3.17 GB VRAM ✓✓ + 378 tensors ✓✓ + 加载 2.22 s ✓✓ → `vk::Queue::submit: ErrorDeviceLost` ✓✓（多半是 GPU 看门狗 ✓✓，5B DiT 在 1024×1024 的单次 dispatch 太重 ✓✓）。
 - **ggml-vulkan 的 CMake 依赖** ✓✓：`find_package(Vulkan COMPONENTS glslc)` ✓✓ + `find_package(SPIRV-Headers CONFIG)` ✓✓；Vulkan SDK 装不动（要管理员 ✓✗），就手写 `tools\apk\vulkan-cmake\VulkanConfig.cmake` ✓✓ + `SPIRV-HeadersConfig.cmake` ✓✓（带 `Vulkan::glslc` ✓✓ 与 `Vulkan::Vulkan` → `libvulkan.so` ✓✓）。
