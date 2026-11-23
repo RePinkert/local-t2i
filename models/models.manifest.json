@@ -18,6 +18,7 @@
       "url": "https://huggingface.co/gpustack/stable-diffusion-v1-5-GGUF/resolve/main/stable-diffusion-v1-5-Q4_0.gguf",
       "size_bytes": 1747190784,
       "sha256": "c2f6e92f9d08d69cc673a1003528ac8199274b3c0eaec88d5fbefe5af67bd42b",
+      "tensor_types": {"F16": 839, "Q4_0": 291},
       "license": "CreativeML Open RAIL++-M",
       "note": "prebuilt quantized gguf, no conversion needed",
       "device_file": "checkpoints/stable-diffusion-v1-5-Q4_0.gguf"
@@ -52,6 +53,7 @@
       "url": "https://huggingface.co/leejet/MOSS-Image-SFT-GGUF/resolve/main/MOSS-Image-SFT-Q4_K.gguf",
       "size_bytes": 3327400800,
       "sha256": "902dbb0364d8b313cd91792b3cfe7c87b987386f0c5414986f3f1027b82b2225",
+      "tensor_types": {"F32": 1, "Q4_K": 168, "BF16": 210},
       "license": "apache-2.0",
       "note": "5B diffusion transformer, modern architecture without the early model glitches",
       "device_file": "models/MOSS-Image-SFT-Q4_K.gguf"
@@ -63,6 +65,7 @@
       "url": "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-UD-IQ2_XXS.gguf",
       "size_bytes": 3190613216,
       "sha256": "570ce2bbc92545cffbcb01df43cba59d86093dadc34c25da9f554d256bc70b91",
+      "tensor_types": {"F32": 177, "Q4_K": 24, "Q5_K": 1, "Q8_0": 48, "Q2_K": 4, "Q3_K": 1, "IQ2_XXS": 130, "IQ2_S": 5, "IQ3_XXS": 32, "IQ3_S": 5},
       "license": "apache-2.0",
       "note": "the text encoder moss image needs, the smallest usable quantization",
       "device_file": "models/Qwen3.5-9B-UD-IQ2_XXS.gguf"

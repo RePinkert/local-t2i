@@ -29,6 +29,14 @@ function Assert-Hash([string]$path, [string]$expected) {
     Write-Output "sha256 ok: $got"
 }
 
+function Assert-Types([string]$path, $entry) {
+    $fingerprint = $entry.PSObject.Properties['tensor_types']
+    if ($null -eq $fingerprint) { return }
+    $spec = ($entry.tensor_types.PSObject.Properties | ForEach-Object { "$($_.Name):$($_.Value)" }) -join ','
+    & python (Join-Path $root 'scripts\gguf-types.py') --expect $path $spec
+    if ($LASTEXITCODE -ne 0) { throw "tensor type fingerprint mismatch for $path" }
+}
+
 function Install-Local($entry, [string]$source) {
     if (-not (Test-Path $source)) { throw "local file missing: $source" }
     $dir = Join-Path $root ("models\" + $roleDir[$entry.role])
@@ -36,6 +44,7 @@ function Install-Local($entry, [string]$source) {
     $dest = Join-Path $dir $entry.file
     Copy-Item $source $dest -Force
     Assert-Hash $dest $entry.sha256
+    Assert-Types $dest $entry
     Write-Output "installed: $dest"
 }
 
@@ -51,6 +60,7 @@ function Fetch-Remote($entry) {
     & curl.exe -L --fail --retry 5 --retry-delay 3 --continue-at - -o $part $entry.url
     if ($LASTEXITCODE -ne 0) { throw "download failed: $($entry.url)" }
     Assert-Hash $part $entry.sha256
+    Assert-Types $part $entry
     Move-Item -Path $part -Destination $dest -Force
     Write-Output "fetched: $dest"
 }
