@@ -98,6 +98,31 @@ async function refreshStrip() {
   } catch (error) { }
 }
 
+let watcher = null;
+
+function showSettings(data) {
+  if (!data) { return; }
+  where.textContent = location.host + ' \u00b7 ' + data.model + ' \u00b7 ' + data.label;
+}
+
+async function watchProgress() {
+  try {
+    const answer = await fetch('/progress', { headers: { 'Authorization': 'Bearer ' + token() } });
+    if (!answer.ok) { return; }
+    const data = await answer.json();
+    showSettings(data);
+    if (data.running) {
+      const done = data.done || 0;
+      const total = data.steps || 1;
+      const elapsed = data.elapsed || 0;
+      const minutes = Math.floor(elapsed / 60);
+      const seconds = elapsed % 60;
+      say('\u51fa\u56fe\u4e2d\uff1a\u7b2c ' + Math.min(done + 1, total) + '/' + total
+          + ' \u6b65\uff0c\u5df2\u7528 ' + minutes + ' \u5206 ' + seconds + ' \u79d2');
+    }
+  } catch (error) { }
+}
+
 async function run() {
   const prompt = box.value.trim();
   if (!prompt) { say('先写一句想看什么'); return; }
@@ -108,11 +133,12 @@ async function run() {
   idle.style.display = 'block';
   say('设备正在出图，这台机器大约要一分钟…');
   const started = Date.now();
+  watcher = setInterval(watchProgress, 2000);
   try {
     const answer = await fetch('/v1/images/generations', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token() },
-      body: JSON.stringify({ prompt: prompt, steps: 4, seed: Math.floor(Math.random() * 100000), width: 512, height: 512 })
+      body: JSON.stringify({ prompt: prompt, seed: Math.floor(Math.random() * 100000) })
     });
     if (!answer.ok) { say('设备拒绝了这次请求：' + answer.status); return; }
     const data = await answer.json();
@@ -130,6 +156,7 @@ async function run() {
   } finally {
     go.disabled = false;
     again.disabled = false;
+    if (watcher) { clearInterval(watcher); watcher = null; }
   }
 }
 
@@ -179,6 +206,7 @@ window.at2iSay = function (text) {
 if (window.android && window.android.say) { window.android.say('已连接 ' + location.host); }
 where.textContent = location.host;
 refreshStrip();
+watchProgress();
 </script>
 </body>
 </html>

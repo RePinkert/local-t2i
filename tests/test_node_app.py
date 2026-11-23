@@ -203,6 +203,22 @@ def test_the_node_watches_the_numbers_the_runtime_reports():
     assert "unetPeak" in server
 
 
+def test_the_node_reports_the_progress_of_a_run():
+    server = read("NodeServer.java")
+    assert '"/progress"' in server
+    assert "unetDone" in server
+    assert "elapsed" in server
+    assert "running" in server
+
+
+def test_the_page_leaves_the_size_and_the_steps_to_the_node():
+    page = (ROOT / "src" / "device" / "index.html").read_text(encoding="utf-8")
+    assert "width: 512" not in page
+    assert "steps: 4" not in page
+    assert "/progress" in page
+    assert "watchProgress" in page
+
+
 def test_the_moss_model_always_runs_on_the_cpu():
     server = read("NodeServer.java")
     assert "the moss model runs on the cpu" in server

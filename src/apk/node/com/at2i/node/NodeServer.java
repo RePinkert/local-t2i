@@ -103,6 +103,9 @@ public class NodeServer {
             if (path.equals("/health")) {
                 return TinyHttp.Answer.json("{\"ok\":true,\"ready\":" + store.ready() + "}");
             }
+            if (path.equals("/progress")) {
+                return TinyHttp.Answer.json(progress());
+            }
             if (path.equals("/") || path.equals("/index.html")) {
                 return page();
             }
@@ -115,6 +118,21 @@ public class NodeServer {
             broken.code = 500;
             return broken;
         }
+    }
+
+    private String progress() {
+        String model = store.model();
+        int steps = store.stepsFor(model);
+        int size = store.sideFor(model);
+        long elapsed = startedAt > 0 ? (System.currentTimeMillis() - startedAt) / 1000 : 0;
+        return "{\"model\":\"" + store.modelName() + "\""
+                + ",\"label\":\"" + store.qualityName() + "\""
+                + ",\"steps\":" + steps
+                + ",\"size\":" + size
+                + ",\"done\":" + unetDone
+                + ",\"elapsed\":" + elapsed
+                + ",\"running\":" + (running ? "true" : "false")
+                + "}";
     }
 
     private TinyHttp.Answer page() throws IOException {
@@ -233,7 +251,11 @@ public class NodeServer {
         command.add(picture.getAbsolutePath());
         command.add("-v");
         unetPeak = 0.0;
+        unetDone = 0;
+        startedAt = System.currentTimeMillis();
+        running = true;
         run(command);
+        running = false;
         boolean wrongNumbers = unetPeak > 0.0 && (unetPeak < 2.0 || unetPeak > 20.0);
         boolean noise = picture.isFile() && !"cpu".equals(backend)
                 && (PictureCheck.looksWrong(picture) || wrongNumbers);
@@ -311,6 +333,9 @@ public class NodeServer {
         while ((line = reader.readLine()) != null) {
             Log.i(TAG, "runtime: " + line);
             unetPeak = Math.max(unetPeak, unetPeakIn(line));
+            if (line.contains("unet out:")) {
+                unetDone++;
+            }
         }
         if (!process.waitFor(900, java.util.concurrent.TimeUnit.SECONDS)) {
             process.destroyForcibly();
@@ -320,6 +345,12 @@ public class NodeServer {
     }
 
     private static double unetPeak = 0.0;
+
+    private static int unetDone = 0;
+
+    private static long startedAt = 0;
+
+    private static boolean running = false;
 
     private static double unetPeakIn(String line) {
         final String marker = "unet out:";

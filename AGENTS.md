@@ -144,6 +144,8 @@
 - **MOSS 是节点的默认模型** ✓✓✓✓✓：现代 DiT 没有早期 UNet 的色带与特征融合缺陷 ✓✓ —— 实测同一句提示词（a lighthouse at dusk ✓✓），**SD1.5 出的是平涂色带** ✗✗，**MOSS 出的是有灯、有剪影、有星空的夜景** ✓✓✓✓。**实测耗时（CPU ✓✓）**：**256 px / 4 步 = 159 s ✓✓**，**512 px / 4 步 = 592 s ✓✓（10 分钟）✓✓**。**512 那张明显更亮更好** ✓✓（19 823 色 ✓✓，紫色晚霞 ✓✓）—— **4 步在 512 已经够用** ✓✓，不需要 10 步 ✓✓。**MOSS 一律走 CPU** ✓✓（Vulkan 上必 device lost ✓✓，且 `--params-backend cpu` 会 OOM ✗✗）✓✓ —— 节点在代码里把 MOSS 的后端强制成 cpu ✓✓，用户即使选了 Vulkan 也不会崩 ✓✓。
 - **画质按钮要写实测耗时** ✓✓：标签形如「好（512 px，4 步，约 10 分）」✓✓ —— **让用户在点之前就知道要等多久** ✓✓。MOSS 与 SD1.5 的耗时差两个数量级 ✓✓，只写「多步数」没有意义 ✗✗。
 - **MOSS 的 GPU 回退会 OOM** ✗✗：回退命令**不能带 `--params-backend cpu`** ✗✗（MOSS 的权重在 CPU 里放不下 ✗✗ → signal 9 ✗✗）✓✓ —— **回退要把它整个去掉** ✓✓（纯 CPU 路径本来就没有这个参数 ✓✓）。同理回退要去掉 `--type` ✓✓ / `--conv-direct` ✓✓（留着会让 CPU 路径直接段错误 ✗✗）/ `--flash-attn` ✓✓ / `--lora-apply-mode` ✓✓。
+- **画质开关曾经是摆设** ✓✓✗✗：客户端页面把 `steps: 4, width: 512, height: 512` **写死在请求里** ✓✓ → 节点优先用请求里的数字 ✓✓ → **app 的「画质」按钮完全没作用** ✗✗✗。**页面不要写死尺寸与步数** ✓✓ —— 让节点用 store 里的设定 ✓✓。
+- **十分钟的等待要有进度** ✓✓✓：节点暴露 `GET /progress` ✓✓（模型 ✓✓ / 画质标签 ✓✓ / 步数 ✓✓ / 已完成步数 ✓✓ / 已用秒数 ✓✓ / 是否在跑 ✓✓），**页面每 2 秒轮询一次** ✓✓ 并显示「第 2/4 步，已用 1 分 30 秒」✓✓。**进度信号来自运行时每步一行的那条 `unet out:`** ✓✓（节点数它的行数 ✓✓）✓✓ —— 不用改 sd.cpp 的进度打印 ✓✓。
 - **CPU 跑 MOSS 不现实** ✓✓：实测 **50 分钟没出图** ✓✓（5B DiT + 9B 文本编码器全在 CPU ✓✓），进程一直占着 3.17 GB ✓✓。
 - **MOSS 在 Vulkan 上能装进显存但提交时丢设备** ✓✓：3.17 GB VRAM ✓✓ + 378 tensors ✓✓ + 加载 2.22 s ✓✓ → `vk::Queue::submit: ErrorDeviceLost` ✓✓（多半是 GPU 看门狗 ✓✓，5B DiT 在 1024×1024 的单次 dispatch 太重 ✓✓）。
 - **ggml-vulkan 的 CMake 依赖** ✓✓：`find_package(Vulkan COMPONENTS glslc)` ✓✓ + `find_package(SPIRV-Headers CONFIG)` ✓✓；Vulkan SDK 装不动（要管理员 ✓✗），就手写 `tools\apk\vulkan-cmake\VulkanConfig.cmake` ✓✓ + `SPIRV-HeadersConfig.cmake` ✓✓（带 `Vulkan::glslc` ✓✓ 与 `Vulkan::Vulkan` → `libvulkan.so` ✓✓）。
