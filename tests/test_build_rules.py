@@ -23,6 +23,7 @@ def test_the_apk_ships_exactly_one_runtime_and_it_is_the_right_bytes():
     text = read(BUILD)
     assert "the apk must carry exactly one runtime library" in text
     assert "$shippedSize -ne $wanted" in text
+    assert "the client apk must not carry a runtime library" in text
 
 
 def test_an_empty_apk_fails_the_build():
@@ -37,6 +38,12 @@ def test_the_debug_keystore_is_reused_not_reborn():
 
 def test_javac_is_always_asked_for_utf_8():
     assert "-encoding UTF-8" in read(BUILD)
+
+
+def test_the_manifest_is_read_as_utf_8():
+    text = read(BUILD)
+    assert "-Raw -Encoding UTF8" in text
+    assert 'android:label="([^"\\r\\n]+)"' in text
 
 
 def test_the_cross_build_pins_the_cmake_the_ndk_accepts():

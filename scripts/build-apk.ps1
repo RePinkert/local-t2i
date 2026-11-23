@@ -29,8 +29,9 @@ Remove-Item $build -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path "$build\res", "$build\classes", "$build\dex", "$build\gen" | Out-Null
 
 $source = Join-Path $root "src\apk\$Variant"
-$package = (Get-Content (Join-Path $source 'AndroidManifest.xml') -Raw | Select-String -Pattern 'package="([^"]+)"').Matches[0].Groups[1].Value
-$appName = (Get-Content (Join-Path $source 'AndroidManifest.xml') -Raw | Select-String -Pattern 'android:label="([^"]+)"').Matches[0].Groups[1].Value
+$manifestRaw = Get-Content (Join-Path $source 'AndroidManifest.xml') -Raw -Encoding UTF8
+$package = ([regex]::Match($manifestRaw, 'package="([^"\r\n]+)"')).Groups[1].Value
+$appName = ([regex]::Match($manifestRaw, 'android:label="([^"\r\n]+)"')).Groups[1].Value
 
 $assets = Join-Path $source 'assets'
 New-Item -ItemType Directory -Force -Path $assets | Out-Null
@@ -94,21 +95,24 @@ if ($Variant -eq 'node') {
 }
 $zip.Dispose()
 $shipped = [System.IO.Compression.ZipFile]::OpenRead($apk)
-$libs = $shipped.Entries | Where-Object { $_.FullName -like 'lib/*' }
+$libs = @($shipped.Entries | Where-Object { $_.FullName -like 'lib/*' })
 foreach ($lib in $libs) {
   Write-Output "the apk ships $($lib.FullName) ($([math]::Round($lib.Length/1MB,1)) MB)"
 }
-if (($libs | Measure-Object).Count -ne 1) {
-  $shipped.Dispose()
-  throw 'the apk must carry exactly one runtime library'
-}
-$shippedSize = ($libs | Select-Object -First 1).Length
 $shipped.Dispose()
-$wanted = (Get-Item $runtimePath).Length
-if ($shippedSize -ne $wanted) {
-  throw "the apk carries $shippedSize bytes but the runtime $runtimePath is $wanted bytes"
+if ($Variant -eq 'node') {
+  if ($libs.Count -ne 1) {
+    throw 'the apk must carry exactly one runtime library'
+  }
+  $shippedSize = $libs[0].Length
+  $wanted = (Get-Item $runtimePath).Length
+  if ($shippedSize -ne $wanted) {
+    throw "the apk carries $shippedSize bytes but the runtime $runtimePath is $wanted bytes"
+  }
+  Write-Output "the runtime in the apk matches $runtimePath"
+} elseif ($libs.Count -ne 0) {
+  throw 'the client apk must not carry a runtime library'
 }
-Write-Output "the runtime in the apk matches $runtimePath" 
 
 $keystore = Join-Path $root 'artifacts\keystore\debug.keystore'
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $keystore) | Out-Null
