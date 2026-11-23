@@ -88,7 +88,11 @@ def devices():
 
 
 def authorized_serial():
+    allow_wireless = os.environ.get("AT2I_ALLOW_WIRELESS") == "1"
     for entry in devices():
-        if entry["state"] == "device":
-            return entry["serial"]
+        if entry["state"] != "device":
+            continue
+        if ":" in entry["serial"] and not allow_wireless:
+            continue
+        return entry["serial"]
     raise AdbError("no authorized device: %s" % devices())
