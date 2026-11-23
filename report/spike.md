@@ -390,3 +390,14 @@ GPU 要能跑，conv 权重必须离开 f16，而 f16 和 f32 各有各的毛病
 MOSS 在 GPU 上也跑通了：256 px / 4 步 / 164 s，图与 CPU **逐字节相同**（80 378 字节，4 792 色）。之前它在 GPU 上必崩 device lost——走 dequant 路线就不崩了。
 
 MOSS 仍然强制走 CPU：GPU 上 164 s，CPU 上 159 s，一样快，而 GPU 显存吃紧。
+
+### GPU 绕不开 CPU 的瓶颈，原因是反量化开销
+
+把 MOSS 的后端强制去掉，让它真的走一次 GPU，512 px / 4 步：
+
+- GPU：跑了 667 s，没有产出图片，被「没出图」那条保护抓住，回退 CPU。
+- CPU：采样 550.71 s，出图正常。
+
+另一组数字：SD1.5 512/4 步 GPU 76 s vs CPU 51 s；MOSS 256/4 步 GPU 164 s vs CPU 159 s。
+
+结论：GPU 路径是对的（与 CPU 位级一致），但不快。要绕开坏掉的量化 matmul 只能靠每次反量化（`GGML_VK_FORCE_DEQUANT_MMQ=1`），这份开销把 GPU 的算力优势吃掉了。要让 GPU 真正赢，就得把量化 matmul 修好——下一步已经知道是哪里（`mul_mm.comp` 里的 `MmTypeA` spec constant）。
