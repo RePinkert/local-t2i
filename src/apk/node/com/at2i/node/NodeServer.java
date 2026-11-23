@@ -298,7 +298,7 @@ public class NodeServer {
                         continue;
                     }
                     if ("--conv-direct".equals(item) || "--flash-attn".equals(item)
-                            || "--lora-apply-mode".equals(item)) {
+                            || "--lora-apply-mode".equals(item) || "--type".equals(item)) {
                         at += 2;
                         continue;
                     }
