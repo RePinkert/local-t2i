@@ -228,6 +228,8 @@ public class NodeServer {
                 command.add("on");
                 command.add("--lora-apply-mode");
                 command.add("immediately");
+                command.add("--type");
+                command.add("q4_0");
             }
             command.add("-H");
             command.add(String.valueOf(height));
@@ -331,6 +333,7 @@ public class NodeServer {
             + " LD_LIBRARY_PATH=" + builder.environment().get("LD_LIBRARY_PATH"));
         if (!"cpu".equals(store.backend())) {
             builder.environment().put("GGML_IM2COL_F32", "1");
+            builder.environment().put("SD_NO_F16", "1");
             builder.environment().put("GGML_VK_FORCE_DEQUANT_MMQ", "1");
         }
         Log.i(TAG, "starting the runtime: " + command);

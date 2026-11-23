@@ -152,6 +152,7 @@
 - **GPU 路径现在和 CPU 位级一致** ✓✓✓✓✓：512×512 / 4 步 ✓✓ —— **GPU 与 CPU 的 PNG 字节数完全相同** ✓✓（468 831 ✓✓，83 030 色 ✓✓）—— **契约达成** ✓✓（MAE ≤ 2/255 ✓✓）✓✓。**前提是两边用同一份权重** ✓✓ —— 所以 **GPU 路径只能配 Q4_0 权重** ✓✓（**Q8_0 的反量化在 GPU 上也是坏的** ✗✗ → UNet 输出缩小 9 倍 ✗✗ → 被三层保护抓住并回退 ✓✓）✓✓。
 - **MOSS 的 device lost 消失了** ✓✓✓✓✓：**之前 MOSS 的 DiT 在 GPU 上必崩** ✗✗（`vk::Queue::submit: ErrorDeviceLost` ✗✗）—— **走 dequant 路径后不再崩** ✓✓✓✓✓（4 步 256 px 跑完 ✓✓，164 s ✓✓，**图与 CPU 逐字节相同** ✓✓）✓✓ —— **坏掉的 MMQ 内核很可能就是崩溃的元凶** ✓✓✓✓。
 - **MOSS 仍然强制走 CPU** ✓✓（GPU 上 164 s vs CPU 159 s ✓✓ —— **一样快** ✗✗，而且 GPU 显存吃紧 ✗✗）✓✓。
+- **GPU 路径必须有 `--type q4_0`** ✓✓✓✓✓：**conv 权重在 GGUF 里天生是 f16** ✓✓ —— f16 权重在 GPU 上**建不出 matvec 管线** ✗✗（`Failed to link shaders` ✗✗），**f32 权重（`SD_NO_F16=1`）会让驱动丢设备** ✗✗（`ErrorDeviceLost` ✗✗）—— **只有 q4_0 能在 GPU 上过 conv** ✓✓✓✓。**所以 GPU 路径在加载时把整份权重重整成 q4_0** ✓✓ —— **代价是 GPU 与 CPU 用的不是同一份权重** ✗✗（图会不同 ✗✗，但两边都正确 ✓✓）✓✓。
 - **CPU 跑 MOSS 不现实** ✓✓：实测 **50 分钟没出图** ✓✓（5B DiT + 9B 文本编码器全在 CPU ✓✓），进程一直占着 3.17 GB ✓✓。
 - **MOSS 在 Vulkan 上能装进显存但提交时丢设备** ✓✓：3.17 GB VRAM ✓✓ + 378 tensors ✓✓ + 加载 2.22 s ✓✓ → `vk::Queue::submit: ErrorDeviceLost` ✓✓（多半是 GPU 看门狗 ✓✓，5B DiT 在 1024×1024 的单次 dispatch 太重 ✓✓）。
 - **ggml-vulkan 的 CMake 依赖** ✓✓：`find_package(Vulkan COMPONENTS glslc)` ✓✓ + `find_package(SPIRV-Headers CONFIG)` ✓✓；Vulkan SDK 装不动（要管理员 ✓✗），就手写 `tools\apk\vulkan-cmake\VulkanConfig.cmake` ✓✓ + `SPIRV-HeadersConfig.cmake` ✓✓（带 `Vulkan::glslc` ✓✓ 与 `Vulkan::Vulkan` → `libvulkan.so` ✓✓）。
