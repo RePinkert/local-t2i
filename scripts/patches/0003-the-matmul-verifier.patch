@@ -1,0 +1,519 @@
+diff --git a/examples/CMakeLists.txt b/examples/CMakeLists.txt
+index dc8150a..20161c5 100644
+--- a/examples/CMakeLists.txt
++++ b/examples/CMakeLists.txt
+@@ -1,4 +1,5 @@
+ include_directories(${CMAKE_CURRENT_SOURCE_DIR})
+ 
+ add_subdirectory(cli)
++add_subdirectory(matmul-check)
+ add_subdirectory(server)
+diff --git a/examples/matmul-check/CMakeLists.txt b/examples/matmul-check/CMakeLists.txt
+new file mode 100644
+index 0000000..be30582
+--- /dev/null
++++ b/examples/matmul-check/CMakeLists.txt
+@@ -0,0 +1,4 @@
++set(TARGET matmul-check)
++
++add_executable(${TARGET} main.cpp)
++target_link_libraries(${TARGET} PRIVATE ggml)
+diff --git a/examples/matmul-check/main.cpp b/examples/matmul-check/main.cpp
+new file mode 100644
+index 0000000..2c27cd8
+--- /dev/null
++++ b/examples/matmul-check/main.cpp
+@@ -0,0 +1,493 @@
++#include "ggml.h"
++#include "ggml-backend.h"
++#include "ggml-cpu.h"
++
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <random>
++#include <vector>
++
++static void run(ggml_backend_t backend, const char* name, int64_t k, int64_t m, int64_t n) {
++
++    std::mt19937 gen(1234);
++    std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
++
++    std::vector<float> a_data(k * m);
++    std::vector<float> b_data(k * n);
++    for (size_t i = 0; i < a_data.size(); i++) {
++        a_data[i] = dist(gen);
++    }
++    for (size_t i = 0; i < b_data.size(); i++) {
++        b_data[i] = dist(gen);
++    }
++
++    ggml_init_params params = { ggml_tensor_overhead() * 16 + ggml_graph_overhead(), nullptr, true };
++    ggml_context* ctx = ggml_init(params);
++
++    ggml_tensor* a = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, k, m);
++    ggml_tensor* b = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, k, n);
++
++    ggml_tensor* out = ggml_mul_mat(ctx, a, b);
++    ggml_backend_buffer_t buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
++    if (buffer == nullptr) {
++        printf("%s: could not allocate on the backend\n", name);
++        ggml_free(ctx);
++        return;
++    }
++    ggml_backend_tensor_set(a, a_data.data(), 0, a_data.size() * sizeof(float));
++    ggml_backend_tensor_set(b, b_data.data(), 0, b_data.size() * sizeof(float));
++    ggml_cgraph* graph = ggml_new_graph(ctx);
++    ggml_build_forward_expand(graph, out);
++    ggml_backend_graph_compute(backend, graph);
++
++    std::vector<float> result(n * m);
++    ggml_backend_tensor_get(out, result.data(), 0, result.size() * sizeof(float));
++
++    double worst = 0.0;
++    for (size_t i = 0; i < result.size(); i++) {
++        double expected = 0.0;
++        for (int64_t j = 0; j < k; j++) {
++            expected += (double) a_data[j + i * k] * (double) b_data[j];
++        }
++        if (i < 4) {
++            printf("%s k %lld: out[%zu] = %.6f expected %.6f\n", name, (long long) k, i, result[i], expected);
++        }
++        const double diff = std::fabs(expected - (double) result[i]);
++        if (diff > worst) {
++            worst = diff;
++        }
++        printf("%s: out[%zu] = %.6f expected %.6f\n", name, i, result[i], expected);
++    }
++    printf("%s: worst absolute difference %.6f\n", name, worst);
++
++    ggml_backend_buffer_free(buffer);
++    ggml_free(ctx);
++}
++
++static std::vector<float> cpu_conv_values;
++
++static void run_conv(ggml_backend_t backend, const char* name, bool f32_im2col) {
++    const int64_t channels = 8;
++    const int64_t size = 8;
++    const int64_t kernel = 3;
++
++    std::mt19937 gen(4321);
++    std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
++
++    std::vector<float> weight_data(channels * channels * kernel * kernel);
++    std::vector<float> input_data(size * size * channels);
++    for (size_t i = 0; i < weight_data.size(); i++) {
++        weight_data[i] = dist(gen);
++    }
++    for (size_t i = 0; i < input_data.size(); i++) {
++        input_data[i] = dist(gen);
++    }
++
++    ggml_init_params params = { ggml_tensor_overhead() * 16 + ggml_graph_overhead(), nullptr, true };
++    ggml_context* ctx = ggml_init(params);
++
++    ggml_tensor* weight = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, kernel, kernel, channels, channels);
++    ggml_tensor* input = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, size, size, channels, 1);
++    ggml_tensor* out = ggml_conv_2d(ctx, weight, input, 1, 1, 1, 1, 1, 1);
++    if (f32_im2col) {
++        out = ggml_conv_2d(ctx, weight, input, 1, 1, 1, 1, 1, 1);
++    }
++
++    ggml_backend_buffer_t buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
++    if (buffer == nullptr) {
++        printf("%s conv: could not allocate on the backend\n", name);
++        ggml_free(ctx);
++        return;
++    }
++    ggml_backend_tensor_set(weight, weight_data.data(), 0, weight_data.size() * sizeof(float));
++    ggml_backend_tensor_set(input, input_data.data(), 0, input_data.size() * sizeof(float));
++
++    ggml_cgraph* graph = ggml_new_graph(ctx);
++    ggml_build_forward_expand(graph, out);
++    ggml_backend_graph_compute(backend, graph);
++
++    std::vector<float> result(ggml_nelements(out));
++    ggml_backend_tensor_get(out, result.data(), 0, result.size() * sizeof(float));
++
++    const size_t count = result.size();
++    printf("%s conv: first values %.6f %.6f %.6f %.6f sum %.6f\n",
++           name, result[0], result[1], result[2], result[3],
++           [&] { double s = 0.0; for (float v : result) s += v; return s; }());
++
++    ggml_backend_buffer_free(buffer);
++    ggml_free(ctx);
++    if (backend != nullptr && name[0] == 'c') {
++        cpu_conv_values.assign(result.begin(), result.end());
++    }
++    if (backend != nullptr && name[0] == 'v') {
++        double worst = 0.0;
++        for (size_t i = 0; i < count && i < cpu_conv_values.size(); i++) {
++            const double diff = std::fabs((double) cpu_conv_values[i] - (double) result[i]);
++            if (diff > worst) {
++                worst = diff;
++            }
++        }
++        printf("vulkan conv against the cpu: worst absolute difference %.6f\n", worst);
++    }
++}
++
++static void run_chain(ggml_backend_t backend, const char* name) {
++    const int64_t n = 1024;
++
++    std::mt19937 gen(99);
++    std::uniform_real_distribution<float> dist(-2.0f, 2.0f);
++
++    std::vector<float> a_data(n);
++    std::vector<float> b_data(n);
++    for (size_t i = 0; i < a_data.size(); i++) {
++        a_data[i] = dist(gen);
++    }
++    for (size_t i = 0; i < b_data.size(); i++) {
++        b_data[i] = dist(gen);
++    }
++
++    ggml_init_params params = { ggml_tensor_overhead() * 32 + ggml_graph_overhead(), nullptr, true };
++    ggml_context* ctx = ggml_init(params);
++
++    ggml_tensor* a = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, n);
++    ggml_tensor* b = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, n);
++
++    ggml_tensor* sum = ggml_add(ctx, a, b);
++    ggml_tensor* scaled = ggml_scale(ctx, sum, 0.5f);
++    ggml_tensor* activated = ggml_silu(ctx, scaled);
++    ggml_tensor* normalized = ggml_norm(ctx, activated, 1e-5f);
++
++    ggml_backend_buffer_t buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
++    if (buffer == nullptr) {
++        printf("%s chain: could not allocate on the backend\n", name);
++        ggml_free(ctx);
++        return;
++    }
++    ggml_backend_tensor_set(a, a_data.data(), 0, a_data.size() * sizeof(float));
++    ggml_backend_tensor_set(b, b_data.data(), 0, b_data.size() * sizeof(float));
++
++    ggml_cgraph* graph = ggml_new_graph(ctx);
++    ggml_build_forward_expand(graph, normalized);
++    ggml_backend_graph_compute(backend, graph);
++
++    std::vector<float> result(n);
++    ggml_backend_tensor_get(normalized, result.data(), 0, result.size() * sizeof(float));
++
++    double worst = 0.0;
++    double sum_expected = 0.0;
++    for (size_t i = 0; i < n; i++) {
++        const float value = (a_data[i] + b_data[i]) * 0.5f;
++        const float silu = value / (1.0f + std::exp(-value));
++        sum_expected += silu;
++    }
++    const double mean = sum_expected / (double) n;
++    double variance = 0.0;
++    for (size_t i = 0; i < n; i++) {
++        const float value = (a_data[i] + b_data[i]) * 0.5f;
++        const float silu = value / (1.0f + std::exp(-value));
++        variance += (double) (silu - mean) * (double) (silu - mean);
++    }
++    const double expected_norm = 1.0 / std::sqrt(variance / (double) n + 1e-5f);
++    for (size_t i = 0; i < n; i++) {
++        const float value = (a_data[i] + b_data[i]) * 0.5f;
++        const float silu = value / (1.0f + std::exp(-value));
++        const double expected = silu * expected_norm;
++        const double diff = std::fabs(expected - (double) result[i]);
++        if (diff > worst) {
++            worst = diff;
++        }
++    }
++    printf("%s chain: worst absolute difference %.6f\n", name, worst);
++
++    ggml_backend_buffer_free(buffer);
++    ggml_free(ctx);
++}
++
++static void run_softmax(ggml_backend_t backend, const char* name) {
++    const int64_t rows = 8;
++    const int64_t cols = 512;
++
++    std::mt19937 gen(7);
++    std::uniform_real_distribution<float> dist(-8.0f, 8.0f);
++
++    std::vector<float> data(rows * cols);
++    for (size_t i = 0; i < data.size(); i++) {
++        data[i] = dist(gen);
++    }
++
++    ggml_init_params params = { ggml_tensor_overhead() * 32 + ggml_graph_overhead(), nullptr, true };
++    ggml_context* ctx = ggml_init(params);
++
++    ggml_tensor* input = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, cols, rows);
++    ggml_tensor* out = ggml_soft_max(ctx, input);
++
++    ggml_backend_buffer_t buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
++    if (buffer == nullptr) {
++        printf("%s softmax: could not allocate on the backend\n", name);
++        ggml_free(ctx);
++        return;
++    }
++    ggml_backend_tensor_set(input, data.data(), 0, data.size() * sizeof(float));
++
++    ggml_cgraph* graph = ggml_new_graph(ctx);
++    ggml_build_forward_expand(graph, out);
++    ggml_backend_graph_compute(backend, graph);
++
++    std::vector<float> result(rows * cols);
++    ggml_backend_tensor_get(out, result.data(), 0, result.size() * sizeof(float));
++
++    double worst = 0.0;
++    for (int64_t r = 0; r < rows; r++) {
++        double high = data[r * cols];
++        for (int64_t c = 0; c < cols; c++) {
++            high = data[r * cols + c] > high ? data[r * cols + c] : high;
++        }
++        double total = 0.0;
++        for (int64_t c = 0; c < cols; c++) {
++            total += std::exp((double) (data[r * cols + c] - high));
++        }
++        for (int64_t c = 0; c < cols; c++) {
++            const double expected = std::exp((double) (data[r * cols + c] - high)) / total;
++            const double diff = std::fabs(expected - (double) result[r * cols + c]);
++            if (diff > worst) {
++                worst = diff;
++            }
++        }
++    }
++    printf("%s softmax: worst absolute difference %.6f\n", name, worst);
++
++    ggml_backend_buffer_free(buffer);
++    ggml_free(ctx);
++}
++
++static void run_f16_weights(ggml_backend_t backend, const char* name, int64_t n_cols) {
++    const int64_t k = 256;
++    const int64_t m = 4;
++    const int64_t n = n_cols;
++
++    std::mt19937 gen(77);
++    std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
++
++    std::vector<float> weights(k * m);
++    std::vector<float> b_data(k * n);
++    for (size_t i = 0; i < weights.size(); i++) {
++        weights[i] = dist(gen);
++    }
++    for (size_t i = 0; i < b_data.size(); i++) {
++        b_data[i] = dist(gen);
++    }
++
++    ggml_init_params params = { ggml_tensor_overhead() * 32 + ggml_graph_overhead(), nullptr, true };
++    ggml_context* ctx = ggml_init(params);
++
++    ggml_tensor* a = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, k, m);
++    ggml_tensor* b = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, k, n);
++    ggml_tensor* out = ggml_mul_mat(ctx, a, b);
++
++    ggml_backend_buffer_t buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
++    if (buffer == nullptr) {
++        printf("%s f16w: could not allocate on the backend\n", name);
++        ggml_free(ctx);
++        return;
++    }
++    std::vector<ggml_fp16_t> half(weights.size());
++    ggml_fp32_to_fp16_row(weights.data(), half.data(), (int) weights.size());
++    ggml_backend_tensor_set(a, half.data(), 0, half.size() * sizeof(ggml_fp16_t));
++    ggml_backend_tensor_set(b, b_data.data(), 0, b_data.size() * sizeof(float));
++
++    ggml_cgraph* graph = ggml_new_graph(ctx);
++    ggml_build_forward_expand(graph, out);
++    ggml_backend_graph_compute(backend, graph);
++
++    std::vector<float> result(n * m);
++    ggml_backend_tensor_get(out, result.data(), 0, result.size() * sizeof(float));
++
++    double worst = 0.0;
++    for (int64_t row = 0; row < m; row++) {
++        for (int64_t col = 0; col < n; col++) {
++            double expected = 0.0;
++            for (int64_t j = 0; j < k; j++) {
++                expected += (double) ggml_fp16_to_fp32(ggml_fp32_to_fp16(weights[j + row * k])) * (double) b_data[j + col * k];
++            }
++            const size_t index = (size_t) (col * m + row);
++            const double diff = std::fabs(expected - (double) result[index]);
++            if (diff > worst) {
++                worst = diff;
++            }
++        }
++    }
++    printf("%s f16 weights with f32 activations: worst absolute difference %.6f\n", name, worst);
++
++    ggml_backend_buffer_free(buffer);
++    ggml_free(ctx);
++}
++
++static void run_quant(ggml_backend_t backend, const char* name, ggml_type type, int64_t n_cols = 1, bool f16_act = false) {
++    const int64_t k = 256;
++    const int64_t m = 4;
++    const int64_t n = n_cols;
++    const int64_t block = ggml_blck_size(type);
++
++    std::mt19937 gen(31);
++    std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
++
++    std::vector<float> weights(k * m);
++    std::vector<float> b_data(k * n);
++    for (size_t i = 0; i < weights.size(); i++) {
++        weights[i] = dist(gen);
++    }
++    for (size_t i = 0; i < b_data.size(); i++) {
++        b_data[i] = dist(gen);
++    }
++
++    ggml_init_params params = { ggml_tensor_overhead() * 32 + ggml_graph_overhead(), nullptr, true };
++    ggml_context* ctx = ggml_init(params);
++
++    ggml_tensor* a = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, k, m);
++    ggml_tensor* b = ggml_new_tensor_2d(ctx, f16_act ? GGML_TYPE_F16 : GGML_TYPE_F32, k, n);
++    ggml_tensor* a_quant = ggml_new_tensor_2d(ctx, type, k, m);
++    ggml_tensor* out = ggml_mul_mat(ctx, a_quant, b);
++
++    ggml_backend_buffer_t buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
++    if (buffer == nullptr) {
++        printf("%s quant: could not allocate on the backend\n", name);
++        ggml_free(ctx);
++        return;
++    }
++    ggml_backend_tensor_set(a, weights.data(), 0, weights.size() * sizeof(float));
++    if (f16_act) {
++        std::vector<ggml_fp16_t> half(b_data.size());
++        ggml_fp32_to_fp16_row(b_data.data(), half.data(), (int) b_data.size());
++        ggml_backend_tensor_set(b, half.data(), 0, half.size() * sizeof(ggml_fp16_t));
++    } else {
++        ggml_backend_tensor_set(b, b_data.data(), 0, b_data.size() * sizeof(float));
++    }
++
++    std::vector<uint8_t> quantized(ggml_nbytes(a_quant));
++    const int64_t rows = m;
++    ggml_quantize_chunk(type, weights.data(), quantized.data(), 0, rows, k, nullptr);
++    ggml_backend_tensor_set(a_quant, quantized.data(), 0, quantized.size());
++
++    ggml_cgraph* graph = ggml_new_graph(ctx);
++    ggml_build_forward_expand(graph, out);
++    ggml_backend_graph_compute(backend, graph);
++
++    std::vector<float> result(n * m);
++    ggml_backend_tensor_get(out, result.data(), 0, result.size() * sizeof(float));
++
++    std::vector<float> dequantized(weights.size());
++    const auto traits = ggml_get_type_traits(type);
++    traits->to_float(quantized.data(), dequantized.data(), (int) weights.size());
++
++    double worst = 0.0;
++    double ratio_min = 1e30;
++    double ratio_max = -1e30;
++    double first_expected[4] = {0, 0, 0, 0};
++    for (int64_t row = 0; row < m; row++) {
++        for (int64_t col = 0; col < n; col++) {
++            double expected = 0.0;
++            for (int64_t j = 0; j < k; j++) {
++                expected += (double) dequantized[j + row * k] * (double) ggml_fp16_to_fp32(ggml_fp32_to_fp16(b_data[j + col * k]));
++            }
++            const size_t index = (size_t) (col * m + row);
++            const double diff = std::fabs(expected - (double) result[index]);
++            if (diff > worst) {
++                worst = diff;
++            }
++            if (index < 4) {
++                first_expected[index] = expected;
++            }
++            if (std::fabs(expected) > 1e-3) {
++                const double ratio = (double) result[index] / expected;
++                if (ratio < ratio_min) ratio_min = ratio;
++                if (ratio > ratio_max) ratio_max = ratio;
++            }
++        }
++    }
++    printf("%s quant %s act %s: worst absolute difference %.6f\n", name, ggml_type_name(type), f16_act ? "f16" : "f32", worst);
++    printf("%s quant %s act %s: ratio range %.6f %.6f\n", name, ggml_type_name(type), f16_act ? "f16" : "f32", ratio_min, ratio_max);
++    for (size_t i = 0; i < 4; i++) {
++        printf("%s quant %s: out[%zu] = %.6f expected %.6f\n", name, ggml_type_name(type), i, result[i], first_expected[i]);
++    }
++
++    ggml_backend_buffer_free(buffer);
++    ggml_free(ctx);
++}
++
++static void run_transpose(ggml_backend_t backend, const char* name) {
++    const int64_t rows = 64;
++    const int64_t cols = 128;
++
++    std::mt19937 gen(17);
++    std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
++
++    std::vector<float> data(rows * cols);
++    for (size_t i = 0; i < data.size(); i++) {
++        data[i] = dist(gen);
++    }
++
++    ggml_init_params params = { ggml_tensor_overhead() * 32 + ggml_graph_overhead(), nullptr, true };
++    ggml_context* ctx = ggml_init(params);
++
++    ggml_tensor* input = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, cols, rows);
++    ggml_tensor* flipped = ggml_transpose(ctx, input);
++    ggml_tensor* out = ggml_cont(ctx, flipped);
++
++    ggml_backend_buffer_t buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
++    if (buffer == nullptr) {
++        printf("%s transpose: could not allocate on the backend\n", name);
++        ggml_free(ctx);
++        return;
++    }
++    ggml_backend_tensor_set(input, data.data(), 0, data.size() * sizeof(float));
++
++    ggml_cgraph* graph = ggml_new_graph(ctx);
++    ggml_build_forward_expand(graph, out);
++    ggml_backend_graph_compute(backend, graph);
++
++    std::vector<float> result(rows * cols);
++    ggml_backend_tensor_get(out, result.data(), 0, result.size() * sizeof(float));
++
++    double worst = 0.0;
++    for (int64_t r = 0; r < rows; r++) {
++        for (int64_t c = 0; c < cols; c++) {
++            const double expected = data[c * rows + r];
++            const double diff = std::fabs(expected - (double) result[c * rows + r]);
++            if (diff > worst) {
++                worst = diff;
++            }
++        }
++    }
++    printf("%s transpose: worst absolute difference %.6f\n", name, worst);
++
++    ggml_backend_buffer_free(buffer);
++    ggml_free(ctx);
++}
++
++int main() {
++    ggml_backend_t cpu = ggml_backend_cpu_init();
++    run_chain(cpu, "cpu");
++    run_softmax(cpu, "cpu");
++    run_quant(cpu, "cpu", GGML_TYPE_Q8_0, 64);
++    run_quant(cpu, "cpu", GGML_TYPE_Q4_0, 64);
++    run_f16_weights(cpu, "cpu", 64);
++    run_transpose(cpu, "cpu");
++    ggml_backend_free(cpu);
++
++    ggml_backend_t vk = ggml_backend_init_by_name("Vulkan0", nullptr);
++    if (vk == nullptr) {
++        printf("no vulkan backend\n");
++        return 1;
++    }
++    run_chain(vk, "vulkan");
++    run_softmax(vk, "vulkan");
++    run_quant(vk, "vulkan", GGML_TYPE_Q8_0, 64);
++    run_quant(vk, "vulkan", GGML_TYPE_Q4_0, 64);
++    run_quant(vk, "vulkan", GGML_TYPE_Q8_0, 64, true);
++    run_quant(vk, "vulkan", GGML_TYPE_Q4_0, 64, true);
++    run_f16_weights(vk, "vulkan", 64);
++    run_transpose(vk, "vulkan");
++    ggml_backend_free(vk);
++    return 0;
++}

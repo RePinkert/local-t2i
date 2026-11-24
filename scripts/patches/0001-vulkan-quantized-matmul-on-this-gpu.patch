@@ -91,6 +91,58 @@ index 47318cd2..1cea5918 100644
      GGML_ASSERT(dmmv != nullptr);
  
      const uint64_t x_ne = ggml_nelements(src0);
+diff --git a/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp b/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+index 00304e51..338420cd 100644
+--- a/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
++++ b/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+@@ -664,17 +664,38 @@ void matmul_shaders(bool fp16, MatMulIdType matmul_id_type, bool coopmat, bool c
+ 
+     // Quant shader: one SPIR-V for all quant types, selected via MmTypeA spec constant
+     {
+-        const std::map<std::string, std::string> quant_float_type_dict = {
+-            {"FLOAT_TYPE",   FLOAT_TYPE(1, "q4_0")},
+-            {"FLOAT_TYPEV2", FLOAT_TYPE(2, "q4_0")},
+-            {"FLOAT_TYPEV4", FLOAT_TYPE(4, "q4_0")},
+-            {"FLOAT_TYPEV8", FLOAT_TYPE(8, "q4_0")},
+-        };
+-
+-        string_to_spv(shader_name + "_quant_f16" + dot2_sfx, source_name, merge_maps(merge_maps(base_dict, quant_float_type_dict), {{"MULMAT_QUANT", "1"}, {"LOAD_VEC_B", load_vec}, {"B_TYPE", aligned_b_type_f16}, {"B_TYPE_SCALAR", "float16_t"}, {"B_TYPEV4", "f16vec4"}, {"D_TYPE", "float"}}), fp16, coopmat, coopmat2, f16acc);
++        std::map<std::string, std::string> quant_defines_f16 = base_dict;
++        quant_defines_f16["FLOAT16"] = "1";
++        quant_defines_f16["FLOAT_TYPE"] = "float16_t";
++        quant_defines_f16["FLOAT_TYPEV2"] = "f16vec2";
++        quant_defines_f16["FLOAT_TYPEV4"] = "f16vec4";
++        quant_defines_f16["FLOAT_TYPEV8"] = "f16vec8";
++        quant_defines_f16["LOAD_VEC_A"] = "8";
++        quant_defines_f16["LOAD_VEC_B"] = "4";
++        quant_defines_f16["B_TYPE"] = "f16vec4";
++        quant_defines_f16["B_TYPE_SCALAR"] = "float16_t";
++        quant_defines_f16["B_TYPEV4"] = "f16vec4";
++        quant_defines_f16["D_TYPE"] = "float";
++        quant_defines_f16["MULMAT_QUANT"] = "1";
++
++        std::map<std::string, std::string> quant_defines_f32 = base_dict;
++        quant_defines_f32.erase("FLOAT16");
++        quant_defines_f32["FLOAT_TYPE"] = "float";
++        quant_defines_f32["FLOAT_TYPEV2"] = "vec2";
++        quant_defines_f32["FLOAT_TYPEV4"] = "vec4";
++        quant_defines_f32["FLOAT_TYPEV8"] = "f16vec8";
++        quant_defines_f32["LOAD_VEC_A"] = "4";
++        quant_defines_f32["LOAD_VEC_B"] = "4";
++        quant_defines_f32["B_TYPE"] = "vec4";
++        quant_defines_f32["B_TYPE_SCALAR"] = "float";
++        quant_defines_f32["B_TYPEV4"] = "vec4";
++        quant_defines_f32["D_TYPE"] = "float";
++        quant_defines_f32["MULMAT_QUANT"] = "1";
++
++        string_to_spv(shader_name + "_quant_f16" + dot2_sfx, source_name, quant_defines_f16, fp16, coopmat, coopmat2, f16acc);
+ 
+         if (!coopmat2) {
+-            string_to_spv(shader_name + "_quant_f32" + dot2_sfx, source_name, merge_maps(merge_maps(base_dict, quant_float_type_dict), {{"MULMAT_QUANT", "1"}, {"LOAD_VEC_B", load_vec}, {"B_TYPE", aligned_b_type_f32}, {"B_TYPE_SCALAR", "float"}, {"B_TYPEV4", "vec4"}, {"D_TYPE", "float"}}), fp16, coopmat, coopmat2, f16acc);
++            string_to_spv(shader_name + "_quant_f32" + dot2_sfx, source_name, quant_defines_f32, fp16, coopmat, coopmat2, f16acc);
+         }
+     }
+ }
 diff --git a/src/ggml.c b/src/ggml.c
 index d2e77fe3..11bce4e7 100644
 --- a/src/ggml.c
