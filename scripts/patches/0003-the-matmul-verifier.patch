@@ -20,10 +20,10 @@ index 0000000..be30582
 +target_link_libraries(${TARGET} PRIVATE ggml)
 diff --git a/examples/matmul-check/main.cpp b/examples/matmul-check/main.cpp
 new file mode 100644
-index 0000000..6f9085e
+index 0000000..3d984a8
 --- /dev/null
 +++ b/examples/matmul-check/main.cpp
-@@ -0,0 +1,592 @@
+@@ -0,0 +1,607 @@
 +#include "ggml.h"
 +#include "ggml-backend.h"
 +#include "ggml-cpu.h"
@@ -33,6 +33,7 @@ index 0000000..6f9085e
 +#include <cstdio>
 +#include <cstdlib>
 +#include <random>
++#include <string>
 +#include <vector>
 +
 +static void run(ggml_backend_t backend, const char* name, int64_t k, int64_t m, int64_t n) {
@@ -540,13 +541,22 @@ index 0000000..6f9085e
 +        total += ggml_nbytes(walk);
 +    }
 +    fprintf(stderr, "timing-alloc %s total=%zu\n", name, total);
-+    ggml_backend_buffer_t buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
-+    fprintf(stderr, "timing-alloc-done %s\n", name);
-+    if (buffer == nullptr) {
-+        printf("timing %s %s: could not allocate on the backend\n", name, ggml_type_name(type));
-+        ggml_free(ctx);
-+        return;
++    ggml_backend_buffer_t buffers[8];
++    int buffer_count = 0;
++    for (ggml_tensor* walk = ggml_get_first_tensor(ctx); walk != nullptr; walk = ggml_get_next_tensor(ctx, walk)) {
++        ggml_backend_buffer_t one = ggml_backend_buft_alloc_buffer(ggml_backend_get_default_buffer_type(backend), ggml_nbytes(walk));
++        fprintf(stderr, "timing-buffer %s %zu\n", name, ggml_nbytes(walk));
++        if (one == nullptr) {
++            printf("timing %s %s: could not allocate on the backend\n", name, ggml_type_name(type));
++            ggml_free(ctx);
++            return;
++        }
++        ggml_backend_buffer_init_tensor(one, walk);
++        walk->buffer = one;
++        walk->data = ggml_backend_buffer_get_base(one);
++        buffers[buffer_count++] = one;
 +    }
++    fprintf(stderr, "timing-alloc-done %s\n", name);
 +    fprintf(stderr, "timing-alloc %s\n", name);
 +
 +    ggml_backend_tensor_set(b, b_data.data(), 0, b_data.size() * sizeof(float));
@@ -575,12 +585,25 @@ index 0000000..6f9085e
 +    const double gflops = 2.0 * (double) k * (double) m * (double) n / (ms * 1e6);
 +    printf("timing %s %s: k=%lld m=%lld n=%lld %.1f ms %.1f gflops\n", name, ggml_type_name(type), (long long) k, (long long) m, (long long) n, ms, gflops);
 +
++    for (int i = 0; i < buffer_count; i++) {
++        ggml_backend_buffer_free(buffers[i]);
++    }
 +    ggml_free(ctx);
 +}
 +
-+int main() {
++int main(int argc, char** argv) {
 +    setvbuf(stdout, nullptr, _IONBF, 0);
 +    ggml_backend_t cpu = ggml_backend_cpu_init();
++    ggml_backend_t vk = ggml_backend_init_by_name("Vulkan0", nullptr);
++    if (argc > 1 && std::string(argv[1]) == "timing") {
++        run_timing(cpu, "cpu", GGML_TYPE_Q4_0, 3072, 3072, 256);
++        run_timing(cpu, "cpu", GGML_TYPE_Q4_K, 3072, 3072, 256);
++        run_timing(vk, "vulkan", GGML_TYPE_Q4_0, 3072, 3072, 256);
++        run_timing(vk, "vulkan", GGML_TYPE_Q4_K, 3072, 3072, 256);
++        run_timing(cpu, "cpu", GGML_TYPE_F32, 3072, 3072, 256);
++        run_timing(vk, "vulkan", GGML_TYPE_F32, 3072, 3072, 256);
++        return 0;
++    }
 +    run_chain(cpu, "cpu");
 +    run_softmax(cpu, "cpu");
 +    run_quant(cpu, "cpu", GGML_TYPE_Q8_0, 64);
@@ -589,14 +612,6 @@ index 0000000..6f9085e
 +    run_transpose(cpu, "cpu");
 +    ggml_backend_free(cpu);
 +
-+    ggml_backend_t vk = ggml_backend_init_by_name("Vulkan0", nullptr);
-+
-+    run_timing(cpu, "cpu", GGML_TYPE_Q4_0, 3072, 3072, 256);
-+    run_timing(cpu, "cpu", GGML_TYPE_Q4_K, 3072, 3072, 256);
-+    run_timing(vk, "vulkan", GGML_TYPE_Q4_0, 3072, 3072, 256);
-+    run_timing(vk, "vulkan", GGML_TYPE_Q4_K, 3072, 3072, 256);
-+    run_timing(cpu, "cpu", GGML_TYPE_F32, 3072, 3072, 256);
-+    run_timing(vk, "vulkan", GGML_TYPE_F32, 3072, 3072, 256);
 +    if (vk == nullptr) {
 +        printf("no vulkan backend\n");
 +        return 1;

@@ -177,6 +177,9 @@
 - **像素契约的对照要旗子对齐** ✓✓：同权重同 seed 下 GPU（`--lora-apply-mode immediately --conv-direct off`）vs CPU（默认 auto LoRA）**MAE 0.094、PSNR 17.4 dB 超容差** ✗✗ —— **LoRA 合并进 q4_0 权重 vs 运行时叠加本来就不同图** ✓✓；而**把 GPU 专属 flag 原样给 CPU 会直接 abort** ✗✗（`--conv-direct off`/`--lora-apply-mode immediately` 在 CPU 路径不安全 ✓✓）。**对照要一边减旗一边加旗** ✓✓。
 - **`unpack8` 整仓清掉后 vec-col 变对，但 q8_0 的 matvec 管线仍然建不出来** ✓✓✗✗：**「q8_0 matvec 管线建不出来」的根因仍是谜** ✗✗ —— 138 处裸 `unpack8` 全换成 `mm_unpack8` 后 vec col 数值正确（9.394 对 9.393 ✓✓），**但那是因为 matvec 建不出来时静默回退 matmul，而 matmul 已经修对了** ✗✗✓✓ —— **两条路都对就分不出谁在算** ✗✗✗。**探针要先跑 timing 块再跑 vec-col**（管线建不出会抛 `vk::UnknownError` 直接终止 ✓✓）。**te=Vulkan0 的图和 CPU 明显不同** ✗✗（MAE 0.38）—— **TE 在 GPU 上的 embedding 与 CPU 不一致** ✗✗，**MOSS/图像契约的对照一律 te=cpu** ✓✓（te=cpu 时 GPU 图与 CPU 图 PSNR 37.3 dB 过契约 ✓✓）。
 - **基准要交叉测，CPU 基线会漂** ✓✓：同一台机器同一天，SD1.5 512/4 的 CPU 墙钟从 43.8 s 漂到 63.5 s ✗✗（机器状态/热漂移 ✓✓）。**GPU 与 CPU 必须交替各跑两轮** ✓✓ —— 交叉测的结果：**GPU（量化直通）47.0/48.1 s vs CPU 59.9/60.8 s —— GPU 快 21%** ✓✓✓（dequant 路线 39.9/41.8 s 更快但目标要摆脱它 ✓✓）。**MOSS 256/4 GPU（dequant 最快配置）218.5 s vs CPU 187.2 s ✗✗**；**MOSS 512/4 量化直通第三步 device lost** ✗✗（每步 ~285 s）✓✓。
+- **内核级计时把 MOSS 输的原因钉死了** ✓✓✓（`matmul-check timing` ✓✓，MOSS 形状 k=m=3072、n=256）：**q4_0/q4_K 的 Vulkan 内核 64~67 GFLOPS < CPU 94~102 GFLOPS** ✗✗，**而 f32 的 Vulkan 内核 132 GFLOPS = CPU 的两倍** ✓✓ —— **GPU 硬件赢，输在量化内核（shmem 逐 tile LUT 反量化只有自家 f32 内核一半速度）** ✓✓。SD1.5 赢是因为 im2col 的 matmul 形状（n=4096+ 空间维）喂得饱 tile 并行 ✓✓。**要赢 MOSS 就得量化内核提速一倍** ✓✓。
+- **`ggml_backend_alloc_ctx_tensors` 在 12 MB 级张量上 SIGBUS** ✗✗：元数据走查正常（total 11.6 MB ✓✓）、同进程 37 MB `std::vector` 无恙 ✓✓、**逐张量 `ggml_backend_buft_alloc_buffer` + 手工挂 `buffer`/`data` 就正常** ✓✓ —— 崩在多张量 plan 分配路径（`ggml_backend_buft_alloc_buffer_n`）里 ✓✓。**探针绕开它** ✓✓（`matmul-check timing` 模式 ✓✓）；探针要 `setvbuf(_IONBF)` 否则崩溃丢光 stdout ✓✓；**push 后必须 chmod 755** ✓✓。
+
 
 
 
