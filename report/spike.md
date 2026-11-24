@@ -391,3 +391,31 @@ MOSS 仍然强制走 CPU：GPU 上 164 s，CPU 上 159 s，一样快，而 GPU �
 另一组数字：SD1.5 512/4 步 GPU 76 s vs CPU 51 s；MOSS 256/4 步 GPU 164 s vs CPU 159 s。
 
 结论：GPU 路径是对的（与 CPU 位级一致），但不快。要绕开坏掉的量化 matmul 只能靠每次反量化（`GGML_VK_FORCE_DEQUANT_MMQ=1`），这份开销把 GPU 的算力优势吃掉了。要让 GPU 真正赢，就得把量化 matmul 修好——下一步已经知道是哪里（`mul_mm.comp` 里的 `MmTypeA` spec constant）。
+
+### 量化 matmul 的数值错误：类型钉死修不动它（2026-11-24）
+
+把量化着色器的三样类型（FLOAT_TYPE*、B_TYPE、LOAD_VEC_B）钉死、f16 累加变体补回 FLOAT16、dot2 变体换 f16 类型、生成器的 stderr 死锁修好，整包重新编译、matmul-check 重推真机——**「量化权重 × f32 激活」的误差逐位没变**：
+
+| 组合 | 修复前 | 修复后 | NO_F16ACC | 关 dot2 |
+| --- | --- | --- | --- | --- |
+| q8_0 × f32 激活 | 42.97（ratio −286~+93） | **42.970928（−286.08~+93.39）** | 42.99 | 42.97 |
+| q4_0 × f32 激活 | 15.39（ratio −348~+716） | **15.394183（−348.34~+716.02）** | 15.39 | 15.39 |
+| q8_0 × f16 激活（走 MMVQ） | 0.053 | 0.053331 | — | — |
+| q4_0 × f16 激活（走 MMVQ） | 0.062 | 0.061591 | — | — |
+| f16 权重 × f32 激活 | 0.048 | 0.048072 | — | — |
+
+逐位不变意味着执行的算术没变：**「同名 SPIR-V 被 fp16 趟覆盖」不是数值错误的原因**（它是个真实的构建隐患，但修完数值不动）。
+
+**逐行审过、确认是对的**（不是嫌疑）：
+
+- 反量化字节序：Q4_0 的 `unpack8(vui & 0x0F0F0F0F)` 拿到的是每个字节的低 nibble —— ggml 的 Q4_0 布局就是**字节 j 的低 nibble 是元素 j、高 nibble 是元素 j+16**（半块拆分），所以运行时分支把偶数元素存 `k_pair`、上半块存 `k_pair+8` **是对的**（对照 `dequantize_row_q4_0` 的 `y[i*qk + j]` / `y[i*qk + j + qk/2]`）。Q8_0 逐字节连续，`k_pair = row*4/2` 也对。
+- shmem 槽位约定：槽 s = k 的 (2s, 2s+1)；load_b 逐段验证 ✓，A 的 Q4_0/Q5_0/Q8_0 分支全部符合 ✓。
+- spec 常量：`ggml_vk_mul_mm_spec_quant` 按 ID 0..12 顺序推（warptile 11 个 + ALIGNED + MmTypeA）✓；BK=32（warptile 第 4 位）✓，量化分支的 +8 槽不越界 ✓。
+- C++ 分发：`ggml_vk_matmul` 的 `stride_a = ne10`（元素）✓、A 缓冲原样绑定（`x_range = ggml_nbytes`）✓、n=64 整 tile、k=256 整 8 块 ✓。
+
+**还剩下的嫌疑**：
+
+1. **驱动把 `switch (MmTypeA)` 编错**（spec constant 分支选错类型）——matvec 每类型一个 SPIR-V 是准的，matmul 全靠这一个 switch。
+2. 着色器里还没审到的角落（输出回写、split-k 归约与量化路径的组合）。
+
+**下一步**：让 matmul 的量化路径也按类型各生成一个 SPIR-V（`DATA_A_Q4_0` 编译期分支，像 matvec 那样）——没有 spec constant 可选错；编译期分支的反量化已经在 matvec 上被证明是对的。这一步做完若数值对了，GPU 路径就能摘掉 `GGML_VK_FORCE_DEQUANT_MMQ`，三组基准再跑。
