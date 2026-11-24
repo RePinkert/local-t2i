@@ -1,5 +1,5 @@
 diff --git a/src/ggml-vulkan/ggml-vulkan.cpp b/src/ggml-vulkan/ggml-vulkan.cpp
-index 47318cd2..4e37198b 100644
+index 47318cd2..b1fe7f01 100644
 --- a/src/ggml-vulkan/ggml-vulkan.cpp
 +++ b/src/ggml-vulkan/ggml-vulkan.cpp
 @@ -2407,6 +2407,54 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
@@ -128,7 +128,7 @@ index 47318cd2..4e37198b 100644
  
 -    const bool qx_needs_dequant = mmp_map == nullptr || x_non_contig;
 +    static const bool force_dequant = getenv("GGML_VK_FORCE_DEQUANT_MMQ") != nullptr;
-+    const bool qx_needs_dequant = mmp_map == nullptr || x_non_contig || force_dequant;
++    const bool qx_needs_dequant = mmp_map == nullptr || x_non_contig || (force_dequant && ggml_is_quantized(src0->type));
      const bool qy_needs_dequant = y_needs_reformat;
  
 +    {
@@ -174,6 +174,760 @@ index 47318cd2..4e37198b 100644
      GGML_ASSERT(dmmv != nullptr);
  
      const uint64_t x_ne = ggml_nelements(src0);
+diff --git a/src/ggml-vulkan/vulkan-shaders/dequant_funcs.glsl b/src/ggml-vulkan/vulkan-shaders/dequant_funcs.glsl
+index 911ceac2..fcb2b92e 100644
+--- a/src/ggml-vulkan/vulkan-shaders/dequant_funcs.glsl
++++ b/src/ggml-vulkan/vulkan-shaders/dequant_funcs.glsl
+@@ -121,8 +121,8 @@ vec2 dequantize(uint ib, uint iqs, uint a_offset) {
+     return vec2(int(data_a[a_offset + ib].qs[iqs]), int(data_a[a_offset + ib].qs[iqs + 1]));
+ }
+ vec4 dequantize4(uint ib, uint iqs, uint a_offset) {
+-    const i8vec2 v0 = unpack8(int32_t(data_a_packed16[a_offset + ib].qs[iqs/2])).xy; // vec4 used due to #12147
+-    const i8vec2 v1 = unpack8(int32_t(data_a_packed16[a_offset + ib].qs[iqs/2 + 1])).xy;
++    const i8vec2 v0 = mm_unpack8(int32_t(data_a_packed16[a_offset + ib].qs[iqs/2])).xy; // vec4 used due to #12147
++    const i8vec2 v1 = mm_unpack8(int32_t(data_a_packed16[a_offset + ib].qs[iqs/2 + 1])).xy;
+     return vec4(v0.x, v0.y, v1.x, v1.y);
+ }
+ #endif
+@@ -245,7 +245,7 @@ vec2 dequantize(uint ib, uint iqs, uint a_offset) {
+     // Add parity bit
+     const uint sign8 = sign7 | (bitCount(sign7) << 7);
+     const uint sign = sign8 >> (iqs % 8);
+-    const u8vec4 grid = unpack8(iq2xxs_grid[qs][(iqs % 8) / 4] >> (8 * (iqs % 4)));
++    const u8vec4 grid = mm_unpack8(iq2xxs_grid[qs][(iqs % 8) / 4] >> (8 * (iqs % 4)));
+     bool sign0 = (sign & 1) != 0;
+     bool sign1 = (sign & 2) != 0;
+     return db * vec2(
+@@ -265,7 +265,7 @@ vec4 dequantize4(uint ib, uint iqs, uint a_offset) {
+     // Add parity bit
+     const uint sign8 = sign7 | (bitCount(sign7) << 7);
+     const uint sign = sign8 >> (iqs % 8);
+-    const u8vec4 grid = unpack8(iq2xxs_grid[qs][(iqs % 8) / 4] >> (8 * (iqs % 4)));
++    const u8vec4 grid = mm_unpack8(iq2xxs_grid[qs][(iqs % 8) / 4] >> (8 * (iqs % 4)));
+     bool sign0 = (sign & 1) != 0;
+     bool sign1 = (sign & 2) != 0;
+     bool sign2 = (sign & 4) != 0;
+@@ -288,7 +288,7 @@ vec2 dequantize(uint ib, uint iqs, uint a_offset) {
+     // Add parity bit
+     const uint sign8 = sign7 | (bitCount(sign7) << 7);
+     const uint sign = sign8 >> (iqs % 8);
+-    const u8vec4 grid = unpack8(iq2xs_grid[qs & 511][(iqs % 8) / 4] >> (8 * (iqs % 4)));
++    const u8vec4 grid = mm_unpack8(iq2xs_grid[qs & 511][(iqs % 8) / 4] >> (8 * (iqs % 4)));
+     bool sign0 = (sign & 1) != 0;
+     bool sign1 = (sign & 2) != 0;
+     return db * vec2(
+@@ -304,7 +304,7 @@ vec4 dequantize4(uint ib, uint iqs, uint a_offset) {
+     // Add parity bit
+     const uint sign8 = sign7 | (bitCount(sign7) << 7);
+     const uint sign = sign8 >> (iqs % 8);
+-    const u8vec4 grid = unpack8(iq2xs_grid[qs & 511][(iqs % 8) / 4] >> (8 * (iqs % 4)));
++    const u8vec4 grid = mm_unpack8(iq2xs_grid[qs & 511][(iqs % 8) / 4] >> (8 * (iqs % 4)));
+     bool sign0 = (sign & 1) != 0;
+     bool sign1 = (sign & 2) != 0;
+     bool sign2 = (sign & 4) != 0;
+@@ -330,7 +330,7 @@ vec2 dequantize(uint ib, uint iqs, uint a_offset) {
+     const uint sign = data_a[a_offset + ib].qs[QUANT_K / 8 + ib8] >> (iqs % 8);
+ 
+     const float db = 0.25 * (0.5 + scale);
+-    const u8vec4 grid = unpack8(iq2s_grid[qs | ((qh << (8 - qhshift)) & 0x300)][(iqs % 8) / 4]);
++    const u8vec4 grid = mm_unpack8(iq2s_grid[qs | ((qh << (8 - qhshift)) & 0x300)][(iqs % 8) / 4]);
+     bool sign0 = (sign & 1) != 0;
+     bool sign1 = (sign & 2) != 0;
+     return db * vec2(
+@@ -349,7 +349,7 @@ vec4 dequantize4(uint ib, uint iqs, uint a_offset) {
+     const uint sign = data_a[a_offset + ib].qs[QUANT_K / 8 + ib8] >> (iqs % 8);
+ 
+     const float db = 0.25 * (0.5 + scale);
+-    const u8vec4 grid = unpack8(iq2s_grid[qs | ((qh << (8 - qhshift)) & 0x300)][(iqs % 8) / 4]);
++    const u8vec4 grid = mm_unpack8(iq2s_grid[qs | ((qh << (8 - qhshift)) & 0x300)][(iqs % 8) / 4]);
+     bool sign0 = (sign & 1) != 0;
+     bool sign1 = (sign & 2) != 0;
+     bool sign2 = (sign & 4) != 0;
+@@ -377,7 +377,7 @@ vec2 dequantize(uint ib, uint iqs, uint a_offset) {
+     // Add parity bit
+     const uint sign8 = sign7 | (bitCount(sign7) << 7);
+     const uint sign = sign8 >> (iqs % 8);
+-    const u8vec4 grid = unpack8(iq3xxs_grid[qs] >> (8 * (iqs % 4)));
++    const u8vec4 grid = mm_unpack8(iq3xxs_grid[qs] >> (8 * (iqs % 4)));
+     bool sign0 = (sign & 1) != 0;
+     bool sign1 = (sign & 2) != 0;
+     return db * vec2(
+@@ -397,7 +397,7 @@ vec4 dequantize4(uint ib, uint iqs, uint a_offset) {
+     // Add parity bit
+     const uint sign8 = sign7 | (bitCount(sign7) << 7);
+     const uint sign = sign8 >> (iqs % 8);
+-    const u8vec4 grid = unpack8(iq3xxs_grid[qs]);
++    const u8vec4 grid = mm_unpack8(iq3xxs_grid[qs]);
+     bool sign0 = (sign & 1) != 0;
+     bool sign1 = (sign & 2) != 0;
+     bool sign2 = (sign & 4) != 0;
+@@ -469,7 +469,7 @@ vec4 dequantize4(uint ib, uint iqs, uint a_offset) {
+     const uint sl = (data_a[a_offset + ib].scales_l[ib32/2] >> (4 * (ib32 & 1))) & 0xF;
+     const uint sh = (data_a[a_offset + ib].scales_h >> (2 * ib32)) & 3;
+     const uint qshift = (iqs & 16) >> 2;
+-    const u8vec4 qs = unpack8((data_a_packed32[a_offset + ib].qs[iq/4] >> qshift) & 0x0F0F0F0F);
++    const u8vec4 qs = mm_unpack8((data_a_packed32[a_offset + ib].qs[iq/4] >> qshift) & 0x0F0F0F0F);
+ 
+     const float dl = float(int(sl | (sh << 4)) - 32);
+     return dl * vec4(
+@@ -519,7 +519,7 @@ vec2 dequantize(uint ib, uint iqs, uint a_offset) {
+     const uint shift = (iqs & 8) >> 1; // 0 or 4
+ #ifdef USE_OCP_FP4
+     const uint vui = uint(data_a_packed16[a_offset + ib].qs[(sub * 8u + j) / 2u]);
+-    return vec2(bitcastExtractfe2m1EXT(unpack8(vui).xy, shift)) * d;
++    return vec2(bitcastExtractfe2m1EXT(mm_unpack8(vui).xy, shift)) * d;
+ #else
+     const uint vui0 = uint(data_a[a_offset + ib].qs[sub * 8u + j]);
+     const uint vui1 = uint(data_a[a_offset + ib].qs[sub * 8u + j + 1]);
+@@ -535,7 +535,7 @@ vec4 dequantize4(uint ib, uint iqs, uint a_offset) {
+     const uint j = iqs & 7;
+     const uint shift = (iqs & 8) >> 1; // 0 or 4
+     const uint vui = data_a_packed32[a_offset + ib].qs[(sub * 8u + j) / 4u];
+-    return vec4(bitcastExtractfe2m1EXT(unpack8(vui), shift)) * d;
++    return vec4(bitcastExtractfe2m1EXT(mm_unpack8(vui), shift)) * d;
+ #else
+     const vec2 v0 = dequantize(ib, iqs, a_offset);
+     const vec2 v1 = dequantize(ib, iqs + 2u, a_offset);
+diff --git a/src/ggml-vulkan/vulkan-shaders/dequant_funcs_cm2.glsl b/src/ggml-vulkan/vulkan-shaders/dequant_funcs_cm2.glsl
+index ecea2667..a27a06ed 100644
+--- a/src/ggml-vulkan/vulkan-shaders/dequant_funcs_cm2.glsl
++++ b/src/ggml-vulkan/vulkan-shaders/dequant_funcs_cm2.glsl
+@@ -78,7 +78,7 @@ float16_t dequantFuncQ4_0(const in decodeBufQ4_0 bl, const in uint blockCoords[2
+     uint32_t qs = uint32_t(bl.block.qs[(idx & 0xE) >> 1]);
+     qs >>= shift;
+     qs &= 0x0F0F;
+-    qs = unpack8(qs)[idx & 1];
++    qs = mm_unpack8(qs)[idx & 1];
+     float16_t ret = (float16_t(qs) - float16_t(8)) * d;
+     return ret;
+ }
+@@ -93,7 +93,7 @@ f16vec4 dequantFuncQ4_0_v(const in decodeBufQ4_0 bl, const in uint blockCoords[2
+                    | (uint32_t(bl.block.qs[qs_i + 1u]) << 16);
+     // shift in {0,4}: per-byte mask 0x0F isolates the wanted nibble in each byte.
+     const uint q4   = (qsw >> shift) & 0x0F0F0F0Fu;
+-    const u8vec4 q  = unpack8(q4);
++    const u8vec4 q  = mm_unpack8(q4);
+     return f16vec4((vec4(q) - vec4(8.0)) * vec4(float(d)));
+ }
+ 
+@@ -128,7 +128,7 @@ f16vec4 dequantFuncQ4_1_v(const in decodeBufQ4_1 bl, const in uint blockCoords[2
+     const uint shift = (idx & 0x10) >> 2;     // 0 or 4
+     const uint qs_w  = (idx & 0xC) >> 2;      // iqs / 4 in [0,4)
+     const uint qsw   = uint32_t(bl32.block.qs[qs_w]);
+-    const u8vec4 q   = unpack8((qsw >> shift) & 0x0F0F0F0Fu);
++    const u8vec4 q   = mm_unpack8((qsw >> shift) & 0x0F0F0F0Fu);
+     return f16vec4(vec4(q) * vec4(float(d)) + vec4(float(m)));
+ }
+ 
+@@ -167,7 +167,7 @@ f16vec4 dequantFuncQ5_0_v(const in decodeBufQ5_0 bl, const in uint blockCoords[2
+     const uint qs_i  = (idx & 0xC) >> 1;      // packed16 word index, in {0,2,4,6}
+     const uint qsw = uint32_t(bl16.block.qs[qs_i    ])
+                    | (uint32_t(bl16.block.qs[qs_i + 1u]) << 16);
+-    const u8vec4 ql = unpack8((qsw >> shift) & 0x0F0F0F0Fu);
++    const u8vec4 ql = mm_unpack8((qsw >> shift) & 0x0F0F0F0Fu);
+ 
+     const uint uint_qh = uint(bl16.block.qh[1]) << 16 | uint(bl16.block.qh[0]);
+     const uint qh_pack = uint_qh >> idx;      // bits 0..3 = element idx..idx+3 high bits
+@@ -212,7 +212,7 @@ f16vec4 dequantFuncQ5_1_v(const in decodeBufQ5_1 bl, const in uint blockCoords[2
+     const uint shift = (idx & 0x10) >> 2;     // 0 or 4
+     const uint qs_w  = (idx & 0xC) >> 2;      // iqs / 4 in [0,4)
+     const uint qsw   = uint32_t(bl32.block.qs[qs_w]);
+-    const u8vec4 ql  = unpack8((qsw >> shift) & 0x0F0F0F0Fu);
++    const u8vec4 ql  = mm_unpack8((qsw >> shift) & 0x0F0F0F0Fu);
+ 
+     const uint qh_pack = bl.block.qh >> idx;  // bits 0..3 = element idx..idx+3 high bits
+     const uvec4 qh_high = (uvec4(qh_pack, qh_pack >> 1u, qh_pack >> 2u, qh_pack >> 3u) & uvec4(0x01u)) << 4u;
+@@ -231,7 +231,7 @@ float16_t dequantFuncQ8_0(const in decodeBufQ8_0 bl, const in uint blockCoords[2
+     const uint iqs = idx;
+ 
+     // Load 16b and select the byte for this element
+-    int32_t qs = unpack8(bl.block.qs[(iqs & 0x1E) >> 1])[iqs & 1];
++    int32_t qs = mm_unpack8(bl.block.qs[(iqs & 0x1E) >> 1])[iqs & 1];
+     float16_t ret = float16_t(qs) * d;
+     return ret;
+ }
+@@ -243,7 +243,7 @@ f16vec4 dequantFuncQ8_0_v(const in decodeBufQ8_0 bl, const in uint blockCoords[2
+     const uint base = idx >> 1u;
+     const uint w =  uint(uint16_t(bl.block.qs[base]))
+                  | (uint(uint16_t(bl.block.qs[base + 1u])) << 16u);
+-    const i8vec4 qi = unpack8(int32_t(w));
++    const i8vec4 qi = mm_unpack8(int32_t(w));
+     return f16vec4(vec4(qi) * vec4(float(d)));
+ }
+ 
+@@ -291,7 +291,7 @@ float16_t dequantFuncTQ2_0(const in decodeBufTQ2_0 bl, const in uint blockCoords
+ 
+     uint qs = uint32_t(bl16.block.qs[((idx & 0x80) >> 3) + ((idx & 0x1E) >> 1)]);
+     qs = (qs >> qsshift) & 0x0303;
+-    qs = unpack8(qs)[idx & 1];
++    qs = mm_unpack8(qs)[idx & 1];
+ 
+     return bl.block.d * (float16_t(int(qs)) - float16_t(1.0));
+ }
+@@ -307,7 +307,7 @@ f16vec4 dequantFuncTQ2_0_v(const in decodeBufTQ2_0 bl, const in uint blockCoords
+                    | (uint(bl.block.qs[qsi + 1]) << 8)
+                    | (uint(bl.block.qs[qsi + 2]) << 16)
+                    | (uint(bl.block.qs[qsi + 3]) << 24);
+-    const u8vec4 q = unpack8((qsw >> qsshift) & 0x03030303);
++    const u8vec4 q = mm_unpack8((qsw >> qsshift) & 0x03030303);
+ 
+     return bl.block.d * (f16vec4(q) - f16vec4(1.0));
+ }
+@@ -335,7 +335,7 @@ float16_t dequantFuncQ2_K(const in decodeBufQ2_K bl, const in uint blockCoords[2
+ 
+     uint qs = uint32_t(bl16.block.qs[((idx & 0x80) >> 3) + ((idx & 0x1E) >> 1)]);
+     qs = (qs >> qsshift) & 0x0303;
+-    qs = unpack8(qs)[idx & 1];
++    qs = mm_unpack8(qs)[idx & 1];
+ 
+     const uint scales = bl.block.scales[scalesi];
+     float16_t ret = dm.x * float16_t(scales & 0xF) * float16_t(qs) - dm.y * float16_t(scales >> 4);
+@@ -356,7 +356,7 @@ f16vec4 dequantFuncQ2_K_v(const in decodeBufQ2_K bl, const in uint blockCoords[2
+     const uint qs_w   = ((idx & 0x80) >> 4) + ((idx & 0x1Cu) >> 2);
+     const uint qsw    = uint32_t(bl32.block.qs[qs_w]);
+     const uint qs4    = (qsw >> qsshift) & 0x03030303u;
+-    const u8vec4 qi   = unpack8(qs4);
++    const u8vec4 qi   = mm_unpack8(qs4);
+ 
+     const uint scales      = bl.block.scales[scalesi];
+     const float16_t d_sub  = dm.x * float16_t(scales & 0xF);
+@@ -437,7 +437,7 @@ f16vec4 dequantFuncQ3_K_v(const in decodeBufQ3_K bl, const in uint blockCoords[2
+     const uint ql4 = (qsw >> qsshift) & 0x03030303u;
+     const uint qh4 = (hmw >> hbit)    & 0x01010101u;
+ 
+-    const ivec4 q = ivec4(unpack8(ql4 | (qh4 << 2))) - ivec4(4);
++    const ivec4 q = ivec4(mm_unpack8(ql4 | (qh4 << 2))) - ivec4(4);
+     return f16vec4(vec4(q) * vec4(float(dl)));
+ }
+ 
+@@ -644,7 +644,7 @@ f16vec4 dequantFuncQ4_K_v(const in decodeBufQ4_K bl, const in uint blockCoords[2
+     // single (w >> sh) & 0x0F0F0F0F isolates all four nibbles without inter-byte leakage.
+     const uint sh = (idx & 0x20u) >> 3u;
+     const uint w = uint32_t(bl32.block.qs[(idx >> 6) * 8u + ((idx & 0x1Eu) >> 2)]);
+-    const u8vec4 q = unpack8((w >> sh) & 0x0F0F0F0Fu);
++    const u8vec4 q = mm_unpack8((w >> sh) & 0x0F0F0F0Fu);
+ 
+     return f16vec4(vec4(d) * vec4(q) - vec4(m));
+ }
+@@ -711,7 +711,7 @@ float16_t dequantFuncQ5_K(const in decodeBufQ5_K bl, const in uint blockCoords[2
+ 
+     uint qs = uint32_t(bl16.block.qs[((idx & 0xC0) >> 2) + ((idx & 0x1E) >> 1)]);
+     qs = (qs >> (b * 4)) & 0x0F0F;
+-    qs = unpack8(qs | qh)[idx & 1];
++    qs = mm_unpack8(qs | qh)[idx & 1];
+ 
+     float ret = d * float(qs) - m;
+ 
+@@ -766,7 +766,7 @@ f16vec4 dequantFuncQ5_K_v(const in decodeBufQ5_K bl, const in uint blockCoords[2
+     // qh stores bit `is` per element across 4 consecutive bytes; one shift+mask handles all 4.
+     const uint qh4 = ((uint32_t(bl32.block.qh[qh_w]) >> is) & 0x01010101u) << 4u;
+ 
+-    const u8vec4 qi = unpack8(ql4 | qh4);
++    const u8vec4 qi = mm_unpack8(ql4 | qh4);
+     return f16vec4(vec4(qi) * vec4(d) - vec4(m));
+ }
+ 
+@@ -795,7 +795,7 @@ float16_t dequantFuncQ6_K(const in decodeBufQ6_K bl, const in uint blockCoords[2
+     uint qh = uint32_t(bl16.block.qh[((idx & 0x80) >> 3) + ((idx & 0x1E) >> 1)]);
+     qh = ((qh >> qhshift) & 0x0303) << 4;
+ 
+-    int q = unpack8(ql | qh)[idx & 1];
++    int q = mm_unpack8(ql | qh)[idx & 1];
+ 
+     float16_t ret = dscale * float16_t(q - 32);
+ 
+@@ -827,7 +827,7 @@ f16vec4 dequantFuncQ6_K_v(const in decodeBufQ6_K bl, const in uint blockCoords[2
+     const uint ql4 = (qlw >> sh) & 0x0F0F0F0Fu;
+     const uint qh4 = ((qhw >> qhshift) & 0x03030303u) << 4u;
+ 
+-    const ivec4 qi = ivec4(unpack8(ql4 | qh4));
++    const ivec4 qi = ivec4(mm_unpack8(ql4 | qh4));
+     return f16vec4((vec4(qi) - vec4(32.0f)) * vec4(float(dscale)));
+ }
+ 
+@@ -965,7 +965,7 @@ float16_t dequantFuncIQ2_XXS(const in decodeBufIQ2_XXS bl, const in uint blockCo
+ 
+     uint g2 = iq2xxs_grid[qs][(idx & 4) >> 2];
+     g2 >>= (idx & 2) * 8;
+-    const vec2 g = vec2(unpack8(g2));
++    const vec2 g = vec2(mm_unpack8(g2));
+ 
+     vec2 ret = dscale * g * ((sign & (1 << (idx & 7))) != 0 ? -1.0hf : 1.0hf);
+     return float16_t(ret[idx & 1]);
+@@ -989,7 +989,7 @@ f16vec4 dequantFuncIQ2_XXS_v(const in decodeBufIQ2_XXS bl, const in uint blockCo
+     const uint sb = sign >> (idx & 7u);
+ 
+     const uint   g2 = iq2xxs_grid[qs][(idx & 4) >> 2];
+-    const u8vec4 g  = unpack8(g2);
++    const u8vec4 g  = mm_unpack8(g2);
+ 
+     return f16vec4(
+         dscale * float(g.x) * ((sb & 1u) != 0u ? -1.0 : 1.0),
+@@ -1020,7 +1020,7 @@ float16_t dequantFuncIQ2_XS(const in decodeBufIQ2_XS bl, const in uint blockCoor
+     sign |= bitCount(sign) << 7;
+     uint g2 = iq2xs_grid[qs & 0x1FF][(idx & 4) >> 2];
+     g2 >>= (idx & 2) * 8;
+-    const vec2 g = vec2(unpack8(g2));
++    const vec2 g = vec2(mm_unpack8(g2));
+ 
+     vec2 ret = dscale * g * ((sign & (1 << (idx & 7))) != 0 ? -1.0hf : 1.0hf);
+     return float16_t(ret[idx & 1]);
+@@ -1042,7 +1042,7 @@ f16vec4 dequantFuncIQ2_XS_v(const in decodeBufIQ2_XS bl, const in uint blockCoor
+     const uint sb = sign >> (idx & 7u);
+ 
+     const uint   g2 = iq2xs_grid[qs & 0x1FF][(idx & 4) >> 2];
+-    const u8vec4 g  = unpack8(g2);
++    const u8vec4 g  = mm_unpack8(g2);
+ 
+     return f16vec4(
+         dscale * float(g.x) * ((sb & 1u) != 0u ? -1.0 : 1.0),
+@@ -1075,7 +1075,7 @@ float16_t dequantFuncIQ2_S(const in decodeBufIQ2_S bl, const in uint blockCoords
+     const ivec2 sign01 = 1 - (2 & ivec2(sign << 1, sign));
+     uint g2 = iq2s_grid[qs | ((qh << (8 - qhshift)) & 0x300)][(idx & 4) >> 2];
+     g2 >>= (idx & 2) * 8;
+-    const vec2 v = db * vec2(sign01) * vec2(unpack8(g2));
++    const vec2 v = db * vec2(sign01) * vec2(mm_unpack8(g2));
+     return float16_t(v[idx & 1]);
+ }
+ 
+@@ -1096,7 +1096,7 @@ f16vec4 dequantFuncIQ2_S_v(const in decodeBufIQ2_S bl, const in uint blockCoords
+     const float db = d * 0.25 * (0.5 + scale);
+ 
+     const uint   g2 = iq2s_grid[qs | ((qh << (8 - qhshift)) & 0x300)][(idx & 4) >> 2];
+-    const u8vec4 g  = unpack8(g2);
++    const u8vec4 g  = mm_unpack8(g2);
+ 
+     return f16vec4(
+         db * float(g.x) * ((sb & 1u) != 0u ? -1.0 : 1.0),
+@@ -1134,7 +1134,7 @@ float16_t dequantFuncIQ3_XXS(const in decodeBufIQ3_XXS bl, const in uint blockCo
+     const uint sign = (sign7 | (bitCount(sign7) << 7)) >> (idx & 0x6);
+     const ivec2 sign01 = ivec2(1 - (2 & ivec2(sign << 1, sign)));
+     const uint grid = iq3xxs_grid[qs] >> (16 * ((idx & 2) >> 1));
+-    const vec2 v = db * vec2(sign01) * vec2(unpack8(grid).xy);
++    const vec2 v = db * vec2(sign01) * vec2(mm_unpack8(grid).xy);
+     return float16_t(v[idx & 1]);
+ }
+ 
+@@ -1155,7 +1155,7 @@ f16vec4 dequantFuncIQ3_XXS_v(const in decodeBufIQ3_XXS bl, const in uint blockCo
+     const uint sb    = (sign7 | (bitCount(sign7) << 7)) >> (idx & 0x6u);
+ 
+     const uint   grid = iq3xxs_grid[qs];
+-    const u8vec4 g    = unpack8(grid);
++    const u8vec4 g    = mm_unpack8(grid);
+ 
+     return f16vec4(
+         db * float(g.x) * ((sb & 1u) != 0u ? -1.0 : 1.0),
+@@ -1185,7 +1185,7 @@ float16_t dequantFuncIQ3_S(const in decodeBufIQ3_S bl, const in uint blockCoords
+     const ivec2 sign01 = ivec2(1 - (2 & ivec2(sign << 1, sign)));
+     const float db = d * (1 + 2 * ((scale >> (4 * (iqh & 1))) & 0xf));
+     const uint32_t grid = iq3s_grid[qs | ((qh << (8 - (iqs % 8))) & 256)] >> ((idx & 2) << 3);
+-    const vec2 v = db * vec2(sign01) * vec2(unpack8(grid).xy);
++    const vec2 v = db * vec2(sign01) * vec2(mm_unpack8(grid).xy);
+ 
+     return float16_t(v[idx & 1]);
+ }
+@@ -1205,7 +1205,7 @@ f16vec4 dequantFuncIQ3_S_v(const in decodeBufIQ3_S bl, const in uint blockCoords
+     const float db    = d * (1 + 2 * ((scale >> (4 * (iqh & 1))) & 0xf));
+ 
+     const uint   grid = iq3s_grid[qs | ((qh << (8 - (iqs % 8))) & 256)];
+-    const u8vec4 g    = unpack8(grid);
++    const u8vec4 g    = mm_unpack8(grid);
+ 
+     return f16vec4(
+         db * float(g.x) * ((sb & 1u) != 0u ? -1.0 : 1.0),
+@@ -1255,7 +1255,7 @@ f16vec4 dequantFuncIQ4_XS_v(const in decodeBufIQ4_XS bl, const in uint blockCoor
+     const float16_t dl = d * float16_t(int(sl | (sh << 4)) - 32);
+ 
+     const uint qsw  = bl32.block.qs[qs_w];
+-    const u8vec4 qv = unpack8((qsw >> qshift) & 0x0F0F0F0Fu);
++    const u8vec4 qv = mm_unpack8((qsw >> qshift) & 0x0F0F0F0Fu);
+     const vec4 ret = vec4(
+         float(kvalues_iq4nl[qv.x]),
+         float(kvalues_iq4nl[qv.y]),
+@@ -1297,7 +1297,7 @@ f16vec4 dequantFuncIQ4_NL_v(const in decodeBufIQ4_NL bl, const in uint blockCoor
+     const uint qsw = uint32_t(bl16.block.qs[qs_i    ])
+                    | (uint32_t(bl16.block.qs[qs_i + 1u]) << 16);
+     // shift in {0,4}: per-byte mask 0x0F isolates the wanted nibble in each byte.
+-    const u8vec4 q = unpack8((qsw >> shift) & 0x0F0F0F0Fu);
++    const u8vec4 q = mm_unpack8((qsw >> shift) & 0x0F0F0F0Fu);
+     return f16vec4(
+         float(d) * float(kvalues_iq4nl[q.x]),
+         float(d) * float(kvalues_iq4nl[q.y]),
+@@ -1397,11 +1397,11 @@ f16vec4 dequantFuncNVFP4_v(const in decodeBufNVFP4 bl, const in uint blockCoords
+     const uint qsw  = uint32_t(bl32.block.qs[qs_w]);
+ #ifdef USE_OCP_FP4
+     const float16_t d = float16_t(ue4m3_from_bits(bl.block.d[sub]));
+-    const fe2m1vec4 qv = bitcastExtractfe2m1EXT(unpack8(qsw), shift);
++    const fe2m1vec4 qv = bitcastExtractfe2m1EXT(mm_unpack8(qsw), shift);
+     return f16vec4(qv) * d;
+ #else
+     const float d = ue4m3_to_fp32(bl.block.d[sub]);
+-    const u8vec4 qv = unpack8((qsw >> shift) & 0x0F0F0F0Fu);
++    const u8vec4 qv = mm_unpack8((qsw >> shift) & 0x0F0F0F0Fu);
+     const vec4 ret = vec4(
+         float(kvalues_mxfp4[qv.x]),
+         float(kvalues_mxfp4[qv.y]),
+diff --git a/src/ggml-vulkan/vulkan-shaders/dequant_iq2_s.comp b/src/ggml-vulkan/vulkan-shaders/dequant_iq2_s.comp
+index 78490162..be753e54 100644
+--- a/src/ggml-vulkan/vulkan-shaders/dequant_iq2_s.comp
++++ b/src/ggml-vulkan/vulkan-shaders/dequant_iq2_s.comp
+@@ -30,8 +30,8 @@ void main() {
+         const uint8_t sign = data_a[ib].qs[QUANT_K / 8 + 4 * ib32 + l];
+         qs |= (qh << (8 - 2 * l)) & 0x300;
+         const uvec2 grid = iq2s_grid[qs];
+-        const u8vec4 grid0 = unpack8(grid.x);
+-        const u8vec4 grid1 = unpack8(grid.y);
++        const u8vec4 grid0 = mm_unpack8(grid.x);
++        const u8vec4 grid1 = mm_unpack8(grid.y);
+         data_b[b_idx + 8 * l + 0] = D_TYPE(db[l/2] * grid0.x * ((sign & 1) != 0 ? -1.0 : 1.0));
+         data_b[b_idx + 8 * l + 1] = D_TYPE(db[l/2] * grid0.y * ((sign & 2) != 0 ? -1.0 : 1.0));
+         data_b[b_idx + 8 * l + 2] = D_TYPE(db[l/2] * grid0.z * ((sign & 4) != 0 ? -1.0 : 1.0));
+diff --git a/src/ggml-vulkan/vulkan-shaders/dequant_iq2_xs.comp b/src/ggml-vulkan/vulkan-shaders/dequant_iq2_xs.comp
+index 9b8ce0a7..8af819ef 100644
+--- a/src/ggml-vulkan/vulkan-shaders/dequant_iq2_xs.comp
++++ b/src/ggml-vulkan/vulkan-shaders/dequant_iq2_xs.comp
+@@ -29,8 +29,8 @@ void main() {
+         const uint sign7 = qs >> 9;
+         const uint sign8 = sign7 | (bitCount(sign7) << 7); // parity bit
+         const uvec2 grid = iq2xs_grid[qs & 511];
+-        const u8vec4 grid0 = unpack8(grid.x);
+-        const u8vec4 grid1 = unpack8(grid.y);
++        const u8vec4 grid0 = mm_unpack8(grid.x);
++        const u8vec4 grid1 = mm_unpack8(grid.y);
+         data_b[b_idx + 8 * l + 0] = D_TYPE(db[l/2] * grid0.x * ((sign8 & 1) != 0 ? -1.0 : 1.0));
+         data_b[b_idx + 8 * l + 1] = D_TYPE(db[l/2] * grid0.y * ((sign8 & 2) != 0 ? -1.0 : 1.0));
+         data_b[b_idx + 8 * l + 2] = D_TYPE(db[l/2] * grid0.z * ((sign8 & 4) != 0 ? -1.0 : 1.0));
+diff --git a/src/ggml-vulkan/vulkan-shaders/dequant_iq2_xxs.comp b/src/ggml-vulkan/vulkan-shaders/dequant_iq2_xxs.comp
+index aacf07d0..b6aa4f27 100644
+--- a/src/ggml-vulkan/vulkan-shaders/dequant_iq2_xxs.comp
++++ b/src/ggml-vulkan/vulkan-shaders/dequant_iq2_xxs.comp
+@@ -35,8 +35,8 @@ void main() {
+         const uint sign8 = sign7 | (bitCount(sign7) << 7); // parity bit
+         const uint qs = data_a[ib].qs[8 * is + l];
+         const uvec2 grid = iq2xxs_grid[qs];
+-        const u8vec4 grid0 = unpack8(grid.x);
+-        const u8vec4 grid1 = unpack8(grid.y);
++        const u8vec4 grid0 = mm_unpack8(grid.x);
++        const u8vec4 grid1 = mm_unpack8(grid.y);
+         data_b[b_idx + 8 * l + 0] = D_TYPE(db * grid0.x * ((sign8 & 1) != 0 ? -1.0 : 1.0));
+         data_b[b_idx + 8 * l + 1] = D_TYPE(db * grid0.y * ((sign8 & 2) != 0 ? -1.0 : 1.0));
+         data_b[b_idx + 8 * l + 2] = D_TYPE(db * grid0.z * ((sign8 & 4) != 0 ? -1.0 : 1.0));
+diff --git a/src/ggml-vulkan/vulkan-shaders/dequant_iq3_s.comp b/src/ggml-vulkan/vulkan-shaders/dequant_iq3_s.comp
+index f2c20b1d..e5a91457 100644
+--- a/src/ggml-vulkan/vulkan-shaders/dequant_iq3_s.comp
++++ b/src/ggml-vulkan/vulkan-shaders/dequant_iq3_s.comp
+@@ -31,7 +31,7 @@ void main() {
+         const uint qs = data_a[ib].qs[iqs];
+         const uint gidx = qs | ((qh << (8 - l)) & 256);
+         const uint8_t signs = data_a[ib].signs[iqs / 2] >> (4 * (l & 1));
+-        const u8vec4 grid = unpack8(iq3s_grid[gidx]);
++        const u8vec4 grid = mm_unpack8(iq3s_grid[gidx]);
+         data_b[b_idx + 4 * l + 0] = D_TYPE(db * grid.x * ((signs & 1) != 0 ? -1.0 : 1.0));
+         data_b[b_idx + 4 * l + 1] = D_TYPE(db * grid.y * ((signs & 2) != 0 ? -1.0 : 1.0));
+         data_b[b_idx + 4 * l + 2] = D_TYPE(db * grid.z * ((signs & 4) != 0 ? -1.0 : 1.0));
+diff --git a/src/ggml-vulkan/vulkan-shaders/dequant_iq3_xxs.comp b/src/ggml-vulkan/vulkan-shaders/dequant_iq3_xxs.comp
+index 671c1f4a..12b593a6 100644
+--- a/src/ggml-vulkan/vulkan-shaders/dequant_iq3_xxs.comp
++++ b/src/ggml-vulkan/vulkan-shaders/dequant_iq3_xxs.comp
+@@ -37,8 +37,8 @@ void main() {
+         const uint sign8 = sign7 | (bitCount(sign7) << 7);
+         const uint qs0 = data_a[ib].qs[8 * is + 2 * l];
+         const uint qs1 = data_a[ib].qs[8 * is + 2 * l + 1];
+-        const u8vec4 grid0 = unpack8(iq3xxs_grid[qs0]);
+-        const u8vec4 grid1 = unpack8(iq3xxs_grid[qs1]);
++        const u8vec4 grid0 = mm_unpack8(iq3xxs_grid[qs0]);
++        const u8vec4 grid1 = mm_unpack8(iq3xxs_grid[qs1]);
+         data_b[b_idx + 8 * l + 0] = D_TYPE(db * grid0.x * ((sign8 & 1) != 0 ? -1.0 : 1.0));
+         data_b[b_idx + 8 * l + 1] = D_TYPE(db * grid0.y * ((sign8 & 2) != 0 ? -1.0 : 1.0));
+         data_b[b_idx + 8 * l + 2] = D_TYPE(db * grid0.z * ((sign8 & 4) != 0 ? -1.0 : 1.0));
+diff --git a/src/ggml-vulkan/vulkan-shaders/flash_attn_dequant.glsl b/src/ggml-vulkan/vulkan-shaders/flash_attn_dequant.glsl
+index 4fcf7c1f..a55214ca 100644
+--- a/src/ggml-vulkan/vulkan-shaders/flash_attn_dequant.glsl
++++ b/src/ggml-vulkan/vulkan-shaders/flash_attn_dequant.glsl
+@@ -99,8 +99,8 @@ layout (binding = 1) readonly buffer K_PACKED_Q5_1_P32 { block_q5_1_packed32 dat
+ }
+ 
+ #define FA_DEQUANT4_Q8_0(BUF) {                                                                   \
+-    const i8vec2 v0 = unpack8(int32_t(BUF.data[a_offset + ib].qs[iqs / 2    ])).xy;               \
+-    const i8vec2 v1 = unpack8(int32_t(BUF.data[a_offset + ib].qs[iqs / 2 + 1])).xy;               \
++    const i8vec2 v0 = mm_unpack8(int32_t(BUF.data[a_offset + ib].qs[iqs / 2    ])).xy;               \
++    const i8vec2 v1 = mm_unpack8(int32_t(BUF.data[a_offset + ib].qs[iqs / 2 + 1])).xy;               \
+     return FLOAT_TYPE(BUF.data[a_offset + ib].d) * FLOAT_TYPEV4(v0.x, v0.y, v1.x, v1.y);          \
+ }
+ 
+@@ -110,7 +110,7 @@ layout (binding = 1) readonly buffer K_PACKED_Q5_1_P32 { block_q5_1_packed32 dat
+     const uint qsw = uint(BUF.data[a_offset + ib].qs[qs_i])                                       \
+                    | (uint(BUF.data[a_offset + ib].qs[qs_i + 1u]) << 16);                         \
+     const FLOAT_TYPE d = FLOAT_TYPE(BUF.data[a_offset + ib].d);                                   \
+-    const u8vec4 q = unpack8((qsw >> shift) & 0x0F0F0F0Fu);                                       \
++    const u8vec4 q = mm_unpack8((qsw >> shift) & 0x0F0F0F0Fu);                                       \
+     return d * FLOAT_TYPEV4(kvalues_iq4nl[q.x], kvalues_iq4nl[q.y],                               \
+                             kvalues_iq4nl[q.z], kvalues_iq4nl[q.w]);                              \
+ }
+diff --git a/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq2_s.comp b/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq2_s.comp
+index b4f6d1d6..d3f761d8 100644
+--- a/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq2_s.comp
++++ b/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq2_s.comp
+@@ -19,14 +19,14 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint itid,
+         const float db = d * (0.5 + scale) * 0.25;
+ 
+         const uint qh = data_a[ibi].qh[ib32];
+-        const u8vec2 qs16 = unpack8(uint32_t(data_a_packed16[ibi].qs[itid])).xy; // vec4 used due to #12147
+-        const u8vec2 sign16 = unpack8(uint32_t(data_a_packed16[ibi].qs[QUANT_K / 16 + itid])).xy;
++        const u8vec2 qs16 = mm_unpack8(uint32_t(data_a_packed16[ibi].qs[itid])).xy; // vec4 used due to #12147
++        const u8vec2 sign16 = mm_unpack8(uint32_t(data_a_packed16[ibi].qs[QUANT_K / 16 + itid])).xy;
+         [[unroll]] for (uint l = 0; l < 2; ++l) {
+             const uint8_t sign = sign16[l];
+             const uint qs = qs16[l] | ((qh << (8 - nibble_shift - 2 * l)) & 0x300);
+             const uvec2 grid = iq2s_grid[qs];
+-            const vec4 grid0 = vec4(unpack8(grid.x));
+-            const vec4 grid1 = vec4(unpack8(grid.y));
++            const vec4 grid0 = vec4(mm_unpack8(grid.x));
++            const vec4 grid1 = vec4(mm_unpack8(grid.y));
+ 
+             [[unroll]] for (uint j = 0; j < NUM_COLS; ++j) {
+                 vec4 b0 = vec4(data_b_v4[(j*p.batch_stride_b + b_offset + y_idx) / 4 + 2*l + 0]);
+diff --git a/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq2_xs.comp b/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq2_xs.comp
+index d8dafe5f..f74aeab2 100644
+--- a/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq2_xs.comp
++++ b/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq2_xs.comp
+@@ -32,8 +32,8 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint itid,
+             sign_vals[l] = qs >> 9;
+             sign7_vals[l] = bitCount(sign_vals[l]);
+             const uvec2 grid_data = iq2xs_grid[qs & 511];
+-            grid0_vals[l] = vec4(unpack8(grid_data.x));
+-            grid1_vals[l] = vec4(unpack8(grid_data.y));
++            grid0_vals[l] = vec4(mm_unpack8(grid_data.x));
++            grid1_vals[l] = vec4(mm_unpack8(grid_data.y));
+         }
+         // Preload B data for all j columns (reduce repeated index calculations)
+         [[unroll]] for (uint j = 0; j < NUM_COLS; ++j) {
+diff --git a/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq2_xxs.comp b/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq2_xxs.comp
+index f75dcf83..e85d80e2 100644
+--- a/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq2_xxs.comp
++++ b/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq2_xxs.comp
+@@ -22,8 +22,8 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint itid,
+             const uint qs = data_a[ibi].qs[8 * ib32 + 2 * (itid & 1) + l];
+             const uint sign = bitfieldExtract(signscale, 7 * int(2 * (itid & 1) + l), 7);
+             const uint sign7 = bitCount(sign);
+-            const vec4 grid0 = vec4(unpack8(iq2xxs_grid[qs].x));
+-            const vec4 grid1 = vec4(unpack8(iq2xxs_grid[qs].y));
++            const vec4 grid0 = vec4(mm_unpack8(iq2xxs_grid[qs].x));
++            const vec4 grid1 = vec4(mm_unpack8(iq2xxs_grid[qs].y));
+ 
+             [[unroll]] for (uint j = 0; j < NUM_COLS; ++j) {
+                 const vec4 b0 = vec4(data_b_v4[(j*p.batch_stride_b + b_offset + y_idx) / 4 + 2*l + 0]);
+diff --git a/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq3_s.comp b/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq3_s.comp
+index 42f52b4a..deacca7e 100644
+--- a/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq3_s.comp
++++ b/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq3_s.comp
+@@ -25,10 +25,10 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint itid,
+         const uint qh = data_a[ibi].qh[ib32];
+         [[unroll]] for (uint ll = 0; ll < NL; ++ll) {
+             const uint l = l0 + ll;
+-            const u8vec2 qs = unpack8(uint32_t(data_a_packed16[ibi].qs[4 * ib32 + l])).xy; // vec4 used due to #12147
++            const u8vec2 qs = mm_unpack8(uint32_t(data_a_packed16[ibi].qs[4 * ib32 + l])).xy; // vec4 used due to #12147
+             const uint sign = data_a[ibi].signs[4 * ib32 + l];
+-            const vec4 grid0 = vec4(unpack8(iq3s_grid[qs.x | ((qh << (8 - 2*l)) & 0x100)]));
+-            const vec4 grid1 = vec4(unpack8(iq3s_grid[qs.y | ((qh << (7 - 2*l)) & 0x100)]));
++            const vec4 grid0 = vec4(mm_unpack8(iq3s_grid[qs.x | ((qh << (8 - 2*l)) & 0x100)]));
++            const vec4 grid1 = vec4(mm_unpack8(iq3s_grid[qs.y | ((qh << (7 - 2*l)) & 0x100)]));
+ 
+             [[unroll]] for (uint j = 0; j < NUM_COLS; ++j) {
+                 const vec4 b0 = vec4(data_b_v4[(j*p.batch_stride_b + b_offset + y_idx) / 4 + 2*l + 0]);
+diff --git a/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq3_xxs.comp b/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq3_xxs.comp
+index a8889810..0c0c1e74 100644
+--- a/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq3_xxs.comp
++++ b/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq3_xxs.comp
+@@ -23,8 +23,8 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint itid,
+             const uint qs1 = data_a[ibi].qs[8 * ib32 + 4 * (itid & 1) + 2 * l + 1];
+             const uint sign = bitfieldExtract(signscale, 7 * int(2 * (itid & 1) + l), 7);
+             const uint sign7 = bitCount(sign);
+-            const vec4 grid0 = vec4(unpack8(iq3xxs_grid[qs0]));
+-            const vec4 grid1 = vec4(unpack8(iq3xxs_grid[qs1]));
++            const vec4 grid0 = vec4(mm_unpack8(iq3xxs_grid[qs0]));
++            const vec4 grid1 = vec4(mm_unpack8(iq3xxs_grid[qs1]));
+ 
+             [[unroll]] for (uint j = 0; j < NUM_COLS; ++j) {
+                 const vec4 b0 = vec4(data_b_v4[(j*p.batch_stride_b + b_offset + y_idx) / 4 + 2*l + 0]);
+diff --git a/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq4_xs.comp b/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq4_xs.comp
+index a2b99d9a..b749a376 100644
+--- a/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq4_xs.comp
++++ b/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq4_xs.comp
+@@ -28,8 +28,8 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint ib32,
+ 
+         [[unroll]] for (uint l = 0; l < 4; ++l) {
+             const uint w = data_a_packed32[ibi].qs[4 * ib32 + l];
+-            const u8vec4 q0 = unpack8(w & 0x0F0F0F0F);
+-            const u8vec4 q1 = unpack8((w >> 4) & 0x0F0F0F0F);
++            const u8vec4 q0 = mm_unpack8(w & 0x0F0F0F0F);
++            const u8vec4 q1 = mm_unpack8((w >> 4) & 0x0F0F0F0F);
+ 
+             [[unroll]] for (uint j = 0; j < NUM_COLS; ++j) {
+                 const vec4 b0 = vec4(data_b_v4[(j*p.batch_stride_b + b_offset + y_idx) / 4 + l]);
+diff --git a/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q2_k.comp b/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q2_k.comp
+index 975cec80..6d30c3b7 100644
+--- a/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q2_k.comp
++++ b/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q2_k.comp
+@@ -36,10 +36,10 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint itid,
+         }
+ 
+         const uint32_t qs_u32 = uint32_t(data_a_packed16[ib0 + i].qs[q_offset / 2]) | (uint32_t(data_a_packed16[ib0 + i].qs[q_offset / 2 + 8]) << 16);
+-        const vec4 qs_u32_0 = vec4(unpack8(qs_u32 & 0x03030303));
+-        const vec4 qs_u32_2 = vec4(unpack8((qs_u32 >> 2) & 0x03030303));
+-        const vec4 qs_u32_4 = vec4(unpack8((qs_u32 >> 4) & 0x03030303));
+-        const vec4 qs_u32_6 = vec4(unpack8((qs_u32 >> 6) & 0x03030303));
++        const vec4 qs_u32_0 = vec4(mm_unpack8(qs_u32 & 0x03030303));
++        const vec4 qs_u32_2 = vec4(mm_unpack8((qs_u32 >> 2) & 0x03030303));
++        const vec4 qs_u32_4 = vec4(mm_unpack8((qs_u32 >> 4) & 0x03030303));
++        const vec4 qs_u32_6 = vec4(mm_unpack8((qs_u32 >> 6) & 0x03030303));
+ 
+         const FLOAT_TYPEV2 dm = vec2(data_a[ib0 + i].dm);
+ 
+diff --git a/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q3_k.comp b/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q3_k.comp
+index 93e48b79..3fc979a8 100644
+--- a/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q3_k.comp
++++ b/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q3_k.comp
+@@ -27,18 +27,18 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint ix, co
+         }
+ 
+         const uint32_t hmk = ~(uint32_t(data_a_packed16[ib0 + i].hmask[v_in]) | (uint32_t(data_a_packed16[ib0 + i].hmask[v_in + 8]) << 16));
+-        const vec4 hmk_0 = vec4(unpack8(((hmk & hm_m[0]) >> (    v_im4)) << 2));
+-        const vec4 hmk_1 = vec4(unpack8(((hmk & hm_m[1]) >> (1 + v_im4)) << 2));
+-        const vec4 hmk_2 = vec4(unpack8(((hmk & hm_m[2]) >> (2 + v_im4)) << 2));
+-        const vec4 hmk_3 = vec4(unpack8(((hmk & hm_m[3]) >> (3 + v_im4)) << 2));
++        const vec4 hmk_0 = vec4(mm_unpack8(((hmk & hm_m[0]) >> (    v_im4)) << 2));
++        const vec4 hmk_1 = vec4(mm_unpack8(((hmk & hm_m[1]) >> (1 + v_im4)) << 2));
++        const vec4 hmk_2 = vec4(mm_unpack8(((hmk & hm_m[2]) >> (2 + v_im4)) << 2));
++        const vec4 hmk_3 = vec4(mm_unpack8(((hmk & hm_m[3]) >> (3 + v_im4)) << 2));
+ 
+         // 0, 1, 16, 17
+         uint32_t qs_u32 = uint32_t(data_a[ib0 + i].qs[q_offset]) | (uint32_t(data_a[ib0 + i].qs[q_offset + 1]) << 8);
+         qs_u32 |= (uint32_t(data_a[ib0 + i].qs[q_offset + 16]) | (uint32_t(data_a[ib0 + i].qs[q_offset + 17]) << 8)) << 16;
+-        const vec4 qs_u32_0 = vec4(unpack8(qs_u32 & 0x03030303));
+-        const vec4 qs_u32_2 = vec4(unpack8((qs_u32 >> 2) & 0x03030303));
+-        const vec4 qs_u32_4 = vec4(unpack8((qs_u32 >> 4) & 0x03030303));
+-        const vec4 qs_u32_6 = vec4(unpack8((qs_u32 >> 6) & 0x03030303));
++        const vec4 qs_u32_0 = vec4(mm_unpack8(qs_u32 & 0x03030303));
++        const vec4 qs_u32_2 = vec4(mm_unpack8((qs_u32 >> 2) & 0x03030303));
++        const vec4 qs_u32_4 = vec4(mm_unpack8((qs_u32 >> 4) & 0x03030303));
++        const vec4 qs_u32_6 = vec4(mm_unpack8((qs_u32 >> 6) & 0x03030303));
+ 
+         if (all_threads) {
+             sccache[csel][ix][v_im][itid8] = FLOAT_TYPE(int8_t(((data_a[ib0+i].scales[itid8] >> v_im4) & 0xF) | (((data_a[ib0+i].scales[itid8%4+8] >> s_shift) & 3) << 4)) - 32);
+diff --git a/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q4_k.comp b/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q4_k.comp
+index 93fbacc6..418518e8 100644
+--- a/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q4_k.comp
++++ b/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q4_k.comp
+@@ -22,8 +22,8 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint v_im,
+ 
+         const uint32_t scale_0_4_l = (scale4_u32 << 16) | scale0_u32;
+         const uint32_t scale_0_4_h = (scale_0_4_l & 0xC0C0C0C0) >> 2;
+-        const vec4 scale_0_4_l_f = vec4(unpack8(scale_0_4_l & 0x3F3F3F3F));
+-        const vec4 scale8_f = vec4(unpack8((((scale8_u32 << 12) | scale8_u32) & 0x0F0F0F0F) | scale_0_4_h));
++        const vec4 scale_0_4_l_f = vec4(mm_unpack8(scale_0_4_l & 0x3F3F3F3F));
++        const vec4 scale8_f = vec4(mm_unpack8((((scale8_u32 << 12) | scale8_u32) & 0x0F0F0F0F) | scale_0_4_h));
+ 
+         const FLOAT_TYPE sc0 = scale_0_4_l_f.x;
+         const FLOAT_TYPE sc1 = scale_0_4_l_f.y;
+@@ -42,10 +42,10 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint v_im,
+         const uint32_t qs64_u32_lo4 = qs64_u32 & 0x0F0F0F0F;
+         const uint32_t qs64_u32_hi4 = (qs64_u32 >> 4) & 0x0F0F0F0F;
+ 
+-        const vec4 qs0_lo4 = vec4(unpack8(qs0_u32_lo4));
+-        const vec4 qs64_lo4 = vec4(unpack8(qs64_u32_lo4));
+-        const vec4 qs0_hi4 = vec4(unpack8(qs0_u32_hi4));
+-        const vec4 qs64_hi4 = vec4(unpack8(qs64_u32_hi4));
++        const vec4 qs0_lo4 = vec4(mm_unpack8(qs0_u32_lo4));
++        const vec4 qs64_lo4 = vec4(mm_unpack8(qs64_u32_lo4));
++        const vec4 qs0_hi4 = vec4(mm_unpack8(qs0_u32_hi4));
++        const vec4 qs64_hi4 = vec4(mm_unpack8(qs64_u32_hi4));
+ 
+         const FLOAT_TYPE q4_0  = qs0_lo4.x;
+         const FLOAT_TYPE q4_1  = qs0_lo4.y;
+diff --git a/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q5_k.comp b/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q5_k.comp
+index 54d7e1bc..b87d2f43 100644
+--- a/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q5_k.comp
++++ b/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q5_k.comp
+@@ -22,8 +22,8 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint v_im,
+ 
+         const uint32_t scale_0_4_l = (scale4_u32 << 16) | scale0_u32;
+         const uint32_t scale_0_4_h = (scale_0_4_l & 0xC0C0C0C0) >> 2;
+-        const vec4 scale_0_4_l_f = vec4(unpack8(scale_0_4_l & 0x3F3F3F3F));
+-        const vec4 scale8_f = vec4(unpack8((((scale8_u32 << 12) | scale8_u32) & 0x0F0F0F0F) | scale_0_4_h));
++        const vec4 scale_0_4_l_f = vec4(mm_unpack8(scale_0_4_l & 0x3F3F3F3F));
++        const vec4 scale8_f = vec4(mm_unpack8((((scale8_u32 << 12) | scale8_u32) & 0x0F0F0F0F) | scale_0_4_h));
+ 
+         const FLOAT_TYPE sc0 = scale_0_4_l_f.x;
+         const FLOAT_TYPE sc1 = scale_0_4_l_f.y;
+@@ -54,10 +54,10 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint v_im,
+         qs64_80_u32_lo4 += qs64_80_lo4_offset16;
+         qs64_80_u32_hi4 += qs64_80_hi4_offset16;
+ 
+-        const vec4 qs0_16_lo4 = vec4(unpack8(qs0_16_u32_lo4));
+-        const vec4 qs64_80_lo4 = vec4(unpack8(qs64_80_u32_lo4));
+-        const vec4 qs0_16_hi4 = vec4(unpack8(qs0_16_u32_hi4));
+-        const vec4 qs64_80_hi4 = vec4(unpack8(qs64_80_u32_hi4));
++        const vec4 qs0_16_lo4 = vec4(mm_unpack8(qs0_16_u32_lo4));
++        const vec4 qs64_80_lo4 = vec4(mm_unpack8(qs64_80_u32_lo4));
++        const vec4 qs0_16_hi4 = vec4(mm_unpack8(qs0_16_u32_hi4));
++        const vec4 qs64_80_hi4 = vec4(mm_unpack8(qs64_80_u32_hi4));
+ 
+         const FLOAT_TYPE q4_0  = qs0_16_lo4.x;
+         const FLOAT_TYPE q4_1  = qs0_16_lo4.y;
+diff --git a/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q6_k.comp b/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q6_k.comp
+index 3e89d91c..5b9ea8e9 100644
+--- a/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q6_k.comp
++++ b/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q6_k.comp
+@@ -46,10 +46,10 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint itid,
+         const uint32_t q2_u32 = ql0_u32_hi4  | qh4_u32;
+         const uint32_t q3_u32 = ql32_u32_hi4 | qh6_u32;
+ 
+-        const vec4 q0 = vec4(unpack8(q0_u32)) - 32;
+-        const vec4 q1 = vec4(unpack8(q1_u32)) - 32;
+-        const vec4 q2 = vec4(unpack8(q2_u32)) - 32;
+-        const vec4 q3 = vec4(unpack8(q3_u32)) - 32;
++        const vec4 q0 = vec4(mm_unpack8(q0_u32)) - 32;
++        const vec4 q1 = vec4(mm_unpack8(q1_u32)) - 32;
++        const vec4 q2 = vec4(mm_unpack8(q2_u32)) - 32;
++        const vec4 q3 = vec4(mm_unpack8(q3_u32)) - 32;
+ 
+         if (all_threads) {
+             sccache[csel][ix][itid] = FLOAT_TYPE(data_a[ib0 + i].scales[itid]);
+diff --git a/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_tq2_0.comp b/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_tq2_0.comp
+index 689cfc42..4a08ed56 100644
+--- a/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_tq2_0.comp
++++ b/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_tq2_0.comp
+@@ -20,10 +20,10 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint v_im,
+         }
+ 
+         const uint32_t qs_u32 = uint32_t(data_a_packed16[ib0 + i].qs[q_offset / 2]) | (uint32_t(data_a_packed16[ib0 + i].qs[q_offset / 2 + 8]) << 16);
+-        const vec4 qs_u32_0 = vec4(unpack8(qs_u32 & 0x03030303));
+-        const vec4 qs_u32_2 = vec4(unpack8((qs_u32 >> 2) & 0x03030303));
+-        const vec4 qs_u32_4 = vec4(unpack8((qs_u32 >> 4) & 0x03030303));
+-        const vec4 qs_u32_6 = vec4(unpack8((qs_u32 >> 6) & 0x03030303));
++        const vec4 qs_u32_0 = vec4(mm_unpack8(qs_u32 & 0x03030303));
++        const vec4 qs_u32_2 = vec4(mm_unpack8((qs_u32 >> 2) & 0x03030303));
++        const vec4 qs_u32_4 = vec4(mm_unpack8((qs_u32 >> 4) & 0x03030303));
++        const vec4 qs_u32_6 = vec4(mm_unpack8((qs_u32 >> 6) & 0x03030303));
+ 
+         const FLOAT_TYPE d = FLOAT_TYPE(data_a[ib0 + i].d);
+ 
+diff --git a/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq_funcs.glsl b/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq_funcs.glsl
+index 03c348bf..761ed804 100644
+--- a/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq_funcs.glsl
++++ b/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq_funcs.glsl
+@@ -145,8 +145,8 @@ i32vec2 repack(uint ib, uint iqs) {
+                                       data_a[ib].qs[iqs * 4 + 2],
+                                       data_a[ib].qs[iqs * 4 + 3]));
+ 
+-    const u8vec4 i_a0 = unpack8( qs       & 0x0F0F0F0F);
+-    const u8vec4 i_a1 = unpack8((qs >> 4) & 0x0F0F0F0F);
++    const u8vec4 i_a0 = mm_unpack8( qs       & 0x0F0F0F0F);
++    const u8vec4 i_a1 = mm_unpack8((qs >> 4) & 0x0F0F0F0F);
+ 
+     return i32vec2(pack32(i8vec4(kvalues_mxfp4[i_a0.x], kvalues_mxfp4[i_a0.y], kvalues_mxfp4[i_a0.z], kvalues_mxfp4[i_a0.w])),
+                    pack32(i8vec4(kvalues_mxfp4[i_a1.x], kvalues_mxfp4[i_a1.y], kvalues_mxfp4[i_a1.z], kvalues_mxfp4[i_a1.w])));
 diff --git a/src/ggml-vulkan/vulkan-shaders/mul_mm.comp b/src/ggml-vulkan/vulkan-shaders/mul_mm.comp
 index 19d37870..d6ce103b 100644
 --- a/src/ggml-vulkan/vulkan-shaders/mul_mm.comp
@@ -192,22 +946,10 @@ index 19d37870..d6ce103b 100644
  #include "types.glsl"
  #include "dot_product_funcs.glsl"
 diff --git a/src/ggml-vulkan/vulkan-shaders/mul_mm_funcs.glsl b/src/ggml-vulkan/vulkan-shaders/mul_mm_funcs.glsl
-index 588fb735..b171876f 100644
+index 588fb735..caae252c 100644
 --- a/src/ggml-vulkan/vulkan-shaders/mul_mm_funcs.glsl
 +++ b/src/ggml-vulkan/vulkan-shaders/mul_mm_funcs.glsl
-@@ -1,3 +1,11 @@
-+u8vec4 mm_unpack8(uint bytes) {
-+    return u8vec4(bytes & 255u, (bytes >> 8) & 255u, (bytes >> 16) & 255u, (bytes >> 24) & 255u);
-+}
-+
-+i8vec4 mm_unpack8(int bytes) {
-+    return i8vec4(int8_t(bytes & 255), int8_t((bytes >> 8) & 255), int8_t((bytes >> 16) & 255), int8_t((bytes >> 24) & 255));
-+}
-+
- // k_pair is the K coordinate measured in FLOAT_TYPEV2 elements.
- uint a_shmem_index(uint m, uint k_pair) {
-     if (APPLY_SLM_A_RESHAPE) {
-@@ -132,8 +140,8 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
+@@ -132,8 +132,8 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
      const uint32_t sign7 = bitfieldExtract(signs, 7 * int(ib8), 7);
      const uint sign = sign7 | (bitCount(sign7) << 7);
      const uvec2 grid = iq2xxs_grid[qs];
@@ -218,7 +960,7 @@ index 588fb735..b171876f 100644
  
      store_a(col, k_pair, db * FLOAT_TYPEV2((sign &   1) != 0 ? -grid0.x : grid0.x,
                                              (sign &   2) != 0 ? -grid0.y : grid0.y));
-@@ -162,8 +170,8 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
+@@ -162,8 +162,8 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
      const uint sign7 = qs >> 9;
      const uint sign = sign7 | (bitCount(sign7) << 7);
      const uvec2 grid = iq2xs_grid[qs & 511];
@@ -229,7 +971,7 @@ index 588fb735..b171876f 100644
  
      store_a(col, k_pair, db * FLOAT_TYPEV2((sign &   1) != 0 ? -grid0.x : grid0.x,
                                              (sign &   2) != 0 ? -grid0.y : grid0.y));
-@@ -194,8 +202,8 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
+@@ -194,8 +194,8 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
      const float d = float(data_a[ib].d);
      const FLOAT_TYPE db = FLOAT_TYPE(d * 0.25 * (0.5 + scale));
      const uvec2 grid = iq2s_grid[qs | ((qh << (8 - qhshift)) & 0x300)];
@@ -240,7 +982,7 @@ index 588fb735..b171876f 100644
  
      store_a(col, k_pair, db * FLOAT_TYPEV2((sign &   1) != 0 ? -grid0.x : grid0.x,
                                              (sign &   2) != 0 ? -grid0.y : grid0.y));
-@@ -227,7 +235,7 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
+@@ -227,7 +227,7 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
      const uint32_t sign7 = bitfieldExtract(signs, 7 * (int(iqs / 2) % 4), 7);
      const uint sign = (sign7 | (bitCount(sign7) << 7)) >> (4 * (idx % 2));
      const uint grid = iq3xxs_grid[qs];
@@ -249,7 +991,7 @@ index 588fb735..b171876f 100644
  
      store_a(col, k_pair, FLOAT_TYPEV2((sign &   1) != 0 ? -v.x : v.x,
                                          (sign &   2) != 0 ? -v.y : v.y));
-@@ -251,7 +259,7 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
+@@ -251,7 +251,7 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
      const i8vec2 sign01 = i8vec2(1 - (2 & i8vec2(sign << 1, sign)));
      const float db = d * (1 + 2 * ((scale >> (4 * (iqh & 1))) & 0xf));
      const uint32_t grid = iq3s_grid[qs | ((qh << (8 - (iqs % 8))) & 256)];
@@ -258,7 +1000,7 @@ index 588fb735..b171876f 100644
  
      store_a(col, k_pair, FLOAT_TYPEV2((sign &   1) != 0 ? -v.x : v.x,
                                          (sign &   2) != 0 ? -v.y : v.y));
-@@ -273,8 +281,8 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
+@@ -273,8 +273,8 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
      const float dl = d * float(int(sl | (sh << 4)) - 32);
      const uint vui = uint(data_a_packed32[ib].qs[iq]);
  
@@ -269,7 +1011,7 @@ index 588fb735..b171876f 100644
      const vec4 v0 = dl * vec4(kvalues_iq4nl[qs0.x], kvalues_iq4nl[qs0.y], kvalues_iq4nl[qs0.z], kvalues_iq4nl[qs0.w]);
      const vec4 v1 = dl * vec4(kvalues_iq4nl[qs1.x], kvalues_iq4nl[qs1.y], kvalues_iq4nl[qs1.z], kvalues_iq4nl[qs1.w]);
  
-@@ -355,8 +363,8 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
+@@ -355,8 +355,8 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
  
          const float d = float(a_q4_0_p16.data[ib].d);
          const uint vui = uint(a_q4_0_p16.data[ib].qs[2*iqs]) | (uint(a_q4_0_p16.data[ib].qs[2*iqs + 1]) << 16);
@@ -280,7 +1022,7 @@ index 588fb735..b171876f 100644
  
          store_a(col, k_pair, FLOAT_TYPEV2(v0.xy));
          store_a(col, k_pair + 1, FLOAT_TYPEV2(v0.zw));
-@@ -371,8 +379,8 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
+@@ -371,8 +371,8 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
  
          const vec2 dm = vec2(a_q4_1_p32.data[ib].dm);
          const uint vui = a_q4_1_p32.data[ib].qs[iqs];
@@ -291,7 +1033,7 @@ index 588fb735..b171876f 100644
  
          store_a(col, k_pair, FLOAT_TYPEV2(v0.xy));
          store_a(col, k_pair + 1, FLOAT_TYPEV2(v0.zw));
-@@ -425,8 +433,8 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
+@@ -425,8 +425,8 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
          const uint iqs = idx & 0x07;
  
          const float d = float(a_q8_0_p16.data[ib].d);
@@ -302,7 +1044,7 @@ index 588fb735..b171876f 100644
          const vec4 v = vec4(v0.x, v0.y, v1.x, v1.y) * d;
  
          store_a(col, k_pair, FLOAT_TYPEV2(v.xy));
-@@ -468,7 +476,7 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
+@@ -468,7 +468,7 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
          const uint scalesi = iqs / 8;                      // 0..15
          const uint qsshift = ((iqs % 64) / 16) * 2;        // 0,2,4,6
  
@@ -311,7 +1053,7 @@ index 588fb735..b171876f 100644
          const uint scales = a_q2_k.data[ib].scales[scalesi];
          const vec2 dm = vec2(a_q2_k.data[ib].dm);
  
-@@ -495,8 +503,8 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
+@@ -495,8 +495,8 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
                                  | (((a_q3_k.data[ib].scales[8 + (is % 4)] >> (2 * int(is / 4))) & 3) << 4));
          const float dl = float(a_q3_k.data[ib].d) * float(us - 32);
  
@@ -322,7 +1064,7 @@ index 588fb735..b171876f 100644
  
          store_a(col, k_pair, FLOAT_TYPEV2(dl * (qs.x - hm.x),
                                          dl * (qs.y - hm.y)));
-@@ -533,7 +541,7 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
+@@ -533,7 +533,7 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
          const float d = loadd.x * sc;
          const float m = -loadd.y * mbyte;
  
@@ -331,7 +1073,7 @@ index 588fb735..b171876f 100644
  
          store_a(col, k_pair, FLOAT_TYPEV2(fma(d, q.x, m), fma(d, q.y, m)));
          store_a(col, k_pair + 1, FLOAT_TYPEV2(fma(d, q.z, m), fma(d, q.w, m)));
-@@ -572,7 +580,7 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
+@@ -572,7 +572,7 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
  
          const uint qs = (a_q5_k_p32.data[ib].qs[qsi / 4] >> (b * 4)) & 0x0F0F0F0F;
          const uint qh = ((a_q5_k_p32.data[ib].qh[qhi / 4] >> (iqs / 16)) & 0x01010101) << 4;
@@ -340,7 +1082,7 @@ index 588fb735..b171876f 100644
  
          store_a(col, k_pair, FLOAT_TYPEV2(fma(d, q.x, m), fma(d, q.y, m)));
          store_a(col, k_pair + 1, FLOAT_TYPEV2(fma(d, q.z, m), fma(d, q.w, m)));
-@@ -595,7 +603,7 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
+@@ -595,7 +595,7 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
  
          const uint ql = (uint(a_q6_k_p16.data[ib].ql[qsi]) >> b) & 0x0F0F;
          const uint qh = (uint(a_q6_k_p16.data[ib].qh[qhi]) >> qhshift) & 0x0303;
@@ -349,6 +1091,206 @@ index 588fb735..b171876f 100644
  
          store_a(col, k_pair, FLOAT_TYPEV2(q.x, q.y));
      } else if (MmTypeA == GGML_TYPE_TQ1_0) {
+diff --git a/src/ggml-vulkan/vulkan-shaders/mul_mmq_cm1_funcs.glsl b/src/ggml-vulkan/vulkan-shaders/mul_mmq_cm1_funcs.glsl
+index 50c61f6c..a4ce8673 100644
+--- a/src/ggml-vulkan/vulkan-shaders/mul_mmq_cm1_funcs.glsl
++++ b/src/ggml-vulkan/vulkan-shaders/mul_mmq_cm1_funcs.glsl
+@@ -159,8 +159,8 @@ block_a_prefetch block_a_load(uint ib, uint loadr) {
+ }
+ 
+ void block_a_to_shmem(block_a_prefetch blk, uint buf_ib, uint ks, uint loadr, bool in_bounds) {
+-    const u8vec4 lo_idx = unpack8(blk.qs & 0x0F0F0F0F);
+-    const u8vec4 hi_idx = unpack8((blk.qs >> 4) & 0x0F0F0F0F);
++    const u8vec4 lo_idx = mm_unpack8(blk.qs & 0x0F0F0F0F);
++    const u8vec4 hi_idx = mm_unpack8((blk.qs >> 4) & 0x0F0F0F0F);
+     buf_a_qs[buf_ib * QPITCH + ks * (BK / 4) + loadr    ] =
+         pack32(i8vec4(cm1_kvalues[lo_idx.x], cm1_kvalues[lo_idx.y],
+                       cm1_kvalues[lo_idx.z], cm1_kvalues[lo_idx.w]));
+@@ -195,8 +195,8 @@ block_a_prefetch block_a_load(uint ib, uint loadr) {
+ }
+ 
+ void block_a_to_shmem(block_a_prefetch blk, uint buf_ib, uint ks, uint loadr, bool in_bounds) {
+-    const u8vec4 lo_idx = unpack8(blk.qs & 0x0F0F0F0F);
+-    const u8vec4 hi_idx = unpack8((blk.qs >> 4) & 0x0F0F0F0F);
++    const u8vec4 lo_idx = mm_unpack8(blk.qs & 0x0F0F0F0F);
++    const u8vec4 hi_idx = mm_unpack8((blk.qs >> 4) & 0x0F0F0F0F);
+     buf_a_qs[buf_ib * QPITCH + ks * (BK / 4) + loadr    ] =
+         pack32(i8vec4(cm1_kvalues[lo_idx.x], cm1_kvalues[lo_idx.y],
+                       cm1_kvalues[lo_idx.z], cm1_kvalues[lo_idx.w]));
+@@ -227,8 +227,8 @@ block_a_prefetch block_a_load(uint ib, uint loadr) {
+ }
+ 
+ void block_a_to_shmem(block_a_prefetch blk, uint buf_ib, uint ks, uint loadr, bool in_bounds) {
+-    const u8vec4 lo_idx = unpack8(blk.qs & 0x0F0F0F0F);
+-    const u8vec4 hi_idx = unpack8((blk.qs >> 4) & 0x0F0F0F0F);
++    const u8vec4 lo_idx = mm_unpack8(blk.qs & 0x0F0F0F0F);
++    const u8vec4 hi_idx = mm_unpack8((blk.qs >> 4) & 0x0F0F0F0F);
+     buf_a_qs[buf_ib * QPITCH + ks * (BK / 4) + loadr    ] =
+         pack32(i8vec4(cm1_kvalues[lo_idx.x], cm1_kvalues[lo_idx.y],
+                       cm1_kvalues[lo_idx.z], cm1_kvalues[lo_idx.w]));
+@@ -397,7 +397,7 @@ void block_a_to_shmem(block_a_prefetch blk, uint buf_ib, uint ks, uint loadr, bo
+     if (loadr == 0) {
+         const uint ib_k = blk.ib / 8;
+         const uint sub = blk.ib % 8;
+-        i8vec2 sc = unpack8(int32_t(int16_t(data_a_packed16[ib_k].scales[sub]))).xy;
++        i8vec2 sc = mm_unpack8(int32_t(int16_t(data_a_packed16[ib_k].scales[sub]))).xy;
+         buf_a_d[(ks * KSCALES    ) * BM + buf_ib] = in_bounds ? float(data_a_packed16[ib_k].d) * float(sc.x) : 0.0f;
+         buf_a_d[(ks * KSCALES + 1) * BM + buf_ib] = in_bounds ? float(data_a_packed16[ib_k].d) * float(sc.y) : 0.0f;
+     }
+@@ -454,7 +454,7 @@ void block_a_to_shmem(block_a_prefetch blk, uint buf_ib, uint ks, uint loadr, bo
+         uint hi = uint(data_a_packed16[ib_k].scales[(8 + (is % 4)) / 2]);
+         hi = (hi >> (2 * (is / 4))) & 0x0303u;
+         uint combined = lo | (hi << 4);
+-        i8vec2 sc = unpack8(int32_t(combined)).xy;
++        i8vec2 sc = mm_unpack8(int32_t(combined)).xy;
+         float d = float(data_a_packed16[ib_k].d);
+         buf_a_d[(ks * KSCALES    ) * BM + buf_ib] = in_bounds ? d * float(int(sc.x) - 32) : 0.0f;
+         buf_a_d[(ks * KSCALES + 1) * BM + buf_ib] = in_bounds ? d * float(int(sc.y) - 32) : 0.0f;
+@@ -487,8 +487,8 @@ block_a_prefetch block_a_load(uint ib, uint loadr) {
+ }
+ 
+ void block_a_to_shmem(block_a_prefetch blk, uint buf_ib, uint ks, uint loadr, bool in_bounds) {
+-    const u8vec4 lo_idx = unpack8(blk.qs & 0x0F0F0F0F);
+-    const u8vec4 hi_idx = unpack8((blk.qs >> 4) & 0x0F0F0F0F);
++    const u8vec4 lo_idx = mm_unpack8(blk.qs & 0x0F0F0F0F);
++    const u8vec4 hi_idx = mm_unpack8((blk.qs >> 4) & 0x0F0F0F0F);
+     const uint sub_base = (loadr >> 1) * 4;
+     const uint byte_group = loadr & 1u;
+     buf_a_qs[buf_ib * QPITCH + ks * (BK / 4) + sub_base + byte_group] =
+diff --git a/src/ggml-vulkan/vulkan-shaders/mul_mmq_funcs.glsl b/src/ggml-vulkan/vulkan-shaders/mul_mmq_funcs.glsl
+index d9f2f574..ff77d8d4 100644
+--- a/src/ggml-vulkan/vulkan-shaders/mul_mmq_funcs.glsl
++++ b/src/ggml-vulkan/vulkan-shaders/mul_mmq_funcs.glsl
+@@ -237,8 +237,8 @@ void block_a_to_shmem(const uint buf_ib, const uint ib, const uint iqs, const bo
+                                           data_a[ib].qs[iqs * 4 + 2],
+                                           data_a[ib].qs[iqs * 4 + 3]));
+ 
+-        const u8vec4 i_a0 = unpack8( qs       & 0x0F0F0F0F);
+-        const u8vec4 i_a1 = unpack8((qs >> 4) & 0x0F0F0F0F);
++        const u8vec4 i_a0 = mm_unpack8( qs       & 0x0F0F0F0F);
++        const u8vec4 i_a1 = mm_unpack8((qs >> 4) & 0x0F0F0F0F);
+ 
+         buf_a[buf_ib].qs[iqs    ] = pack32(i8vec4(kvalues_mxfp4[i_a0.x], kvalues_mxfp4[i_a0.y], kvalues_mxfp4[i_a0.z], kvalues_mxfp4[i_a0.w]));
+         buf_a[buf_ib].qs[iqs + 4] = pack32(i8vec4(kvalues_mxfp4[i_a1.x], kvalues_mxfp4[i_a1.y], kvalues_mxfp4[i_a1.z], kvalues_mxfp4[i_a1.w]));
+@@ -342,7 +342,7 @@ void block_a_to_shmem(const uint buf_ib, const uint ib, const uint iqs, const bo
+ 
+         if (iqs == 0) {
+             buf_a[buf_ib].dm = FLOAT_TYPEV2(data_a_packed32[ib_k].dm);
+-            buf_a[buf_ib].scales = unpack8(uint32_t(data_a_packed16[ib_k].scales[iqs_k / 8])).xy; // vec4 used due to #12147
++            buf_a[buf_ib].scales = mm_unpack8(uint32_t(data_a_packed16[ib_k].scales[iqs_k / 8])).xy; // vec4 used due to #12147
+         }
+     } else {
+         buf_a[buf_ib].qs[iqs] = 0;
+@@ -395,20 +395,20 @@ void block_a_to_shmem(const uint buf_ib, const uint ib, const uint iqs, const bo
+         // Repack 2x4 quants into one int
+         // Add the 3rd bit instead of subtracting it to allow packing the quants
+         // vec4 for unpack8 used due to #12147
+-        const i8vec2 vals00 = unpack8(int32_t(int16_t((data_a_packed16[ib_k].qs[qs_idx * 2        ] >> qs_shift) & uint16_t(0x0303)))).xy |
+-                              unpack8(int32_t(int16_t(((data_a_packed16[ib_k].hmask[hm_idx * 2    ] >> hm_shift) & uint16_t(0x0101))) << 2)).xy;
+-        const i8vec2 vals01 = unpack8(int32_t(int16_t((data_a_packed16[ib_k].qs[qs_idx * 2 + 1    ] >> qs_shift) & uint16_t(0x0303)))).xy |
+-                              unpack8(int32_t(int16_t(((data_a_packed16[ib_k].hmask[hm_idx * 2 + 1] >> hm_shift) & uint16_t(0x0101))) << 2)).xy;
+-        const i8vec2 vals10 = unpack8(int32_t(int16_t((data_a_packed16[ib_k].qs[qs_idx * 2 + 2    ] >> qs_shift) & uint16_t(0x0303)))).xy |
+-                              unpack8(int32_t(int16_t(((data_a_packed16[ib_k].hmask[hm_idx * 2 + 2] >> hm_shift) & uint16_t(0x0101))) << 2)).xy;
+-        const i8vec2 vals11 = unpack8(int32_t(int16_t((data_a_packed16[ib_k].qs[qs_idx * 2 + 3    ] >> qs_shift) & uint16_t(0x0303)))).xy |
+-                              unpack8(int32_t(int16_t(((data_a_packed16[ib_k].hmask[hm_idx * 2 + 3] >> hm_shift) & uint16_t(0x0101))) << 2)).xy;
++        const i8vec2 vals00 = mm_unpack8(int32_t(int16_t((data_a_packed16[ib_k].qs[qs_idx * 2        ] >> qs_shift) & uint16_t(0x0303)))).xy |
++                              mm_unpack8(int32_t(int16_t(((data_a_packed16[ib_k].hmask[hm_idx * 2    ] >> hm_shift) & uint16_t(0x0101))) << 2)).xy;
++        const i8vec2 vals01 = mm_unpack8(int32_t(int16_t((data_a_packed16[ib_k].qs[qs_idx * 2 + 1    ] >> qs_shift) & uint16_t(0x0303)))).xy |
++                              mm_unpack8(int32_t(int16_t(((data_a_packed16[ib_k].hmask[hm_idx * 2 + 1] >> hm_shift) & uint16_t(0x0101))) << 2)).xy;
++        const i8vec2 vals10 = mm_unpack8(int32_t(int16_t((data_a_packed16[ib_k].qs[qs_idx * 2 + 2    ] >> qs_shift) & uint16_t(0x0303)))).xy |
++                              mm_unpack8(int32_t(int16_t(((data_a_packed16[ib_k].hmask[hm_idx * 2 + 2] >> hm_shift) & uint16_t(0x0101))) << 2)).xy;
++        const i8vec2 vals11 = mm_unpack8(int32_t(int16_t((data_a_packed16[ib_k].qs[qs_idx * 2 + 3    ] >> qs_shift) & uint16_t(0x0303)))).xy |
++                              mm_unpack8(int32_t(int16_t(((data_a_packed16[ib_k].hmask[hm_idx * 2 + 3] >> hm_shift) & uint16_t(0x0101))) << 2)).xy;
+         buf_a[buf_ib].qs[iqs] = pack32(u8vec4(vals00.x, vals00.y, vals01.x, vals01.y)) |
+                                (pack32(u8vec4(vals10.x, vals10.y, vals11.x, vals11.y)) << 4);
+ 
+         if (iqs == 0) {
+             const uint is = iqs_k / 4;
+-            const i8vec2 scales = i8vec2(unpack8(uint32_t(((data_a_packed16[ib_k].scales[(is % 8      ) / 2] >> (4 * (is / 8))) & 0x0F0F) |
++            const i8vec2 scales = i8vec2(mm_unpack8(uint32_t(((data_a_packed16[ib_k].scales[(is % 8      ) / 2] >> (4 * (is / 8))) & 0x0F0F) |
+                                                          (((data_a_packed16[ib_k].scales[(8 + (is % 4)) / 2] >> (2 * (is / 4))) & 0x0303) << 4))).xy); // vec4 used due to #12147
+ 
+             buf_a[buf_ib].d_scales = FLOAT_TYPEV2(float(data_a_packed16[ib_k].d) * vec2(scales - 32));
+@@ -436,7 +436,7 @@ ACC_TYPE mmq_dot_product(const uint ib_a) {
+ 
+     [[unroll]] for (uint iqs = 0; iqs < 4; iqs++) {
+         // Subtract 4 from the quants to correct the 3rd bit offset
+-        const int32_t qs_a = pack32(unpack8(int32_t((cache_a[ib_a].qs[iqs / 2] >> ((iqs % 2) * 4)) & 0x0F0F0F0F)) - int8_t(4));
++        const int32_t qs_a = pack32(mm_unpack8(int32_t((cache_a[ib_a].qs[iqs / 2] >> ((iqs % 2) * 4)) & 0x0F0F0F0F)) - int8_t(4));
+ 
+         q_sum += dotPacked4x8EXT(qs_a, cache_b.qs[iqs]);
+     }
+@@ -444,7 +444,7 @@ ACC_TYPE mmq_dot_product(const uint ib_a) {
+     q_sum = 0;
+ 
+     [[unroll]] for (uint iqs = 4; iqs < 8; iqs++) {
+-        const int32_t qs_a = pack32(unpack8(int32_t((cache_a[ib_a].qs[iqs / 2] >> ((iqs % 2) * 4)) & 0x0F0F0F0F)) - int8_t(4));
++        const int32_t qs_a = pack32(mm_unpack8(int32_t((cache_a[ib_a].qs[iqs / 2] >> ((iqs % 2) * 4)) & 0x0F0F0F0F)) - int8_t(4));
+ 
+         q_sum += dotPacked4x8EXT(qs_a, cache_b.qs[iqs]);
+     }
+@@ -538,15 +538,15 @@ void block_a_to_shmem(const uint buf_ib, const uint ib, const uint iqs, const bo
+         const uint qh_idx = (iqs_k / 32) * 8 + iqs;
+         const uint qh_shift = ((iqs_k % 32) / 8) * 2;
+ 
+-        const i8vec2 vals00 = (unpack8(int32_t((data_a_packed16[ib_k].ql[ql_idx * 2    ] >> ql_shift) & uint16_t(0x0F0F))).xy |
+-                              unpack8(int32_t(((data_a_packed16[ib_k].qh[qh_idx * 2    ] >> qh_shift) & uint16_t(0x0303)) << 4)).xy) - int8_t(32);
+-        const i8vec2 vals01 = (unpack8(int32_t((data_a_packed16[ib_k].ql[ql_idx * 2 + 1] >> ql_shift) & uint16_t(0x0F0F))).xy |
+-                              unpack8(int32_t(((data_a_packed16[ib_k].qh[qh_idx * 2 + 1] >> qh_shift) & uint16_t(0x0303)) << 4)).xy) - int8_t(32);
++        const i8vec2 vals00 = (mm_unpack8(int32_t((data_a_packed16[ib_k].ql[ql_idx * 2    ] >> ql_shift) & uint16_t(0x0F0F))).xy |
++                              mm_unpack8(int32_t(((data_a_packed16[ib_k].qh[qh_idx * 2    ] >> qh_shift) & uint16_t(0x0303)) << 4)).xy) - int8_t(32);
++        const i8vec2 vals01 = (mm_unpack8(int32_t((data_a_packed16[ib_k].ql[ql_idx * 2 + 1] >> ql_shift) & uint16_t(0x0F0F))).xy |
++                              mm_unpack8(int32_t(((data_a_packed16[ib_k].qh[qh_idx * 2 + 1] >> qh_shift) & uint16_t(0x0303)) << 4)).xy) - int8_t(32);
+         buf_a[buf_ib].qs[iqs] = pack32(i8vec4(vals00.x, vals00.y, vals01.x, vals01.y));
+ 
+         if (iqs == 0) {
+             const uint is = iqs_k / 4;
+-            const i8vec2 scales = unpack8(int32_t(data_a_packed16[ib_k].scales[is / 2])).xy;
++            const i8vec2 scales = mm_unpack8(int32_t(data_a_packed16[ib_k].scales[is / 2])).xy;
+ 
+             buf_a[buf_ib].d_scales = FLOAT_TYPEV2(float(data_a_packed16[ib_k].d) * vec2(scales));
+         }
+@@ -605,8 +605,8 @@ void block_a_to_shmem(const uint buf_ib, const uint ib, const uint iqs, const bo
+         const uint signs = uint(data_a_packed16[ib_k].signs[ib32 * 2 + iqs / 2]) >> ((iqs & 1) * 8);
+ 
+         // grid holds 4 values of 1..15, one per byte
+-        const ivec4 vals0 = ivec4(unpack8(iq3s_grid[( qs       & 0xFF) | ((qh & 1) << 8)]));
+-        const ivec4 vals1 = ivec4(unpack8(iq3s_grid[((qs >> 8) & 0xFF) | ((qh & 2) << 7)]));
++        const ivec4 vals0 = ivec4(mm_unpack8(iq3s_grid[( qs       & 0xFF) | ((qh & 1) << 8)]));
++        const ivec4 vals1 = ivec4(mm_unpack8(iq3s_grid[((qs >> 8) & 0xFF) | ((qh & 2) << 7)]));
+ 
+         // negate with (v ^ -s) - -s to avoid branches
+         const ivec4 m0 = -(ivec4(signs,      signs >> 1, signs >> 2, signs >> 3) & 1);
+diff --git a/src/ggml-vulkan/vulkan-shaders/types.glsl b/src/ggml-vulkan/vulkan-shaders/types.glsl
+index acdfde90..66827b68 100644
+--- a/src/ggml-vulkan/vulkan-shaders/types.glsl
++++ b/src/ggml-vulkan/vulkan-shaders/types.glsl
+@@ -7,6 +7,14 @@
+ #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+ #extension GL_EXT_shader_16bit_storage : require
+ 
++u8vec4 mm_unpack8(uint bytes) {
++    return u8vec4(bytes & 255u, (bytes >> 8) & 255u, (bytes >> 16) & 255u, (bytes >> 24) & 255u);
++}
++
++i8vec4 mm_unpack8(int bytes) {
++    return i8vec4(int8_t(bytes & 255), int8_t((bytes >> 8) & 255), int8_t((bytes >> 16) & 255), int8_t((bytes >> 24) & 255));
++}
++
+ #ifdef USE_OCP_FP4
+ #extension GL_EXT_float_e2m1 : require
+ #extension GL_EXT_float_e4m3 : require
+@@ -1899,8 +1907,8 @@ void init_iq_shmem(uvec3 wgsize)
+ 
+ #ifdef KVALUES_IQ4NL_I8
+ i32vec2 iq4nl_to_i8x8(uint32_t vui) {
+-    const u8vec4 i0 = unpack8( vui       & 0x0F0F0F0F);
+-    const u8vec4 i1 = unpack8((vui >> 4) & 0x0F0F0F0F);
++    const u8vec4 i0 = mm_unpack8( vui       & 0x0F0F0F0F);
++    const u8vec4 i1 = mm_unpack8((vui >> 4) & 0x0F0F0F0F);
+ 
+     return i32vec2(
+         pack32(i8vec4(kvalues_iq4nl[i0.x], kvalues_iq4nl[i0.y], kvalues_iq4nl[i0.z], kvalues_iq4nl[i0.w])),
 diff --git a/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp b/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
 index 00304e51..b759963e 100644
 --- a/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp

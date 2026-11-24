@@ -194,10 +194,16 @@ def test_the_runtime_prefers_the_fixed_type_shader():
 
 def test_the_quant_dequant_unpacks_bytes_manually():
     import re
-    source = (SHADERS / "mul_mm_funcs.glsl").read_text(encoding="utf-8")
-    assert "u8vec4 mm_unpack8(uint bytes)" in source
-    assert "i8vec4 mm_unpack8(int bytes)" in source
-    assert re.findall(r"(?<!mm_)unpack8\(", source) == []
+    shaders = SHADERS
+    helpers = (shaders / "types.glsl").read_text(encoding="utf-8")
+    assert "u8vec4 mm_unpack8(uint bytes)" in helpers
+    assert "i8vec4 mm_unpack8(int bytes)" in helpers
+    offenders = []
+    for path in sorted(list(shaders.glob("*.glsl")) + list(shaders.glob("*.comp"))):
+        source = path.read_text(encoding="utf-8")
+        if re.findall(r"(?<!mm_)unpack8\(", source):
+            offenders.append(path.name)
+    assert offenders == []
 
 
 def test_the_generator_drains_stderr_without_deadlocking():
