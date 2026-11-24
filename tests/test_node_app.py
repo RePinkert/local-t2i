@@ -223,7 +223,7 @@ def test_the_gpu_path_avoids_the_broken_quantized_matmul():
 def test_the_quantized_matmul_is_forced_down_the_dequant_route():
     patch = (ROOT / "scripts" / "patches" / "0001-vulkan-quantized-matmul-on-this-gpu.patch").read_bytes()
     assert b'getenv("GGML_VK_FORCE_DEQUANT_MMQ")' in patch
-    assert b"qx_needs_dequant = mmp_map == nullptr || x_non_contig || force_dequant" in patch
+    assert b"qx_needs_dequant = mmp_map == nullptr || x_non_contig || (force_dequant && ggml_is_quantized(src0->type))" in patch
 
 
 def test_the_node_says_which_model_file_is_missing():

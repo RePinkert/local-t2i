@@ -498,3 +498,13 @@ SD1.5 512/4 直接跑（shell 与 run-as com.termux 都一样）：**第一步�
 **MOSS 256/4 步（交叉测）**：GPU（dequant 路线，最快配置）**218.5 s** vs CPU **187.2 s** ✗✗；量化直通更慢（350 s ✗✗）。**MOSS 512/4 步**：量化直通**第三步 device lost** ✗✗（每步 ~285 s，992 s 处崩）；CPU 536.7 s ✓✓。
 
 **三组基准结论**：SD1.5 512/4 GPU 胜 ✓✓；MOSS 256/4 GPU 慢 ~17% ✗✗；MOSS 512/4 GPU 崩 ✗✗。**MOSS 的 DiT 全是大矩阵量化 matmul，这套驱动没有矩阵核心（`matrix cores: none`）也没有整数点积（`int dot: 0`），标量 LUT 路径拼不过 8 核 CPU** ✓✓；dequant 路线（f16 matmul 吞吐）是这套硬件上最快的 GPU 路径 ✓✓。
+
+**MOSS 512/4 的 dequant 路线跑完了** ✓✓（量化直通会崩，dequant 不崩）：**GPU 806.7 s（171~177 s/it）vs CPU 536.7 s** ✗✗ —— **GPU 慢 1.5 倍，但不再 device lost** ✓✓。三组基准最终表：
+
+| 基准 | GPU（量化直通，无 dequant） | GPU（dequant 路线） | CPU |
+| --- | --- | --- | --- |
+| SD1.5 512/4 | **47.0 / 48.1 s ✓ 胜** | 39.9 / 41.8 s | 59.9 / 60.8 s |
+| MOSS 256/4 | 349.6 s ✗ | 218.5 s ✗ | 187.2 s |
+| MOSS 512/4 | 崩（第三步 device lost）✗ | 806.7 s ✗ | 536.7 s |
+
+**结论**：SD1.5 512/4 上 GPU（且是「无 dequant」的目标配置）快 21% ✓✓✓；MOSS 两组都是 CPU 胜 ✗✗（DiT 全是大矩阵量化 matmul，Adreno 830 无矩阵核、无整数点积，标量路径拼不过 8 核 ✓✓）。量化 matmul 的数值错误已根治（`unpack8`），图像契约 PSNR 37.3 dB ✓✓。
