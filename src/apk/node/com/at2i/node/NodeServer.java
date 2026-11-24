@@ -258,7 +258,9 @@ public class NodeServer {
             }
             command.add("--cfg-scale");
             command.add("3.0");
-            command.add("--offload-to-cpu");
+            if ("cpu".equals(backend)) {
+                command.add("--offload-to-cpu");
+            }
             command.add("--steps");
             command.add(String.valueOf(steps));
             int side = Math.max(256, Math.min(1024, Math.max(width, height)));
@@ -318,11 +320,13 @@ public class NodeServer {
         command.add(picture.getAbsolutePath());
         command.add("-v");
         long budgetSeconds = 1800 + 2L * store.secondsFor(chosen, steps, Math.max(width, height));
+        long capKb = "moss".equals(store.model()) ? 7000L * 1024 : 3500L * 1024;
+        residencyKillKb = 0;
         unetPeak = 0.0;
         unetDone = 0;
         startedAt = System.currentTimeMillis();
         running = true;
-        run(command, budgetSeconds);
+        run(command, budgetSeconds, capKb);
         running = false;
         startedAt = 0;
         boolean wrongNumbers = unetPeak > 0.0 && (unetPeak < 2.0 || unetPeak > 20.0);
@@ -357,11 +361,11 @@ public class NodeServer {
                     fallback.add(item);
                     at += 1;
                 }
-                run(fallback, budgetSeconds);
+                run(fallback, budgetSeconds, capKb);
             }
             if (!picture.isFile()) {
                 TinyHttp.Answer broken = TinyHttp.Answer.json(
-                        "{\"error\":\"the runtime produced no picture\",\"runtime\":\""
+                        "{\"error\":\"the runtime produced no picture\",\"residency_kill_kb\":" + residencyKillKb + ",\"runtime\":\""
                                 + escape(lastRuntimeOutput) + "\"}");
                 broken.code = 500;
                 return broken;
@@ -417,7 +421,7 @@ public class NodeServer {
         }
     }
 
-    private String run(List<String> command, long budgetSeconds) throws Exception {
+    private String run(List<String> command, long budgetSeconds, long capKb) throws Exception {
         ProcessBuilder builder = new ProcessBuilder(command);
         builder.redirectErrorStream(true);
         builder.directory(store.root());
@@ -439,6 +443,31 @@ public class NodeServer {
         Log.i(TAG, "starting the runtime: " + command);
         Process process = builder.start();
         Log.i(TAG, "the runtime started");
+        final Process watched = process;
+        final long rssCapKb = capKb;
+        final String binaryPath = command.get(0);
+        Thread guard = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                while (watched.isAlive()) {
+                    long rssKb = processRssKb(findRuntimePid(binaryPath));
+                    long freeKb = memAvailableMb() * 1024;
+                    if (rssKb > rssCapKb || (freeKb >= 0 && freeKb < 1200L * 1024)) {
+                        residencyKillKb = rssKb;
+                        Log.e(TAG, "the runtime blew its memory budget, rss " + rssKb + " kB free " + freeKb + " kB");
+                        watched.destroyForcibly();
+                        return;
+                    }
+                    try {
+                        Thread.sleep(3000);
+                    } catch (InterruptedException error) {
+                        return;
+                    }
+                }
+            }
+        });
+        guard.setDaemon(true);
+        guard.start();
         BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()));
         String line;
         StringBuilder tail = new StringBuilder();
@@ -481,6 +510,52 @@ public class NodeServer {
         return -1;
     }
 
+    private static long findRuntimePid(String binaryPath) {
+        try {
+            String[] entries = new File("/proc").list();
+            if (entries == null) {
+                return -1;
+            }
+            for (String entry : entries) {
+                if (!entry.matches("[0-9]+")) {
+                    continue;
+                }
+                java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.FileReader("/proc/" + entry + "/cmdline"));
+                String line = reader.readLine();
+                reader.close();
+                if (line != null && line.startsWith(binaryPath)) {
+                    return Long.parseLong(entry);
+                }
+            }
+        } catch (Exception error) {
+            return -1;
+        }
+        return -1;
+    }
+
+    private static long processRssKb(long pid) {
+        if (pid <= 0) {
+            return 0;
+        }
+        try {
+            java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.FileReader("/proc/" + pid + "/status"));
+            try {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (!line.startsWith("VmRSS:")) {
+                        continue;
+                    }
+                    return Long.parseLong(line.replaceAll("[^0-9]", ""));
+                }
+            } finally {
+                reader.close();
+            }
+        } catch (Exception error) {
+            return 0;
+        }
+        return 0;
+    }
+
     private static String lastRuntimeOutput = "";
 
     private static String escape(String text) {
@@ -507,6 +582,8 @@ public class NodeServer {
     private static boolean running = false;
 
     private static final AtomicBoolean BUSY = new AtomicBoolean(false);
+
+    private static volatile long residencyKillKb = 0;
 
     private static double unetPeakIn(String line) {
         final String marker = "unet out:";

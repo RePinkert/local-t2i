@@ -319,6 +319,27 @@ def test_the_web_view_saves_pictures_through_the_bridge():
     assert "window.android.save" in page
 
 
+def test_the_moss_gpu_path_does_not_offload_params_to_the_cpu():
+    server = read("NodeServer.java")
+    guarded = (
+        'if ("cpu".equals(backend)) {\n'
+        '                command.add("--offload-to-cpu");\n'
+        '            }'
+    )
+    assert guarded in server
+    assert 'command.add("3.0");\n            command.add("--offload-to-cpu");' not in server
+
+
+def test_the_node_watches_the_runtime_memory():
+    server = read("NodeServer.java")
+    assert "processRssKb" in server
+    assert "VmRSS:" in server
+    assert "destroyForcibly" in server
+    assert "1200L * 1024" in server
+    assert "7000L * 1024" in server
+    assert "residency_kill_kb" in server
+
+
 def test_the_web_view_waits_for_the_node_to_listen():
     activity = read("MainActivity.java")
     assert "onReceivedError" in activity

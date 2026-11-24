@@ -85,8 +85,16 @@ DROPBOX = """2026-11-24 03:11:02 SYSTEM_RESTART (boot)
 2026-11-22 05:00:00 data_app_anr (com.example)
 """
 
+KMSG = """[38704.0] Out of memory: Killed process 21718 (ndroid.systemui) total-vm:155048kB
+[38706.3] Out of memory: Killed process 21705 (.android.phone) total-vm:21680988kB
+[38708.1] hang_detect: hang_detect thread counts down 440 status 1
+Boot info:
+Last boot reason: kernel_panic,system_is
+"""
+
 CANNED = {
     "getprop": GETPROP,
+    "dumpsys dropbox --print SYSTEM_LAST_KMSG": KMSG,
     "cat /proc/uptime": UPTIME,
     "cat /proc/sys/kernel/random/boot_id": BOOT_ID,
     "cat /proc/meminfo": MEMINFO,
@@ -196,6 +204,19 @@ def test_collect_records_reboot_evidence():
     assert record["reboot"]["boot_reason_raw"] == "kernel_panic"
     assert record["reboot"]["dropbox"][0]["tag"] == "SYSTEM_RESTART"
     assert record["memory"]["proc"]["available_mb"] == 851
+
+
+def test_kmsg_summary_counts_the_oom_storm():
+    summary = parsing.parse_kmsg_summary(KMSG)
+    assert summary["oom_kill_lines"] == 2
+    assert summary["hang_detect_lines"] == 1
+
+
+def test_the_doctor_reads_the_oom_storm_from_the_last_kmsg():
+    record = doctor.collect(FakeShell())
+    doctor.validate(record)
+    assert record["reboot"]["last_kmsg"]["oom_kill_lines"] == 2
+    assert record["reboot"]["last_kmsg"]["hang_detect_lines"] == 1
 
 
 def test_collect_produces_valid_schema():

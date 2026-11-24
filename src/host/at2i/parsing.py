@@ -242,6 +242,17 @@ def parse_uptime(text):
 DROPBOX_WATCH = ("SYSTEM_RESTART", "SYSTEM_BOOT", "SYSTEM_LAST_KMSG", "SYSTEM_TOMBSTONE", "WATCHDOG")
 
 
+def parse_kmsg_summary(text):
+    oom = 0
+    hang = 0
+    for line in text.splitlines():
+        if "Out of memory" in line:
+            oom += 1
+        if "hang_detect" in line:
+            hang += 1
+    return {"oom_kill_lines": oom, "hang_detect_lines": hang}
+
+
 def parse_dropbox(text):
     entries = []
     for line in text.splitlines():

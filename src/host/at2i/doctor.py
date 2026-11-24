@@ -12,7 +12,7 @@ else:
     from . import adb
     from . import parsing
 
-SCHEMA = "at2i-doctor/2"
+SCHEMA = "at2i-doctor/3"
 ROOT = Path(__file__).resolve().parents[3]
 SECTIONS = ("device", "memory", "storage", "battery", "gpu", "thermal", "termux", "exit_info", "reboot")
 
@@ -47,6 +47,7 @@ def collect(shell):
     boot_id_probe = probe(shell, "cat /proc/sys/kernel/random/boot_id")
     meminfo_probe = probe(shell, "cat /proc/meminfo")
     dropbox_probe = probe(shell, "dumpsys dropbox")
+    kmsg_probe = probe(shell, "dumpsys dropbox --print SYSTEM_LAST_KMSG")
     props = parsing.parse_getprop(props_probe["text"])
     memory = parsing.parse_free_m(memory_probe["text"])
     memory["proc"] = parsing.parse_meminfo(meminfo_probe["text"])
@@ -81,6 +82,7 @@ def collect(shell):
                 "boot_reason": props.get("sys.boot.reason"),
                 "boot_reason_raw": props.get("ro.boot.bootreason"),
                 "dropbox": parsing.parse_dropbox(dropbox_probe["text"]),
+                "last_kmsg": parsing.parse_kmsg_summary(kmsg_probe["text"]),
             },
             uptime_probe["error"],
         ),
@@ -107,6 +109,8 @@ def validate(record):
         raise SchemaError("reboot section misses boot_id")
     if not isinstance(record["reboot"]["dropbox"], list):
         raise SchemaError("dropbox entries must be a list")
+    if not isinstance(record["reboot"]["last_kmsg"], dict):
+        raise SchemaError("reboot section misses last_kmsg")
     return record
 
 

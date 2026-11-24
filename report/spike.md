@@ -569,3 +569,21 @@ SD1.5 512/4 直接跑（shell 与 run-as com.termux 都一样）：**第一步�
 **NPU 路线**：同款 SoC 已有 ExecuTorch+QNN 现成案例（Hexagon HTP V79 支持 FP16，正是 Adreno 缺的能力）✓✓，但导出需要 Linux x86_64 主机 + QAIRT/QNN SDK，本机是 Windows 且无 WSL ✗✗ —— **本会话不可执行** ✗✗。
 
 **产品现状**：节点 APK（请求可选 backend/model、三层 GPU 结果保护、失败自动回退 CPU）在这台平板上**SD1.5 走 GPU 快 21%、MOSS 走 CPU 稳定出图** ✓✓ —— 迁移部分成立，GPU 尽其所能 ✓✓。
+
+### 设备自动重启的根因：内核 OOM 风暴 → hang_detect → kernel panic（2026-11-25）
+
+用户报告迭代期间设备多次自动重启，怀疑内存问题。重启取证（doctor 的 reboot 段，schema at2i-doctor/3）在重启后第一时间抓到完整现场：
+
+| 证据 | 内容 |
+| --- | --- |
+| `sys.boot.reason` | **`kernel_panic,system_is`** —— 内核崩溃，不是断电或用户重启 |
+| `SYSTEM_LAST_KMSG` | **`Out of memory: Killed process ... (ndroid.systemui)`**（oom_adj −800 的系统进程也被杀）、phone 进程被杀，被杀进程 total-vm 高达 15.9~21.7 GB |
+| `SYSTEM_LAST_KMSG` | **`hang_detect: hang_detect thread counts down`** → 系统挂死倒计时走完 → panic |
+| dropbox `SYSTEM_BOOT` | **一天两次**：01:41:49（MOSS 512 基准时）与 06:25:11（MOSS dequant+te=GPU+offload-to-cpu 跑到第 2 组时） |
+| 时间线 | deq 配置 06:18:24 停止输出 → 系统挂死 → 06:25:11 重启 |
+
+**机制**：app 级 OOM 只杀进程（signal 9）；这台平板的内核在整机内存耗尽时先杀系统进程、再走 hang_detect → **kernel panic 整机重启**。触发配置的共性是「MOSS 5B + params 驻 host（`--offload-to-cpu`，2.4 GB×3 块）+ TE 上 GPU + f16 转换暂存」把总驻留推到 10 GB 以上；启动时 MemAvailable 8.3 GB，**爆的是运行时自身驻留，不是开机空闲量**。
+
+**已转成检查**：doctor 常采 boot_reason / boot_id / dropbox / kmsg 的 OOM 与 hang_detect 计数（`test_the_doctor_reads_the_oom_storm_from_the_last_kmsg`）；node 的 MOSS GPU 配置禁带 `--offload-to-cpu`（`test_the_moss_gpu_path_does_not_offload_params_to_the_cpu`）；node 出图时盯运行时 VmRSS（7 GB 上限）与 MemAvailable（1.2 GB 下限），超限即杀运行时保住整机（`test_the_node_watches_the_runtime_memory`）。
+
+**测量基线（MOSS 256/4，同一会话）**：CPU 稳态 **34.2 s/步**（加载+TE ≈ 2.6 s，VAE 解码 ≈ 4.8 s，采样 139 s，总 143.8 s）。矩阵 v2（安全配置：dequant+te=cpu、quant+te=GPU，均带 offload）的逐步数字另行记录。
