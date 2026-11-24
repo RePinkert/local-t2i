@@ -20,14 +20,15 @@ index 0000000..be30582
 +target_link_libraries(${TARGET} PRIVATE ggml)
 diff --git a/examples/matmul-check/main.cpp b/examples/matmul-check/main.cpp
 new file mode 100644
-index 0000000..2c27cd8
+index 0000000..6f9085e
 --- /dev/null
 +++ b/examples/matmul-check/main.cpp
-@@ -0,0 +1,493 @@
+@@ -0,0 +1,592 @@
 +#include "ggml.h"
 +#include "ggml-backend.h"
 +#include "ggml-cpu.h"
 +
++#include <chrono>
 +#include <cmath>
 +#include <cstdio>
 +#include <cstdlib>
@@ -349,9 +350,9 @@ index 0000000..2c27cd8
 +    ggml_free(ctx);
 +}
 +
-+static void run_quant(ggml_backend_t backend, const char* name, ggml_type type, int64_t n_cols = 1, bool f16_act = false) {
-+    const int64_t k = 256;
-+    const int64_t m = 4;
++static void run_quant(ggml_backend_t backend, const char* name, ggml_type type, int64_t n_cols = 1, bool f16_act = false, int64_t k_dim = 256, int64_t m_dim = 4) {
++    const int64_t k = k_dim;
++    const int64_t m = m_dim;
 +    const int64_t n = n_cols;
 +    const int64_t block = ggml_blck_size(type);
 +
@@ -367,13 +368,20 @@ index 0000000..2c27cd8
 +        b_data[i] = dist(gen);
 +    }
 +
-+    ggml_init_params params = { ggml_tensor_overhead() * 32 + ggml_graph_overhead(), nullptr, true };
++    ggml_init_params params = { ggml_tensor_overhead() * 256 + ggml_graph_overhead() * 8, nullptr, true };
 +    ggml_context* ctx = ggml_init(params);
 +
 +    ggml_tensor* a = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, k, m);
 +    ggml_tensor* b = ggml_new_tensor_2d(ctx, f16_act ? GGML_TYPE_F16 : GGML_TYPE_F32, k, n);
 +    ggml_tensor* a_quant = ggml_new_tensor_2d(ctx, type, k, m);
 +    ggml_tensor* out = ggml_mul_mat(ctx, a_quant, b);
++    ggml_tensor* outs1[4] = {nullptr, nullptr, nullptr, nullptr};
++    if (!f16_act && n >= 8 && m == 4) {
++        for (int64_t col = 0; col < 4; col++) {
++            ggml_tensor* bcol = ggml_view_2d(ctx, b, k, 1, b->nb[1], col * b->nb[1]);
++            outs1[col] = ggml_mul_mat(ctx, a_quant, bcol);
++        }
++    }
 +
 +    ggml_backend_buffer_t buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
 +    if (buffer == nullptr) {
@@ -437,6 +445,19 @@ index 0000000..2c27cd8
 +        printf("%s quant %s: out[%zu] = %.6f expected %.6f\n", name, ggml_type_name(type), i, result[i], first_expected[i]);
 +    }
 +
++    if (!f16_act && n >= 8 && m == 4) {
++        for (int64_t col = 0; col < 4; col++) {
++            ggml_cgraph* g1 = ggml_new_graph(ctx);
++            ggml_build_forward_expand(g1, outs1[col]);
++            ggml_backend_graph_compute(backend, g1);
++            std::vector<float> one(m);
++            ggml_backend_tensor_get(outs1[col], one.data(), 0, one.size() * sizeof(float));
++            printf("%s quant %s: vec col %lld: %.6f %.6f %.6f %.6f | matmul: %.6f %.6f %.6f %.6f\n", name, ggml_type_name(type), (long long) col,
++                one[0], one[1], one[2], one[3],
++                result[col * m + 0], result[col * m + 1], result[col * m + 2], result[col * m + 3]);
++        }
++    }
++
 +    ggml_backend_buffer_free(buffer);
 +    ggml_free(ctx);
 +}
@@ -491,7 +512,74 @@ index 0000000..2c27cd8
 +    ggml_free(ctx);
 +}
 +
++static void run_timing(ggml_backend_t backend, const char* name, ggml_type type, int64_t k, int64_t m, int64_t n) {
++    fprintf(stderr, "timing-enter %s %s %lld %lld %lld\n", name, ggml_type_name(type), (long long) k, (long long) m, (long long) n);
++    std::mt19937 gen(32);
++    std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
++
++    std::vector<float> weights(k * m);
++    std::vector<float> b_data(k * n);
++    for (size_t i = 0; i < weights.size(); i++) {
++        weights[i] = dist(gen);
++    }
++    for (size_t i = 0; i < b_data.size(); i++) {
++        b_data[i] = dist(gen);
++    }
++    fprintf(stderr, "timing-data %s\n", name);
++
++    ggml_init_params params = { ggml_tensor_overhead() * 256 + ggml_graph_overhead() * 8, nullptr, true };
++    ggml_context* ctx = ggml_init(params);
++
++    ggml_tensor* a_quant = ggml_new_tensor_2d(ctx, type, k, m);
++    ggml_tensor* b = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, k, n);
++    ggml_tensor* out = ggml_mul_mat(ctx, a_quant, b);
++    fprintf(stderr, "timing-graph %s\n", name);
++
++    size_t total = 0;
++    for (ggml_tensor* walk = ggml_get_first_tensor(ctx); walk != nullptr; walk = ggml_get_next_tensor(ctx, walk)) {
++        total += ggml_nbytes(walk);
++    }
++    fprintf(stderr, "timing-alloc %s total=%zu\n", name, total);
++    ggml_backend_buffer_t buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
++    fprintf(stderr, "timing-alloc-done %s\n", name);
++    if (buffer == nullptr) {
++        printf("timing %s %s: could not allocate on the backend\n", name, ggml_type_name(type));
++        ggml_free(ctx);
++        return;
++    }
++    fprintf(stderr, "timing-alloc %s\n", name);
++
++    ggml_backend_tensor_set(b, b_data.data(), 0, b_data.size() * sizeof(float));
++    std::vector<uint8_t> quantized(ggml_nbytes(a_quant));
++    fprintf(stderr, "timing-quantize %s %lld\n", name, (long long) ggml_nbytes(a_quant));
++    ggml_quantize_chunk(type, weights.data(), quantized.data(), 0, m, k, nullptr);
++    fprintf(stderr, "timing-quantized %s\n", name);
++    ggml_backend_tensor_set(a_quant, quantized.data(), 0, quantized.size());
++
++    ggml_cgraph* graph = ggml_new_graph(ctx);
++    ggml_build_forward_expand(graph, out);
++    fprintf(stderr, "timing-warmup %s\n", name);
++    ggml_backend_graph_compute(backend, graph);
++    ggml_backend_synchronize(backend);
++    fprintf(stderr, "timing-timed %s\n", name);
++
++    const int runs = 3;
++    const auto start = std::chrono::steady_clock::now();
++    for (int i = 0; i < runs; i++) {
++        ggml_backend_graph_compute(backend, graph);
++    }
++    ggml_backend_synchronize(backend);
++    const auto end = std::chrono::steady_clock::now();
++
++    const double ms = std::chrono::duration<double, std::milli>(end - start).count() / runs;
++    const double gflops = 2.0 * (double) k * (double) m * (double) n / (ms * 1e6);
++    printf("timing %s %s: k=%lld m=%lld n=%lld %.1f ms %.1f gflops\n", name, ggml_type_name(type), (long long) k, (long long) m, (long long) n, ms, gflops);
++
++    ggml_free(ctx);
++}
++
 +int main() {
++    setvbuf(stdout, nullptr, _IONBF, 0);
 +    ggml_backend_t cpu = ggml_backend_cpu_init();
 +    run_chain(cpu, "cpu");
 +    run_softmax(cpu, "cpu");
@@ -502,6 +590,13 @@ index 0000000..2c27cd8
 +    ggml_backend_free(cpu);
 +
 +    ggml_backend_t vk = ggml_backend_init_by_name("Vulkan0", nullptr);
++
++    run_timing(cpu, "cpu", GGML_TYPE_Q4_0, 3072, 3072, 256);
++    run_timing(cpu, "cpu", GGML_TYPE_Q4_K, 3072, 3072, 256);
++    run_timing(vk, "vulkan", GGML_TYPE_Q4_0, 3072, 3072, 256);
++    run_timing(vk, "vulkan", GGML_TYPE_Q4_K, 3072, 3072, 256);
++    run_timing(cpu, "cpu", GGML_TYPE_F32, 3072, 3072, 256);
++    run_timing(vk, "vulkan", GGML_TYPE_F32, 3072, 3072, 256);
 +    if (vk == nullptr) {
 +        printf("no vulkan backend\n");
 +        return 1;
@@ -510,6 +605,10 @@ index 0000000..2c27cd8
 +    run_softmax(vk, "vulkan");
 +    run_quant(vk, "vulkan", GGML_TYPE_Q8_0, 64);
 +    run_quant(vk, "vulkan", GGML_TYPE_Q4_0, 64);
++    run_quant(vk, "vulkan", GGML_TYPE_Q8_0, 8, false, 32, 1);
++    run_quant(vk, "vulkan", GGML_TYPE_Q8_0, 8, false, 32, 4);
++    run_quant(vk, "vulkan", GGML_TYPE_Q8_0, 8, false, 256, 1);
++    run_quant(vk, "vulkan", GGML_TYPE_Q8_0, 8, false, 32, 32);
 +    run_quant(vk, "vulkan", GGML_TYPE_Q8_0, 64, true);
 +    run_quant(vk, "vulkan", GGML_TYPE_Q4_0, 64, true);
 +    run_f16_weights(vk, "vulkan", 64);

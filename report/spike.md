@@ -508,3 +508,7 @@ SD1.5 512/4 直接跑（shell 与 run-as com.termux 都一样）：**第一步�
 | MOSS 512/4 | 崩（第三步 device lost）✗ | 806.7 s ✗ | 536.7 s |
 
 **结论**：SD1.5 512/4 上 GPU（且是「无 dequant」的目标配置）快 21% ✓✓✓；MOSS 两组都是 CPU 胜 ✗✗（DiT 全是大矩阵量化 matmul，Adreno 830 无矩阵核、无整数点积，标量路径拼不过 8 核 ✓✓）。量化 matmul 的数值错误已根治（`unpack8`），图像契约 PSNR 37.3 dB ✓✓。
+
+### 内核计时探针撞上一个分配期 SIGBUS（2026-11-25）
+
+给 `matmul-check` 加了内核计时块（MOSS 形状 k=m=3072、n=256，q4_0/q4_K/f32 各 CPU 与 Vulkan 三次取均值），想拿「为什么 MOSS 的 GPU 慢」的直接证据。**探针死在 `ggml_backend_alloc_ctx_tensors` 里** ✗✗：元信息完好（tensor 走查 total=11 599 872 字节 ✓✓）、小张量（run_quant 的几 KB）能分配 ✓✓、**12 MB 的 CPU 后端缓冲一进分配就 SIGBUS** ✗✗（`Bus error`，无断言无日志 ✓✓）——37 MB 的 `std::vector` 同进程里安然无恙 ✓✓，所以不是系统内存不够 ✓✓。栈上打了逐步标记（timing-enter/data/graph/alloc/quantize/warmup）把死点锁在 `ggml_backend_buft_alloc_buffer_n` 内部 ✓✓。**这条 bug 挂账**：探针的计时块留在源码里（标记版），下一步先绕开 `alloc_ctx_tensors`（手写 `buft_alloc_buffer`）或缩尺寸找出阈值。
