@@ -192,6 +192,14 @@ def test_the_runtime_prefers_the_fixed_type_shader():
     assert "FIXED_QUANT_SPV_FP32(GGML_TYPE_Q8_0, q8_0)" in runtime
 
 
+def test_the_quant_dequant_unpacks_bytes_manually():
+    import re
+    source = (SHADERS / "mul_mm_funcs.glsl").read_text(encoding="utf-8")
+    assert "u8vec4 mm_unpack8(uint bytes)" in source
+    assert "i8vec4 mm_unpack8(int bytes)" in source
+    assert re.findall(r"(?<!mm_)unpack8\(", source) == []
+
+
 def test_the_generator_drains_stderr_without_deadlocking():
     source = GENERATOR.read_text(encoding="utf-8")
     body = source[source.index("int execute_command"):source.index("std::map<std::string, std::string> merge_maps")]
@@ -221,6 +229,7 @@ def test_the_patch_carries_the_generator_fix():
     assert b"std::thread stderr_reader" in patch
     assert b"MULMAT_QUANT_FIXED_TYPE" in patch
     assert b"fixed_quant_f32_spv" in patch
+    assert b"mm_unpack8" in patch
 
 
 def test_the_vulkan_build_kills_the_leftover_compilers_first():
