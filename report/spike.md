@@ -436,3 +436,27 @@ MOSS 仍然强制走 CPU：GPU 上 164 s，CPU 上 159 s，一样快，而 GPU �
 3. **每类型一个 SPIR-V（MmTypeA 编译期钉死）误差逐位不变** —— spec constant 的 switch 被排除；错误在两版着色器共有的代码里。
 
 **剩下的头号嫌疑**：量化 load_a 分支用 **packed16/packed32 的 u16/u32 数组视图**（`a_q4_0_p16.data[ib].qs[2*iqs]`）与 **`unpack8`** 取字节，而正确路径（matvec）用的是**逐字节结构体**（`block_q4_0` 的 `uint8_t qs[16]`）与手写 nibble 拆分。`unpack8` 的 `.xy` 提取在 llama.cpp 里有已知驱动 bug 的绕行注释（`// vec4 used due to #12147`）——而 `mul_mm_funcs.glsl` 的 Q8_0 分支正是 `unpack8(...).xy` 的裸用法。**下一步：把量化 load_a 分支的字节取法对齐 matvec（逐字节 + 手写拆分），重编重测**。
+
+### `unpack8` 就是元凶：量化 matmul 数值修好了（2026-11-24）
+
+把 `mul_mm_funcs.glsl` 里 22 处 `unpack8` 换成手写逐字节移位（`mm_unpack8`），真机 matmul-check：
+
+| 组合 | 修复前 | 修复后 | CPU 参考 |
+| --- | --- | --- | --- |
+| q8_0 × f32 激活 | 42.97 | **0.052** | 0.063 |
+| q4_0 × f32 激活 | 15.39 | **0.067** | 0.062 |
+
+**和 CPU 同一量级** ✓✓。全链条证据一致：正确路径（q4_0 matvec、逐字节拆 nibble）从不用 unpack8；错误路径（量化 matmul、q8_0 matvec）都用 unpack8；llama.cpp 对 `unpack8().xy` 有已知驱动 bug 的绕行注释（`// vec4 used due to #12147`）。**Adreno 830 的驱动会把 `unpack8` 内建编错** ✓✓✓。node 里 `GGML_VK_FORCE_DEQUANT_MMQ=1` 已摘掉 ✓✓。
+
+### 512 px 的 GPU 基准：先测出一个新的 device lost 形态（2026-11-24）
+
+SD1.5 512/4 直接跑（shell 与 run-as com.termux 都一样）：**第一步成功（~21 s/it），第二步 `vk::Queue::submit: ErrorDeviceLost`，31 s 处崩** ✓✓ —— 电池 27.1 °C（不是过热 ✓✓）、关 split-k 一样崩 ✓✓、dequant 路线也一样崩 ✗✗。**`--conv-direct off` 就不崩** ✓✓（512/4 跑完，出图成功）——崩的是 sd.cpp 自有 Vulkan conv 直连核心（`src/core/vulkan`），不是 ggml ✓✓。256 px 小图两种 conv 都不崩 ✓✓。
+
+首组基准数字（512/4，`--conv-direct off`，量化 matmul 不走 dequant）：
+
+| 通道 | 采样合计 | 墙钟 |
+| --- | --- | --- |
+| GPU（UNet on Vulkan0，te/vae/params on cpu） | 41.1 s（13.7 + 9.2 + 9.2 + 9.0） | 46.5 s |
+| CPU | 38.9 s（9.5 + 9.5 + 9.9 + 10.1） | 43.8 s |
+
+**GPU 还没赢** ✗✗ —— im2col 路线的卷积开销与首步 13.7 s 的热身吃掉了算力优势；conv-direct（快卷积）在 512 px 会 device lost。**下一步**：(1) 走 node app 进程重测 512（厂商驱动对进程上下文敏感，S0 已有先例；app 的模型正在重下）；(2) 修/绕 conv-direct 的 512 px device lost；(3) MOSS 两组基准（DiT 无 conv，量化 matmul 修好后是主要受益方）。
