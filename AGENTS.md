@@ -166,6 +166,13 @@
 - **ggml 子模块要打补丁** ✓✓：`scripts\patches\0001-vulkan-use-the-subgroup-shader-for-f16-pipelines.patch` ✓✓（把 f16 管线指向 subgroup 着色器 ✓✓）——注意它**只能解决一半** ✓✓（驱动仍然不认 f16 ✓✓），真正的解是换模型 ✓✓。
 - **host 端要 vcvars64** ✓✓：着色器生成器是 host 程序 ✓✓，用 NDK 自带的 clang ✓✓ 编译但要 MSVC 的 link.exe ✓✓，所以构建命令要在 `vcvars64.bat` 之后跑 ✓✓，并且 ninja 要在 PATH 上 ✓✓。
 
+- **量化着色器的类型不能跟着 fp16 标志走** ✓✓：量化块在 `matmul_shaders` 末尾，`process_shaders()` 调它十几次，**同名 SPIR-V 写了又写，后写的赢** ✗✗。**三样东西都跟着标志跑** ✗✗：`base_dict["FLOAT16"]`（决定着色器要不要 `#extension GL_EXT_shader_explicit_arithmetic_types_float16` ✓✓）、`FLOAT_TYPE*`（累加与共享内存的类型 ✓✓）、`aligned_b_type_f32/f16`（**激活缓冲的排布** ✓✓）。**最后一次是 fp16 那趟** ✗✗ —— **于是 f32 激活的量化 matmul 拿到的 SPIR-V 是按 f16 矩阵排的** ✗✗✗✗✗ —— **元素个数对、排布不对** ✓✓ —— **读出来是乱数据** ✓✓ —— **量级相近、数值无关** ✓✓ —— **和 ratio 诊断吻合** ✓✓（Q8_0 −286~+93，Q4_0 −348~+716 ✗✗）。**修法：量化块自己钉死三样** ✓✓（`quant_defines_f16` / `quant_defines_f32` 两张表 ✓✓，f32 那张 `erase("FLOAT16")` ✓✓，**并且 `LOAD_VEC_B` 必须等于 B_TYPE 的宽度** ✓✓ —— **B_TYPE 是 4 宽时 `LOAD_VEC_B` 必须是 4** ✗✗，**否则 `FLOAT_TYPEV8(data_b[idx])` 会拿 8 个 half 去接 4 个 half** ✗✗✗✗✗）。
+- **被杀的构建会留下孤儿进程** ✓✓：上一轮被中止的构建留下三个 `glslc` 和一个 `vulkan-shaders-gen` ✗✗ —— **它们把生成器的 exe 锁住** ✗✗ —— **下一次构建就死在 `file INSTALL cannot copy file` 上** ✗✗。**重建前先杀掉 `glslc` 与 `vulkan-shaders-gen`** ✓✓。
+- **着色器编译要单独验，不要等整包构建** ✓✓：**整包要编 329 个 SPIR-V** ✗✗（**四十分钟** ✗✗），**出问题只会看到一行日志** ✗✗。**单独拿 `glslc` 编 `mul_mm.comp` 的量化变体，带 90 秒超时** ✓✓（`tests/test_vulkan_shaders.py` ✓✓）—— **超时要报出是哪个变体和整条命令行** ✓✓ —— **这才看得出是谁卡住了** ✓✓。
+- **编译用的宏必须就是生成器发出的宏** ✓✓：测试里写死一份宏，生成器改了测试就不知道 ✗✗。**断言生成器源码里有同样的赋值** ✓✓（`test_the_compiled_defines_are_the_ones_the_generator_emits` ✓✓）。
+- **节点必须点名缺哪个模型文件** ✓✓：重装 app 会清掉私有目录 ✓✓（**12 GB 的模型要重下** ✗✗），而节点只会答「the runtime produced no picture」 ✗✗ —— **从哪都看不到原因** ✗✗。**`/health` 要带 `missing` 字段** ✓✓，**没就绪时 `generate` 直接回 503 并说缺什么** ✓✓，**失败的响应要带运行时的最后几行输出** ✓✓（**HyperOS 挡住别家 app 的 logcat** ✗✗ —— **那是唯一能拿到运行时的路子** ✓✓）。
+- **MOSS 的迭代档是 25 步** ✓✓：**MOSS 是 flow matching 模型，四步偏暗、十步正常** ✓✓ —— **用户常用的迭代步数是 25** ✓✓。画质按钮现在有三档 ✓✓：**快**（256 px，2/4 步）✓✓、**好**（512 px，4 步）✓✓、**精细**（256 px，**25 步** ✓✓）。**MOSS 256 px / 25 步约 17 分钟** ✓✓（按 4 步 175 秒推的 ✗✗ —— **要实测** ✗✗）。
+
 ## 节点 APK
 
 - **节点 APK 自带运行时**：`scripts\build-android-runtime.ps1` 用 NDK r27c 交叉编译 sd.cpp（**CPU-only** ✓，`GGML_VULKAN=OFF` ✓——Vulkan 进 app 是研究课题 ✓，且这台设备的 Vulkan 本来就不行 ✓），产物 `artifacts\android-build\sd-cli-arm64`（strip 后 38 MB ✓），打进 APK 的 `assets/sd` ✓✓。
