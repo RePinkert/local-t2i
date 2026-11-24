@@ -14,6 +14,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 
 public class NodeServer {
@@ -178,6 +179,19 @@ public class NodeServer {
     }
 
     private TinyHttp.Answer generate(TinyHttp.Request incoming) throws Exception {
+        if (!BUSY.compareAndSet(false, true)) {
+            TinyHttp.Answer busy = TinyHttp.Answer.json("{\"error\":\"another generation is already running\"}");
+            busy.code = 503;
+            return busy;
+        }
+        try {
+            return generateLocked(incoming);
+        } finally {
+            BUSY.set(false);
+        }
+    }
+
+    private TinyHttp.Answer generateLocked(TinyHttp.Request incoming) throws Exception {
         String text = new String(incoming.body, StandardCharsets.UTF_8);
         String prompt = field(text, "prompt");
         String wantedModel = field(text, "model");
@@ -207,6 +221,15 @@ public class NodeServer {
                             + escape(store.missing()) + "\"}");
             waiting.code = 503;
             return waiting;
+        }
+        long needMb = "moss".equals(store.model()) ? 2500 : 1500;
+        long availableMb = memAvailableMb();
+        if (availableMb >= 0 && availableMb < needMb) {
+            TinyHttp.Answer low = TinyHttp.Answer.json(
+                    "{\"error\":\"not enough free memory to generate\",\"available_mb\":"
+                            + availableMb + ",\"need_mb\":" + needMb + "}");
+            low.code = 503;
+            return low;
         }
         int steps = number(text, "steps", store.stepsFor(chosen));
         int seed = number(text, "seed", 42);
@@ -265,7 +288,11 @@ public class NodeServer {
             command.add(String.valueOf(width));
         }
         command.add("-p");
-        command.add(prompt + "<lora:lcm-lora-sdv1-5:1>");
+        if ("moss".equals(store.model())) {
+            command.add(prompt);
+        } else {
+            command.add(prompt + "<lora:lcm-lora-sdv1-5:1>");
+        }
         command.add("--steps");
         command.add(String.valueOf(steps));
         if ("cpu".equals(backend)) {
@@ -275,9 +302,7 @@ public class NodeServer {
             command.add("--flash-attn");
             command.add("off");
             command.add("--backend");
-            command.add("diffusion=" + backend + ",te=cpu,vae=" + backend);
-            command.add("--params-backend");
-            command.add("cpu");
+            command.add("diffusion=" + backend + ",te=" + backend + ",vae=cpu");
         } else {
             command.add("--backend");
             command.add("diffusion=" + backend + ",te=cpu,vae=cpu");
@@ -289,11 +314,12 @@ public class NodeServer {
         command.add("-o");
         command.add(picture.getAbsolutePath());
         command.add("-v");
+        long budgetSeconds = 1800 + 2L * store.secondsFor(chosen, steps, Math.max(width, height));
         unetPeak = 0.0;
         unetDone = 0;
         startedAt = System.currentTimeMillis();
         running = true;
-        run(command);
+        run(command, budgetSeconds);
         running = false;
         startedAt = 0;
         boolean wrongNumbers = unetPeak > 0.0 && (unetPeak < 2.0 || unetPeak > 20.0);
@@ -328,7 +354,7 @@ public class NodeServer {
                     fallback.add(item);
                     at += 1;
                 }
-                run(fallback);
+                run(fallback, budgetSeconds);
             }
             if (!picture.isFile()) {
                 TinyHttp.Answer broken = TinyHttp.Answer.json(
@@ -342,7 +368,7 @@ public class NodeServer {
         return TinyHttp.Answer.json("{\"created\":0,\"data\":[{\"b64_json\":\"" + encoded + "\"}]}");
     }
 
-    private String run(List<String> command) throws Exception {
+    private String run(List<String> command, long budgetSeconds) throws Exception {
         ProcessBuilder builder = new ProcessBuilder(command);
         builder.redirectErrorStream(true);
         builder.directory(store.root());
@@ -379,11 +405,31 @@ public class NodeServer {
             }
         }
         lastRuntimeOutput = tail.toString();
-        if (!process.waitFor(900, java.util.concurrent.TimeUnit.SECONDS)) {
+        if (!process.waitFor(budgetSeconds, java.util.concurrent.TimeUnit.SECONDS)) {
             process.destroyForcibly();
             Log.e(TAG, "the runtime did not finish in time");
         }
         return "";
+    }
+
+    private static long memAvailableMb() {
+        try {
+            java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.FileReader("/proc/meminfo"));
+            try {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (!line.startsWith("MemAvailable:")) {
+                        continue;
+                    }
+                    return Long.parseLong(line.replaceAll("[^0-9]", "")) / 1024;
+                }
+            } finally {
+                reader.close();
+            }
+        } catch (Exception error) {
+            return -1;
+        }
+        return -1;
     }
 
     private static String lastRuntimeOutput = "";
@@ -410,6 +456,8 @@ public class NodeServer {
     private static long startedAt = 0;
 
     private static boolean running = false;
+
+    private static final AtomicBoolean BUSY = new AtomicBoolean(false);
 
     private static double unetPeakIn(String line) {
         final String marker = "unet out:";

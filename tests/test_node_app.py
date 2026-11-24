@@ -80,7 +80,45 @@ def test_the_manifest_lists_the_modern_model():
 def test_the_node_asks_for_the_lora_by_name_in_the_prompt():
     server = read("NodeServer.java")
     assert "<lora:lcm-lora-sdv1-5:1>" in server
-    assert "command.add(prompt);" not in server
+    guarded = (
+        'if ("moss".equals(store.model())) {\n'
+        '            command.add(prompt);\n'
+        '        } else {\n'
+        '            command.add(prompt + "<lora:lcm-lora-sdv1-5:1>");\n'
+        '        }'
+    )
+    assert guarded in server
+
+
+def test_the_node_keeps_one_generation_in_flight():
+    server = read("NodeServer.java")
+    assert "AtomicBoolean" in server
+    assert "BUSY.compareAndSet(false, true)" in server
+    assert "BUSY.set(false)" in server
+    assert "another generation is already running" in server
+
+
+def test_the_node_checks_free_memory_before_generating():
+    server = read("NodeServer.java")
+    assert '"/proc/meminfo"' in server
+    assert "MemAvailable:" in server
+    assert "not enough free memory to generate" in server
+
+
+def test_the_hard_timeout_covers_the_longest_advertised_run():
+    server = read("NodeServer.java")
+    store = read("ModelStore.java")
+    assert "waitFor(budgetSeconds" in server
+    assert "1800 + 2L *" in server
+    assert "waitFor(900" not in server
+    assert "public int secondsFor(" in store
+
+
+def test_the_moss_gpu_path_does_not_park_params_on_the_cpu():
+    server = read("NodeServer.java")
+    moss_block = server.split('} else if ("moss".equals(store.model())) {')[1].split("        } else {")[0]
+    assert "params-backend" not in moss_block
+    assert 'te=" + backend' in moss_block
 
 
 def test_each_weight_downloads_to_its_own_file():

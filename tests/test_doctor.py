@@ -8,7 +8,9 @@ import pytest
 from at2i import doctor
 from at2i import parsing
 
-GETPROP = """[ro.product.model]: [Xiaomi Pad 8 Pro]
+GETPROP = """[sys.boot.reason]: [reboot]
+[ro.boot.bootreason]: [kernel_panic]
+[ro.product.model]: [Xiaomi Pad 8 Pro]
 [ro.soc.model]: [Qualcomm Snapdragon 8 Elite]
 [ro.board.platform]: [sun]
 [ro.build.version.release]: [15]
@@ -66,8 +68,29 @@ EXIT_INFO = """ACTIVITY MANAGER LRU PROCESSES (dumpsys activity exit-info)
       description=Native crash
 """
 
+UPTIME = "38492.17 45231.08\n"
+
+BOOT_ID = "6f1c2a3e-9d47-4b0a-a3c1-0f2e5b7d9a11\n"
+
+MEMINFO = """MemTotal:       11616384 kB
+MemFree:          524288 kB
+MemAvailable:     871424 kB
+Buffers:           36864 kB
+SwapTotal:      12582912 kB
+SwapFree:       10158080 kB
+"""
+
+DROPBOX = """2026-11-24 03:11:02 SYSTEM_RESTART (boot)
+2026-11-24 03:11:05 SYSTEM_BOOT (boot)
+2026-11-22 05:00:00 data_app_anr (com.example)
+"""
+
 CANNED = {
     "getprop": GETPROP,
+    "cat /proc/uptime": UPTIME,
+    "cat /proc/sys/kernel/random/boot_id": BOOT_ID,
+    "cat /proc/meminfo": MEMINFO,
+    "dumpsys dropbox": DROPBOX,
     "free -m": FREE,
     "df -h /data": DF,
     "dumpsys battery": BATTERY,
@@ -142,6 +165,37 @@ def test_exit_info_reads_reason_across_lines():
     assert entries[0]["pname"] == "com.termux"
     assert entries[1]["reason"] == "CRASH"
     assert entries[0]["timestamp"].startswith("2026-11-21")
+
+
+def test_meminfo_reports_available_and_swap():
+    values = parsing.parse_meminfo(MEMINFO)
+    assert values["total_mb"] == 11344
+    assert values["available_mb"] == 851
+    assert values["free_mb"] == 512
+    assert values["swap_total_mb"] == 12288
+    assert values["swap_free_mb"] == 9920
+
+
+def test_uptime_reads_seconds():
+    values = parsing.parse_uptime(UPTIME)
+    assert values["uptime_seconds"] == pytest.approx(38492.17)
+
+
+def test_dropbox_keeps_watch_tags_only():
+    entries = parsing.parse_dropbox(DROPBOX)
+    assert [entry["tag"] for entry in entries] == ["SYSTEM_RESTART", "SYSTEM_BOOT"]
+    assert entries[0]["timestamp"].startswith("2026-11-24")
+
+
+def test_collect_records_reboot_evidence():
+    record = doctor.collect(FakeShell())
+    doctor.validate(record)
+    assert record["reboot"]["boot_id"] == "6f1c2a3e-9d47-4b0a-a3c1-0f2e5b7d9a11"
+    assert record["reboot"]["uptime_seconds"] == pytest.approx(38492.17)
+    assert record["reboot"]["boot_reason"] == "reboot"
+    assert record["reboot"]["boot_reason_raw"] == "kernel_panic"
+    assert record["reboot"]["dropbox"][0]["tag"] == "SYSTEM_RESTART"
+    assert record["memory"]["proc"]["available_mb"] == 851
 
 
 def test_collect_produces_valid_schema():

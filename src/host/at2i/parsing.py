@@ -4,6 +4,7 @@ REASON_RE = re.compile(r"reason=(\d+)\s*\(([^)]*)\)")
 SUBREASON_RE = re.compile(r"subreason=(\d+)")
 TIMESTAMP_RE = re.compile(r"timestamp=([0-9]{4}-[0-9]{2}-[0-9]{2}(?:[ ][0-9:]+)?(?:\.[0-9]+)?)")
 DESCRIPTION_RE = re.compile(r"description=(.*)")
+STAMP_RE = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]+)")
 PNAME_RE = re.compile(r"(?:pname|process)=([^ \n]+)")
 
 
@@ -197,4 +198,59 @@ def parse_exit_info(text, package):
             continue
         if len(entry) > 1:
             entries.append(entry)
+    return entries
+
+
+def parse_meminfo(text):
+    raw = {}
+    for line in text.splitlines():
+        if ":" not in line:
+            continue
+        key, _, value = line.partition(":")
+        parts = value.split()
+        if not parts:
+            continue
+        try:
+            raw[key.strip()] = int(parts[0])
+        except ValueError:
+            continue
+
+    def mb(name):
+        if name not in raw:
+            return None
+        return raw[name] // 1024
+
+    return {
+        "total_mb": mb("MemTotal"),
+        "available_mb": mb("MemAvailable"),
+        "free_mb": mb("MemFree"),
+        "swap_total_mb": mb("SwapTotal"),
+        "swap_free_mb": mb("SwapFree"),
+    }
+
+
+def parse_uptime(text):
+    parts = text.split()
+    if not parts:
+        return {}
+    try:
+        return {"uptime_seconds": float(parts[0])}
+    except ValueError:
+        return {}
+
+
+DROPBOX_WATCH = ("SYSTEM_RESTART", "SYSTEM_BOOT", "SYSTEM_LAST_KMSG", "SYSTEM_TOMBSTONE", "WATCHDOG")
+
+
+def parse_dropbox(text):
+    entries = []
+    for line in text.splitlines():
+        stamp = STAMP_RE.match(line)
+        if not stamp:
+            continue
+        parts = line.split()
+        tag = parts[2] if len(parts) > 2 else ""
+        if tag not in DROPBOX_WATCH:
+            continue
+        entries.append({"timestamp": stamp.group(1), "tag": tag})
     return entries

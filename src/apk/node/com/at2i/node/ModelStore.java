@@ -172,7 +172,7 @@ public class ModelStore {
         return "fine".equals(quality());
     }
 
-    private int secondsFor(String model, int steps, int side) {
+    public int secondsFor(String model, int steps, int side) {
         if ("moss".equals(model)) {
             if (fine()) {
                 return 1015;

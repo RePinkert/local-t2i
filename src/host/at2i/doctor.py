@@ -12,9 +12,9 @@ else:
     from . import adb
     from . import parsing
 
-SCHEMA = "at2i-doctor/1"
+SCHEMA = "at2i-doctor/2"
 ROOT = Path(__file__).resolve().parents[3]
-SECTIONS = ("device", "memory", "storage", "battery", "gpu", "thermal", "termux", "exit_info")
+SECTIONS = ("device", "memory", "storage", "battery", "gpu", "thermal", "termux", "exit_info", "reboot")
 
 
 class SchemaError(RuntimeError):
@@ -43,7 +43,13 @@ def collect(shell):
     thermal_probe = probe(shell, "dumpsys thermalservice")
     termux_probe = probe(shell, "dumpsys package com.termux")
     exit_probe = probe(shell, "dumpsys activity exit-info")
+    uptime_probe = probe(shell, "cat /proc/uptime")
+    boot_id_probe = probe(shell, "cat /proc/sys/kernel/random/boot_id")
+    meminfo_probe = probe(shell, "cat /proc/meminfo")
+    dropbox_probe = probe(shell, "dumpsys dropbox")
     props = parsing.parse_getprop(props_probe["text"])
+    memory = parsing.parse_free_m(memory_probe["text"])
+    memory["proc"] = parsing.parse_meminfo(meminfo_probe["text"])
     return {
         "schema": SCHEMA,
         "collected_at": datetime.now(timezone.utc).isoformat(),
@@ -58,7 +64,7 @@ def collect(shell):
             },
             props_probe["error"],
         ),
-        "memory": section(parsing.parse_free_m(memory_probe["text"]), memory_probe["error"]),
+        "memory": section(memory, memory_probe["error"]),
         "storage": section(parsing.parse_df_h(storage_probe["text"]), storage_probe["error"]),
         "battery": section(parsing.parse_battery(battery_probe["text"]), battery_probe["error"]),
         "gpu": section(parsing.parse_surfaceflinger_gles(gpu_probe["text"]), gpu_probe["error"]),
@@ -67,6 +73,16 @@ def collect(shell):
         "exit_info": section(
             {"entries": parsing.parse_exit_info(exit_probe["text"], "com.termux")},
             exit_probe["error"],
+        ),
+        "reboot": section(
+            {
+                "uptime_seconds": parsing.parse_uptime(uptime_probe["text"]).get("uptime_seconds"),
+                "boot_id": boot_id_probe["text"].strip() or None,
+                "boot_reason": props.get("sys.boot.reason"),
+                "boot_reason_raw": props.get("ro.boot.bootreason"),
+                "dropbox": parsing.parse_dropbox(dropbox_probe["text"]),
+            },
+            uptime_probe["error"],
         ),
     }
 
@@ -87,6 +103,10 @@ def validate(record):
         raise SchemaError("gpu section misses renderer")
     if not isinstance(record["exit_info"]["entries"], list):
         raise SchemaError("exit_info entries must be a list")
+    if "boot_id" not in record["reboot"]:
+        raise SchemaError("reboot section misses boot_id")
+    if not isinstance(record["reboot"]["dropbox"], list):
+        raise SchemaError("dropbox entries must be a list")
     return record
 
 
@@ -116,6 +136,12 @@ def main(argv):
     print("memory available mb: %s" % record["memory"].get("available_mb"))
     print("storage avail: %s" % record["storage"].get("avail"))
     print("battery temperature c: %s" % record["battery"].get("temperature_c"))
+    reboot = record["reboot"]
+    print("boot id %s uptime %.0fs dropbox %d" % (
+        reboot.get("boot_id"),
+        reboot.get("uptime_seconds") or 0.0,
+        len(reboot.get("dropbox") or []),
+    ))
     print("written: %s" % out)
     return 0
 
