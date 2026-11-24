@@ -297,6 +297,28 @@ def test_the_gallery_serves_the_pictures_it_lists():
     assert "at2i-" in server
 
 
+def test_the_node_saves_every_picture_into_the_system_album():
+    server = read("NodeServer.java")
+    assert "saveToAlbum(picture)" in server
+    assert "MediaStore.Images.Media.EXTERNAL_CONTENT_URI" in server
+    assert 'Environment.DIRECTORY_PICTURES + "/at2i"' in server
+
+
+def test_the_node_serves_a_save_route():
+    server = read("NodeServer.java")
+    assert 'path.equals("/save")' in server
+    assert 'field(text, "b64")' in server
+    assert "Base64.decode" in server
+
+
+def test_the_web_view_saves_pictures_through_the_bridge():
+    activity = read("MainActivity.java")
+    assert "public void save(final String encoded)" in activity
+    assert "saveToAlbum(encoded)" in activity
+    page = (ROOT / "src" / "device" / "index.html").read_text(encoding="utf-8")
+    assert "window.android.save" in page
+
+
 def test_the_web_view_waits_for_the_node_to_listen():
     activity = read("MainActivity.java")
     assert "onReceivedError" in activity

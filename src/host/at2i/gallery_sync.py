@@ -1,7 +1,9 @@
 import argparse
 import base64
+import json
 import subprocess
 import sys
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -59,6 +61,42 @@ def scan(name):
     shell("am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://%s/%s" % (ALBUM, name))
 
 
+NODE = "http://127.0.0.1:18082"
+
+
+def node_items():
+    try:
+        adb.run(["forward", "tcp:18082", "tcp:8082"], timeout=30)
+        raw = urllib.request.urlopen(NODE + "/gallery", timeout=15).read()
+        return [item["name"] for item in json.loads(raw.decode("utf-8")).get("items", [])]
+    except Exception:
+        return []
+
+
+def pull_node_picture(name, scratch):
+    raw = urllib.request.urlopen(NODE + "/gallery/" + name, timeout=300).read()
+    path = scratch / name
+    path.write_bytes(raw)
+    return path
+
+
+def move(names, pull, already, scratch, limit):
+    moved = 0
+    for name in names:
+        if name in already:
+            continue
+        try:
+            path = pull(name, scratch)
+            push_picture(path)
+            scan(name)
+            moved += 1
+        except Exception as error:
+            print("could not move %s: %s" % (name, error))
+        if moved >= limit:
+            break
+    return moved
+
+
 def main(argv):
     parser = argparse.ArgumentParser()
     parser.add_argument("--scratch", default=str(ROOT / "artifacts" / "gallery"))
@@ -67,24 +105,12 @@ def main(argv):
     scratch = Path(args.scratch)
     scratch.mkdir(parents=True, exist_ok=True)
     shell("mkdir -p %s" % ALBUM)
-    wanted = gallery_names()
-    if not wanted:
+    already = album_names()
+    moved = move(node_items(), pull_node_picture, already, scratch, args.limit)
+    moved += move(gallery_names(), pull_picture, already, scratch, args.limit - moved)
+    if not moved:
         print("no pictures to move")
         return 0
-    already = album_names()
-    moved = 0
-    for name in wanted:
-        if name in already:
-            continue
-        try:
-            path = pull_picture(name, scratch)
-            push_picture(path)
-            scan(name)
-            moved += 1
-        except Exception as error:
-            print("could not move %s: %s" % (name, error))
-        if moved >= args.limit:
-            break
     print("moved %d picture(s) into %s and told the media scanner" % (moved, ALBUM))
     return 0
 

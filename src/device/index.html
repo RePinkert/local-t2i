@@ -393,6 +393,13 @@ album.addEventListener('click', async function () {
   }
 });
 
+save.addEventListener('click', function (event) {
+  if (window.android && window.android.save && window.currentImage()) {
+    event.preventDefault();
+    window.android.save(window.currentImage());
+  }
+});
+
 go.addEventListener('click', run);
 again.addEventListener('click', run);
 box.addEventListener('keydown', function (event) {

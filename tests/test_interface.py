@@ -136,6 +136,29 @@ def test_a_saved_picture_also_lands_in_the_shared_album_folder(tmp_path):
         server.shutdown()
 
 
+def test_a_saved_picture_is_announced_to_the_media_scanner(tmp_path, monkeypatch):
+    server, port = start_device_service(tmp_path)
+    module = load_device_service()
+    seen = []
+    monkeypatch.setattr(module.shutil, "which", lambda name: "/system/bin/am")
+    monkeypatch.setattr(module.subprocess, "run", lambda command, **kwargs: seen.append(command))
+    raw = base64.b64encode(b"\x89PNG\r\n\x1a\nscan").decode("ascii")
+    try:
+        body, _ = client.request(
+            "127.0.0.1",
+            "/save",
+            method="POST",
+            payload={"b64": raw, "prompt": "a bird"},
+            port=port,
+        )
+        answer = json.loads(body.decode("utf-8"))
+        assert "shared" in answer["path"]
+        assert seen and seen[0][0] == "am"
+        assert "MEDIA_SCANNER_SCAN_FILE" in " ".join(seen[0])
+    finally:
+        server.shutdown()
+
+
 def test_a_generated_picture_lands_in_the_gallery_by_itself(tmp_path, monkeypatch):
     server, port = start_device_service(tmp_path)
     module = load_device_service()

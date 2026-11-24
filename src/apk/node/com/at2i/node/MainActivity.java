@@ -202,6 +202,30 @@ public class MainActivity extends Activity {
         Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
     }
 
+    private void saveToAlbum(String encoded) {
+        try {
+            byte[] raw = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT);
+            String name = "at2i-" + System.currentTimeMillis() + ".png";
+            android.content.ContentValues values = new android.content.ContentValues();
+            values.put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, name);
+            values.put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png");
+            values.put(android.provider.MediaStore.Images.Media.RELATIVE_PATH,
+                    android.os.Environment.DIRECTORY_PICTURES + "/at2i");
+            android.net.Uri uri = getContentResolver().insert(
+                    android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+            if (uri == null) {
+                toast("相册不接受这张图");
+                return;
+            }
+            java.io.OutputStream out = getContentResolver().openOutputStream(uri);
+            out.write(raw);
+            out.close();
+            toast("已存进相册");
+        } catch (Exception error) {
+            toast("存相册失败：" + error.getMessage());
+        }
+    }
+
     private class Bridge {
         @JavascriptInterface
         public void say(final String text) {
@@ -209,6 +233,16 @@ public class MainActivity extends Activity {
                 @Override
                 public void run() {
                     status.setText(text);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void save(final String encoded) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    saveToAlbum(encoded);
                 }
             });
         }

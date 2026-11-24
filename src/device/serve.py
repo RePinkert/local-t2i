@@ -1,5 +1,6 @@
 import argparse
 import base64
+import shutil
 import json
 import os
 import socket
@@ -84,6 +85,19 @@ def shared_folder():
     return None
 
 
+def scan_media(path):
+    if not shutil.which("am"):
+        return
+    try:
+        subprocess.run(
+            ["am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE", "-d", "file://%s" % path],
+            capture_output=True,
+            timeout=30,
+        )
+    except OSError:
+        pass
+
+
 GALLERY_ROOT = None
 
 
@@ -106,7 +120,10 @@ def save_to_gallery(raw, prompt):
     shared = shared_folder()
     if shared is not None:
         try:
-            (shared / path.name).write_bytes(raw)
+            target = shared / path.name
+            target.write_bytes(raw)
+            scan_media(target)
+            return target
         except OSError:
             pass
     return path

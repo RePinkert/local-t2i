@@ -98,6 +98,9 @@ public class NodeServer {
             if ("POST".equals(request.method) && path.equals("/v1/images/generations")) {
                 return generate(request);
             }
+            if ("POST".equals(request.method) && path.equals("/save")) {
+                return save(request);
+            }
             if (path.equals("/gallery")) {
                 return TinyHttp.Answer.json(gallery());
             }
@@ -364,8 +367,54 @@ public class NodeServer {
                 return broken;
             }
         }
+        saveToAlbum(picture);
         String encoded = base64(picture);
         return TinyHttp.Answer.json("{\"created\":0,\"data\":[{\"b64_json\":\"" + encoded + "\"}]}");
+    }
+
+    private TinyHttp.Answer save(TinyHttp.Request incoming) throws Exception {
+        String text = new String(incoming.body, StandardCharsets.UTF_8);
+        String encoded = field(text, "b64");
+        byte[] raw = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT);
+        if (raw.length == 0) {
+            TinyHttp.Answer bad = TinyHttp.Answer.json("{\"error\":\"no image\"}");
+            bad.code = 400;
+            return bad;
+        }
+        String stamp = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss").format(new java.util.Date());
+        File picture = new File(store.out(), "at2i-" + stamp + ".png");
+        java.io.FileOutputStream output = new java.io.FileOutputStream(picture);
+        output.write(raw);
+        output.close();
+        saveToAlbum(picture);
+        return TinyHttp.Answer.json("{\"path\":\"" + escape(picture.getAbsolutePath()) + "\"}");
+    }
+
+    private void saveToAlbum(File picture) {
+        try {
+            android.content.ContentValues values = new android.content.ContentValues();
+            values.put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, picture.getName());
+            values.put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png");
+            values.put(android.provider.MediaStore.Images.Media.RELATIVE_PATH,
+                    android.os.Environment.DIRECTORY_PICTURES + "/at2i");
+            android.net.Uri uri = context.getContentResolver().insert(
+                    android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+            if (uri == null) {
+                return;
+            }
+            java.io.InputStream input = new java.io.FileInputStream(picture);
+            java.io.OutputStream output = context.getContentResolver().openOutputStream(uri);
+            byte[] buffer = new byte[65536];
+            int read;
+            while ((read = input.read(buffer)) > 0) {
+                output.write(buffer, 0, read);
+            }
+            output.close();
+            input.close();
+            Log.i(TAG, "saved into the album: " + uri);
+        } catch (Exception error) {
+            Log.e(TAG, "could not save into the album", error);
+        }
     }
 
     private String run(List<String> command, long budgetSeconds) throws Exception {
