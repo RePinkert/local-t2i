@@ -183,3 +183,11 @@ def test_the_vulkan_build_kills_the_leftover_compilers_first():
     script = (ROOT / "scripts" / "build-android-vulkan.ps1").read_text(encoding="utf-8")
     assert "glslc|vulkan-shaders-gen" in script
     assert "Stop-Process" in script
+
+
+def test_the_vulkan_build_puts_the_spirv_headers_on_the_include_path():
+    script = (ROOT / "scripts" / "build-android-vulkan.ps1").read_text(encoding="utf-8")
+    assert "spirv-headers" in script
+    assert "spirv.hpp" in script
+    assert 'Vulkan_INCLUDE_DIR' in script
+    assert ');$spirvInclude' in script

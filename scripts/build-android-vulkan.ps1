@@ -66,6 +66,11 @@ $vulkanLib = Get-ChildItem $libvulkan -Recurse -Filter 'libvulkan.so' | Sort-Obj
 if (-not $vulkanLib) {
     throw "no libvulkan.so found in the ndk sysroot at $libvulkan"
 }
+$spirvInclude = Join-Path $tools 'spirv-headers\include'
+if (-not (Test-Path (Join-Path $spirvInclude 'spirv\unified1\spirv.hpp'))) {
+    throw "spirv headers are missing at $spirvInclude"
+}
+$vulkanInclude = "$(Join-Path $tools 'vulkan-headers\include');$spirvInclude"
 
 $arguments = @(
     "-B", "`"$build`"",
@@ -79,7 +84,7 @@ $arguments = @(
     "-DGGML_VULKAN=ON",
     "-DGGML_VULKAN_SHADERS_GEN_TOOLCHAIN=`"$genToolchain`"",
     "-DVulkan_GLSLC_EXECUTABLE=`"$glslc`"",
-    "-DVulkan_INCLUDE_DIR=`"$(Join-Path $tools 'vulkan-headers\include')`"",
+    "-DVulkan_INCLUDE_DIR=`"$vulkanInclude`"",
     "-DVulkan_LIBRARY=`"$($vulkanLib.FullName)`"",
     "-DVulkan_DIR=`"$vulkanCmake`"",
     "-DSPIRV-Headers_DIR=`"$vulkanCmake`"",
