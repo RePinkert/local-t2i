@@ -1,8 +1,91 @@
 diff --git a/src/ggml-vulkan/ggml-vulkan.cpp b/src/ggml-vulkan/ggml-vulkan.cpp
-index 47318cd2..1cea5918 100644
+index 47318cd2..4e37198b 100644
 --- a/src/ggml-vulkan/ggml-vulkan.cpp
 +++ b/src/ggml-vulkan/ggml-vulkan.cpp
-@@ -3185,6 +3185,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+@@ -2407,6 +2407,54 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+         GGML_TYPE_Q2_K, GGML_TYPE_Q3_K, GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_TQ1_0, GGML_TYPE_TQ2_0,
+     };
+ 
++    auto fixed_quant_f32_spv = [](ggml_type type, bool f16acc, bool fp32_only) -> std::pair<size_t, const void *> {
++        if (fp32_only) {
++            switch (type) {
++#define FIXED_QUANT_SPV_FP32(TYPE, tstr) case TYPE: return {matmul_quant_f32_##tstr##_fp32_len, (const void *) matmul_quant_f32_##tstr##_fp32_data};
++            FIXED_QUANT_SPV_FP32(GGML_TYPE_Q1_0, q1_0)
++            FIXED_QUANT_SPV_FP32(GGML_TYPE_Q2_0, q2_0)
++            FIXED_QUANT_SPV_FP32(GGML_TYPE_Q4_0, q4_0)
++            FIXED_QUANT_SPV_FP32(GGML_TYPE_Q4_1, q4_1)
++            FIXED_QUANT_SPV_FP32(GGML_TYPE_Q5_0, q5_0)
++            FIXED_QUANT_SPV_FP32(GGML_TYPE_Q5_1, q5_1)
++            FIXED_QUANT_SPV_FP32(GGML_TYPE_Q8_0, q8_0)
++            FIXED_QUANT_SPV_FP32(GGML_TYPE_Q2_K, q2_k)
++            FIXED_QUANT_SPV_FP32(GGML_TYPE_Q3_K, q3_k)
++            FIXED_QUANT_SPV_FP32(GGML_TYPE_Q4_K, q4_k)
++            FIXED_QUANT_SPV_FP32(GGML_TYPE_Q5_K, q5_k)
++            FIXED_QUANT_SPV_FP32(GGML_TYPE_Q6_K, q6_k)
++            FIXED_QUANT_SPV_FP32(GGML_TYPE_TQ1_0, tq1_0)
++            FIXED_QUANT_SPV_FP32(GGML_TYPE_TQ2_0, tq2_0)
++#undef FIXED_QUANT_SPV_FP32
++            default: break;
++            }
++            return {matmul_quant_f32_fp32_len, (const void *) matmul_quant_f32_fp32_data};
++        }
++        switch (type) {
++#define FIXED_QUANT_SPV(TYPE, tstr) \
++        case TYPE: return f16acc ? std::pair<size_t, const void *>{matmul_quant_f32_##tstr##_f16acc_len, (const void *) matmul_quant_f32_##tstr##_f16acc_data} \
++                                 : std::pair<size_t, const void *>{matmul_quant_f32_##tstr##_len, (const void *) matmul_quant_f32_##tstr##_data};
++        FIXED_QUANT_SPV(GGML_TYPE_Q1_0, q1_0)
++        FIXED_QUANT_SPV(GGML_TYPE_Q2_0, q2_0)
++        FIXED_QUANT_SPV(GGML_TYPE_Q4_0, q4_0)
++        FIXED_QUANT_SPV(GGML_TYPE_Q4_1, q4_1)
++        FIXED_QUANT_SPV(GGML_TYPE_Q5_0, q5_0)
++        FIXED_QUANT_SPV(GGML_TYPE_Q5_1, q5_1)
++        FIXED_QUANT_SPV(GGML_TYPE_Q8_0, q8_0)
++        FIXED_QUANT_SPV(GGML_TYPE_Q2_K, q2_k)
++        FIXED_QUANT_SPV(GGML_TYPE_Q3_K, q3_k)
++        FIXED_QUANT_SPV(GGML_TYPE_Q4_K, q4_k)
++        FIXED_QUANT_SPV(GGML_TYPE_Q5_K, q5_k)
++        FIXED_QUANT_SPV(GGML_TYPE_Q6_K, q6_k)
++        FIXED_QUANT_SPV(GGML_TYPE_TQ1_0, tq1_0)
++        FIXED_QUANT_SPV(GGML_TYPE_TQ2_0, tq2_0)
++#undef FIXED_QUANT_SPV
++        default: break;
++        }
++        return f16acc ? std::pair<size_t, const void *>{matmul_quant_f32_f16acc_len, (const void *) matmul_quant_f32_f16acc_data}
++                      : std::pair<size_t, const void *>{matmul_quant_f32_len, (const void *) matmul_quant_f32_data};
++    };
++
+ #define FOR_EACH_LUT_TYPE_NONFP4(X) \
+     X(GGML_TYPE_IQ1_S,   iq1_s)   \
+     X(GGML_TYPE_IQ1_M,   iq1_m)   \
+@@ -2845,8 +2893,15 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+             sg_create({GGML_TYPE_BF16, GGML_TYPE_BF16, false, false}, tc_mm, "matmul_bf16", matmul_bf16_len, matmul_bf16_data, sizeof(vk_mat_mat_push_constants), 3);
+ 
+             for (const auto type : non_lut_quant_types) {
+-                sg_create_quant({type, GGML_TYPE_F32, false, true},  tc_mmq, "matmul_quant_f32_f16acc", SPV_DOT2_F16ACC(matmul_quant_f32), sizeof(vk_mat_mat_push_constants), 3);
+-                sg_create_quant({type, GGML_TYPE_F32, false, false}, tc_mmq, "matmul_quant_f32",        SPV_DOT2(matmul_quant_f32),        sizeof(vk_mat_mat_push_constants), 3);
++                if (device->dot2_f16) {
++                    sg_create_quant({type, GGML_TYPE_F32, false, true},  tc_mmq, "matmul_quant_f32_f16acc", SPV_DOT2_F16ACC(matmul_quant_f32), sizeof(vk_mat_mat_push_constants), 3);
++                    sg_create_quant({type, GGML_TYPE_F32, false, false}, tc_mmq, "matmul_quant_f32",        SPV_DOT2(matmul_quant_f32),        sizeof(vk_mat_mat_push_constants), 3);
++                } else {
++                    const auto spv_acc = fixed_quant_f32_spv(type, true,  false);
++                    const auto spv_f32 = fixed_quant_f32_spv(type, false, false);
++                    sg_create_quant({type, GGML_TYPE_F32, false, true},  tc_mmq, "matmul_quant_f32_f16acc", spv_acc.first, spv_acc.second, sizeof(vk_mat_mat_push_constants), 3);
++                    sg_create_quant({type, GGML_TYPE_F32, false, false}, tc_mmq, "matmul_quant_f32",        spv_f32.first, spv_f32.second, sizeof(vk_mat_mat_push_constants), 3);
++                }
+             }
+     #define X_SG(TYPE, tstr) \
+             sg_create({TYPE, GGML_TYPE_F32, false, true},  tc_mmq, "matmul_" #tstr "_f32_f16acc", SPV_DOT2_F16ACC(matmul_##tstr##_f32), sizeof(vk_mat_mat_push_constants), 3); \
+@@ -2961,7 +3016,8 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+             sg_create({GGML_TYPE_BF16, GGML_TYPE_BF16, false, false}, tc_mm, "matmul_bf16",  matmul_bf16_fp32_len,    matmul_bf16_fp32_data,    sizeof(vk_mat_mat_push_constants), 3);
+ 
+             for (const auto type : non_lut_quant_types) {
+-                sg_create_quant({type, GGML_TYPE_F32, false, false}, tc_mmq, "matmul_quant_f32", matmul_quant_f32_fp32_len, matmul_quant_f32_fp32_data, sizeof(vk_mat_mat_push_constants), 3);
++                const auto spv_fp32 = fixed_quant_f32_spv(type, false, true);
++                sg_create_quant({type, GGML_TYPE_F32, false, false}, tc_mmq, "matmul_quant_f32", spv_fp32.first, spv_fp32.second, sizeof(vk_mat_mat_push_constants), 3);
+             }
+     #define X_SG_FP32(TYPE, tstr) \
+             sg_create({TYPE, GGML_TYPE_F32, false, false}, tc_mmq, "matmul_" #tstr "_f32", matmul_##tstr##_f32_fp32_len, matmul_##tstr##_f32_fp32_data, sizeof(vk_mat_mat_push_constants), 3);
+@@ -3185,6 +3241,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
              ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f32_f32[w][GGML_TYPE_MXFP4][i],   "mul_mat_vec_mxfp4_f32_f32",   OCP_DMMV_LEN(arr_dmmv_mxfp4_f32_f32, reduc16), OCP_DMMV_DATA(arr_dmmv_mxfp4_f32_f32, reduc16), "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq, i+1}, 1, true, use_subgroups16, force_subgroup_size16);
              ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f32_f32[w][GGML_TYPE_NVFP4][i],   "mul_mat_vec_nvfp4_f32_f32",   OCP_DMMV_LEN(arr_dmmv_nvfp4_f32_f32, reduc16), OCP_DMMV_DATA(arr_dmmv_nvfp4_f32_f32, reduc16), "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq, i+1}, 1, true, use_subgroups16, force_subgroup_size16);
  
@@ -10,7 +93,7 @@ index 47318cd2..1cea5918 100644
              ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f16_f32[w][GGML_TYPE_F32 ][i], "mul_mat_vec_f32_f16_f32",  arr_dmmv_f32_f16_f32_len[reduc],  arr_dmmv_f32_f16_f32_data[reduc],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {1, 1, 1}, {wg_size_subgroup, 1, i+1}, 1, false, use_subgroups, force_subgroup_size);
              ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f16_f32[w][GGML_TYPE_F16 ][i], "mul_mat_vec_f16_f16_f32",  arr_dmmv_f16_f16_f32_len[reduc],  arr_dmmv_f16_f16_f32_data[reduc],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {2, 1, 1}, {wg_size_subgroup, 2, i+1}, 1, false, use_subgroups, force_subgroup_size);
              ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f16_f32[w][GGML_TYPE_BF16][i], "mul_mat_vec_bf16_f16_f32", arr_dmmv_bf16_f16_f32_len[reduc], arr_dmmv_bf16_f16_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {2, 1, 1}, {wg_size_subgroup, 2, i+1}, 1, false, use_subgroups, force_subgroup_size);
-@@ -3214,6 +3215,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+@@ -3214,6 +3271,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
              ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f16_f32[w][GGML_TYPE_MXFP4][i],   "mul_mat_vec_mxfp4_f16_f32",   OCP_DMMV_LEN(arr_dmmv_mxfp4_f16_f32, reduc16), OCP_DMMV_DATA(arr_dmmv_mxfp4_f16_f32, reduc16), "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq, i+1}, 1, true, use_subgroups16, force_subgroup_size16);
              ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f16_f32[w][GGML_TYPE_NVFP4][i],   "mul_mat_vec_nvfp4_f16_f32",   OCP_DMMV_LEN(arr_dmmv_nvfp4_f16_f32, reduc16), OCP_DMMV_DATA(arr_dmmv_nvfp4_f16_f32, reduc16), "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq, i+1}, 1, true, use_subgroups16, force_subgroup_size16);
  
@@ -18,7 +101,7 @@ index 47318cd2..1cea5918 100644
  #if defined(GGML_VULKAN_INTEGER_DOT_GLSLC_SUPPORT)
              if (device->integer_dot_product) {
                  const uint32_t subgroup_size_int = (device->vendor_id == VK_VENDOR_ID_INTEL && device->subgroup_size_control) ? device->subgroup_min_size : device->subgroup_size;
-@@ -6259,6 +6261,12 @@ static uint32_t ggml_vk_guess_split_k(ggml_backend_vk_context * ctx, uint32_t m,
+@@ -6259,6 +6317,12 @@ static uint32_t ggml_vk_guess_split_k(ggml_backend_vk_context * ctx, uint32_t m,
      if (disable_split_k) {
          return 1;
      }
@@ -31,7 +114,7 @@ index 47318cd2..1cea5918 100644
  
      const bool rdna = ctx->device->architecture == AMD_RDNA3 || ctx->device->architecture == AMD_RDNA4;
      uint32_t split_k = 1;
-@@ -6404,6 +6412,7 @@ static bool ggml_vk_prec_allows_f16acc(ggml_prec prec) {
+@@ -6404,6 +6468,7 @@ static bool ggml_vk_prec_allows_f16acc(ggml_prec prec) {
  }
  
  static bool ggml_vk_get_mul_mat_mat_f16acc(ggml_backend_vk_context * ctx, ggml_type src0_type, ggml_type src1_type, ggml_prec acc_prec) {
@@ -39,7 +122,7 @@ index 47318cd2..1cea5918 100644
      if (src0_type == GGML_TYPE_F32 || src0_type == GGML_TYPE_BF16) return false;
      if (src1_type == GGML_TYPE_Q8_1) return false;
      const bool prec_allows_f16 = ggml_vk_prec_allows_f16acc(acc_prec);
-@@ -6828,9 +6837,22 @@ static void ggml_vk_mul_mat_q_f16(ggml_backend_vk_context* ctx, vk_context& subc
+@@ -6828,9 +6893,22 @@ static void ggml_vk_mul_mat_q_f16(ggml_backend_vk_context* ctx, vk_context& subc
      const std::vector<vk_matmul_pipeline_pair>* mmp_map =
          ggml_vk_get_mul_mat_mat_pipeline_map(ctx, src0->type, y_kernel_type, ggml_prec_get_acc(dst));
  
@@ -63,7 +146,7 @@ index 47318cd2..1cea5918 100644
      if (qx_needs_dequant) {
          // dequant src0 to f16
          mmp_map = ggml_vk_get_mul_mat_mat_pipeline_map(ctx, f16_type, y_kernel_type, ggml_prec_get_acc(dst));
-@@ -7187,6 +7209,14 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
+@@ -7187,6 +7265,14 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
  
      if (dmmv == nullptr) {
          // Fall back to f16 dequant mul mat
@@ -78,7 +161,7 @@ index 47318cd2..1cea5918 100644
          dmmv = ggml_vk_get_dequantize_mul_mat_vec(ctx, src0->type, y_kernel_type, ne11, ne20, ne00);
          quantize_y = false;
      }
-@@ -7207,6 +7237,12 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
+@@ -7207,6 +7293,12 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
  
      GGML_ASSERT(!qx_needs_dequant || to_fp16_vk_0 != nullptr);  // NOLINT
      GGML_ASSERT(!qy_needs_dequant || to_fp16_vk_1 != nullptr);  // NOLINT
@@ -91,8 +174,25 @@ index 47318cd2..1cea5918 100644
      GGML_ASSERT(dmmv != nullptr);
  
      const uint64_t x_ne = ggml_nelements(src0);
+diff --git a/src/ggml-vulkan/vulkan-shaders/mul_mm.comp b/src/ggml-vulkan/vulkan-shaders/mul_mm.comp
+index 19d37870..d6ce103b 100644
+--- a/src/ggml-vulkan/vulkan-shaders/mul_mm.comp
++++ b/src/ggml-vulkan/vulkan-shaders/mul_mm.comp
+@@ -33,8 +33,12 @@
+ 
+ #ifdef MULMAT_QUANT
+ #include "ggml_type_ids.glsl"
++#ifdef MULMAT_QUANT_FIXED_TYPE
++const uint MmTypeA = MULMAT_QUANT_FIXED_TYPE;
++#else
+ layout (constant_id = 12) const uint MmTypeA = 0;
+ #endif
++#endif
+ 
+ #include "types.glsl"
+ #include "dot_product_funcs.glsl"
 diff --git a/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp b/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
-index 00304e51..c80a8b90 100644
+index 00304e51..b759963e 100644
 --- a/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
 +++ b/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
 @@ -120,6 +120,15 @@ int execute_command(std::vector<std::string>& command, std::string& stdout_str,
@@ -151,7 +251,7 @@ index 00304e51..c80a8b90 100644
  
          close(stdout_pipe[0]);
          close(stderr_pipe[0]);
-@@ -664,17 +680,49 @@ void matmul_shaders(bool fp16, MatMulIdType matmul_id_type, bool coopmat, bool c
+@@ -664,17 +680,62 @@ void matmul_shaders(bool fp16, MatMulIdType matmul_id_type, bool coopmat, bool c
  
      // Quant shader: one SPIR-V for all quant types, selected via MmTypeA spec constant
      {
@@ -206,6 +306,19 @@ index 00304e51..c80a8b90 100644
          if (!coopmat2) {
 -            string_to_spv(shader_name + "_quant_f32" + dot2_sfx, source_name, merge_maps(merge_maps(base_dict, quant_float_type_dict), {{"MULMAT_QUANT", "1"}, {"LOAD_VEC_B", load_vec}, {"B_TYPE", aligned_b_type_f32}, {"B_TYPE_SCALAR", "float"}, {"B_TYPEV4", "vec4"}, {"D_TYPE", "float"}}), fp16, coopmat, coopmat2, f16acc);
 +            string_to_spv(shader_name + "_quant_f32" + dot2_sfx, source_name, quant_defines_f32, fp16, coopmat, coopmat2, f16acc);
++        }
++
++        if (matmul_id_type == MatMulIdType::NONE && !coopmat && !coopmat2 && !dot2) {
++            const std::vector<std::pair<std::string, std::string>> fixed_quant_types = {
++                {"q1_0", "41u"}, {"q2_0", "42u"}, {"q4_0", "2u"}, {"q4_1", "3u"}, {"q5_0", "6u"}, {"q5_1", "7u"},
++                {"q8_0", "8u"}, {"q2_k", "10u"}, {"q3_k", "11u"}, {"q4_k", "12u"}, {"q5_k", "13u"}, {"q6_k", "14u"},
++                {"tq1_0", "34u"}, {"tq2_0", "35u"},
++            };
++            for (const auto& fixed_type : fixed_quant_types) {
++                std::map<std::string, std::string> fixed_quant_defines = quant_defines_f32;
++                fixed_quant_defines["MULMAT_QUANT_FIXED_TYPE"] = fixed_type.second;
++                string_to_spv(shader_name + "_quant_f32_" + fixed_type.first, source_name, fixed_quant_defines, fp16, coopmat, coopmat2, f16acc);
++            }
          }
      }
  }

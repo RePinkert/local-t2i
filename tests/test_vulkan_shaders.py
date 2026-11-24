@@ -62,6 +62,23 @@ DEFINES = {
         "-DD_TYPE=float",
         "-DMULMAT_QUANT=1",
     ],
+    "quant_f32_fixed": [
+        "-DACC_TYPE=float",
+        "-DACC_TYPEV2=vec2",
+        "-DACC_TYPE_VEC4=vec4",
+        "-DFLOAT_TYPE=float",
+        "-DFLOAT_TYPEV2=vec2",
+        "-DFLOAT_TYPEV4=vec4",
+        "-DFLOAT_TYPEV8=f16vec8",
+        "-DLOAD_VEC_A=4",
+        "-DLOAD_VEC_B=4",
+        "-DB_TYPE=vec4",
+        "-DB_TYPEV4=vec4",
+        "-DB_TYPE_SCALAR=float",
+        "-DD_TYPE=float",
+        "-DMULMAT_QUANT=1",
+        "-DMULMAT_QUANT_FIXED_TYPE=2u",
+    ],
     "quant_f32_dot2": [
         "-DACC_TYPE=float",
         "-DACC_TYPEV2=vec2",
@@ -150,6 +167,31 @@ def test_the_dot2_variant_skips_the_broken_optimizer():
     assert skip < opt
 
 
+def test_the_quant_type_can_be_pinned_at_compile_time():
+    shader = (SHADERS / "mul_mm.comp").read_text(encoding="utf-8")
+    assert "#ifdef MULMAT_QUANT_FIXED_TYPE" in shader
+    assert "const uint MmTypeA = MULMAT_QUANT_FIXED_TYPE;" in shader
+    assert "layout (constant_id = 12) const uint MmTypeA = 0;" in shader
+
+
+def test_the_generator_emits_a_fixed_type_shader_per_quant_type():
+    source = GENERATOR.read_text(encoding="utf-8")
+    assert '"MULMAT_QUANT_FIXED_TYPE"] = ' in source
+    assert '"_quant_f32_" + fixed_type.first' in source
+    assert '{"q4_0", "2u"}' in source
+    assert '{"q8_0", "8u"}' in source
+    assert '{"q4_k", "12u"}' in source
+    assert "matmul_id_type == MatMulIdType::NONE" in source
+
+
+def test_the_runtime_prefers_the_fixed_type_shader():
+    runtime = (SHADERS.parent / "ggml-vulkan.cpp").read_text(encoding="utf-8")
+    assert "fixed_quant_f32_spv" in runtime
+    assert runtime.count("fixed_quant_f32_spv(type") == 3
+    assert "FIXED_QUANT_SPV(GGML_TYPE_Q4_0, q4_0)" in runtime
+    assert "FIXED_QUANT_SPV_FP32(GGML_TYPE_Q8_0, q8_0)" in runtime
+
+
 def test_the_generator_drains_stderr_without_deadlocking():
     source = GENERATOR.read_text(encoding="utf-8")
     body = source[source.index("int execute_command"):source.index("std::map<std::string, std::string> merge_maps")]
@@ -160,7 +202,7 @@ def test_the_generator_drains_stderr_without_deadlocking():
 @pytest.mark.skipif(not GENERATOR.is_file(), reason="the vulkan shaders are not checked out")
 def test_the_compiled_defines_are_the_ones_the_generator_emits():
     source = GENERATOR.read_text(encoding="utf-8")
-    skipped = {"ACC_TYPE", "ACC_TYPEV2", "ACC_TYPE_VEC4", "D_TYPE", "DD_TYPE"}
+    skipped = {"ACC_TYPE", "ACC_TYPEV2", "ACC_TYPE_VEC4", "D_TYPE", "DD_TYPE", "MULMAT_QUANT_FIXED_TYPE"}
     for defines in DEFINES.values():
         for define in defines:
             key, value = define[2:].split("=", 1)
@@ -177,6 +219,8 @@ def test_the_patch_carries_the_generator_fix():
     assert b'quant_defines_f32.erase("FLOAT16")' in patch
     assert b'quant_defines_f32["FLOAT16"] = "1"' in patch
     assert b"std::thread stderr_reader" in patch
+    assert b"MULMAT_QUANT_FIXED_TYPE" in patch
+    assert b"fixed_quant_f32_spv" in patch
 
 
 def test_the_vulkan_build_kills_the_leftover_compilers_first():
