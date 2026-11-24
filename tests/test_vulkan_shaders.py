@@ -95,6 +95,18 @@ def test_the_generator_pins_the_types_of_the_quantized_shader():
     assert source.count('"B_TYPE"] = "f16vec4"') == 1
 
 
+@pytest.mark.skipif(not GENERATOR.is_file(), reason="the vulkan shaders are not checked out")
+def test_the_compiled_defines_are_the_ones_the_generator_emits():
+    source = GENERATOR.read_text(encoding="utf-8")
+    skipped = {"ACC_TYPE", "ACC_TYPEV2", "ACC_TYPE_VEC4", "D_TYPE", "DD_TYPE"}
+    for defines in DEFINES.values():
+        for define in defines:
+            key, value = define[2:].split("=", 1)
+            if key in skipped:
+                continue
+            assert '"' + key + '"] = "' + value + '"' in source, key + " " + value
+
+
 def test_the_patch_carries_the_generator_fix():
     patch = (ROOT / "scripts" / "patches" / "0001-vulkan-quantized-matmul-on-this-gpu.patch").read_bytes()
     assert b"vulkan-shaders-gen.cpp" in patch
