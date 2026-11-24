@@ -479,3 +479,22 @@ SD1.5 512/4 直接跑（shell 与 run-as com.termux 都一样）：**第一步�
 **app 上下文的实验被锁屏挡住** ✗✗：设备中途自动锁屏 → HyperOS 安装门禁回 `INSTALL_FAILED_USER_RESTRICTED` ✓✓、app 处于无 activity 无 service 的坏状态 ✓✓，要解锁重装才能继续。
 
 **下一步**：(1) MOSS GPU 找回吞吐——试 f16acc 开（省 f32 累加）、把 dequant 路线与 te=GPU 组合（旧 164 s 的路线）；(2) 像素契约对齐配置再测；(3) 解锁后 app 上下文重测。
+
+### 三组基准汇总与图像契约（2026-11-25，shell 域，同机交叉测）
+
+**同权重同 seed 的图像契约** ✓✓：MOSS 256/4 GPU（量化直通，te=cpu）vs CPU 的 **PSNR 37.3 dB ≥ 35 dB —— 契约通过** ✓✓（MAE 0.0087）。**修复后的量化 matmul 在 5B DiT 的端到端出图上是正确的** ✓✓✓。附带发现：**te=Vulkan0 的图和 CPU 差得远** ✗✗（MAE 0.38）—— **TE 在 GPU 上跑出的 embedding 与 CPU 不同** ✗✗（`dequant_funcs.glsl` 的 iq 系 LUT 也用 `unpack8` ✗✗ —— 已随整仓换名一并修掉 ✓✓，但 TE=GPU 仍建议留观）✓✓。
+
+**`unpack8` 整仓清除后的复测** ✓✓：q8_0 的 matvec 管线**现在能建出来且数值正确** ✓✓（vec col 9.394/5.189/-7.506/-1.708 对参考 9.393/5.189/-7.505/-1.707 ✓✓）——**上次「q8_0 matvec 管线建不出来」的根因也是 unpack8** ✓✓✓。量化 matmul 误差保持 0.052/0.067 ✓✓，138 处裸 `unpack8` 全部换成手写移位（`types.glsl` 的 `mm_unpack8`）✓✓。
+
+**SD1.5 512/4 步（交叉测，GPU vs CPU 同批交替跑）**：
+
+| 轮次 | GPU（量化直通，无 dequant） | CPU |
+| --- | --- | --- |
+| 1 | **47.0 s** | 59.9 s |
+| 2 | **48.1 s** | 60.8 s |
+
+**GPU 快 21%** ✓✓✓ —— **目标的第一组基准达成，而且是「无 FORCE_DEQUANT」的配置** ✓✓✓。（dequant 路线更快：39.9/41.8 s ✓✓，但目标要摆脱它 ✓✓。注意 CPU 基线随机器状态漂移 44→60 s，交叉测才作数 ✓✓。）
+
+**MOSS 256/4 步（交叉测）**：GPU（dequant 路线，最快配置）**218.5 s** vs CPU **187.2 s** ✗✗；量化直通更慢（350 s ✗✗）。**MOSS 512/4 步**：量化直通**第三步 device lost** ✗✗（每步 ~285 s，992 s 处崩）；CPU 536.7 s ✓✓。
+
+**三组基准结论**：SD1.5 512/4 GPU 胜 ✓✓；MOSS 256/4 GPU 慢 ~17% ✗✗；MOSS 512/4 GPU 崩 ✗✗。**MOSS 的 DiT 全是大矩阵量化 matmul，这套驱动没有矩阵核心（`matrix cores: none`）也没有整数点积（`int dot: 0`），标量 LUT 路径拼不过 8 核 CPU** ✓✓；dequant 路线（f16 matmul 吞吐）是这套硬件上最快的 GPU 路径 ✓✓。

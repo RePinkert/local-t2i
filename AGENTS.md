@@ -175,6 +175,9 @@
 - **shell 里跑 MOSS 的 node 配置会静默死** ✗✗：`te=cpu + --params-backend cpu` 的 MOSS 5B 在 shell 里**进程树被整组 SIGKILL** ✗✗（「prepared params backend buffers (3794.97 MB) on Vulkan_Host」之后连 exit 标记都写不出来 ✓✓）—— 内存峰值 ~10 GB、shell 进程先被 lmkd 收割 ✓✓。**`te=Vulkan0` 就能跑完** ✓✓（省掉 3.2 GB TE 常驻 ✓✓）——**MOSS 的 shell 基准一律 te=Vulkan0** ✓✓。
 - **量化直通比 dequant 更慢，在 MOSS 上慢一倍** ✗✗✗：MOSS 256/4 GPU 实测 **quant 直通 333 s 采样 vs CPU 144 s** ✗✗（慢 2.2 倍 ✓✓），**比旧的 dequant 路线（164 s ✗✗）还慢** ✗✗ —— **「dequant 是开销」这个前提对这块 GPU 不成立** ✗✗：dequant 路线把 A 先转 f16 再走 `matmul_f16`，吃到了 Adreno 的 f16 吞吐，而 quant 直通每 tile 在 shmem 里做 LUT 反量化且全程 f32 累加 ✗✗。**提速方向：f16acc 开回去、或 dequant + te=GPU 的组合** ✓✓。
 - **像素契约的对照要旗子对齐** ✓✓：同权重同 seed 下 GPU（`--lora-apply-mode immediately --conv-direct off`）vs CPU（默认 auto LoRA）**MAE 0.094、PSNR 17.4 dB 超容差** ✗✗ —— **LoRA 合并进 q4_0 权重 vs 运行时叠加本来就不同图** ✓✓；而**把 GPU 专属 flag 原样给 CPU 会直接 abort** ✗✗（`--conv-direct off`/`--lora-apply-mode immediately` 在 CPU 路径不安全 ✓✓）。**对照要一边减旗一边加旗** ✓✓。
+- **`unpack8` 整仓清掉后 q8_0 的 matvec 也修好了** ✓✓✓：**「q8_0 matvec 管线建不出来」的根因也是 `unpack8`** ✓✓ —— 138 处裸调用全部换成 `types.glsl` 的 `mm_unpack8` 后，管线能建、数值正确（9.394 对 9.393 ✓✓）。**te=Vulkan0 的图和 CPU 明显不同** ✗✗（MAE 0.38）—— **TE 在 GPU 上的 embedding 与 CPU 不一致** ✗✗，**MOSS/图像契约的对照一律 te=cpu** ✓✓（te=cpu 时 GPU 图与 CPU 图 PSNR 37.3 dB 过契约 ✓✓）。
+- **基准要交叉测，CPU 基线会漂** ✓✓：同一台机器同一天，SD1.5 512/4 的 CPU 墙钟从 43.8 s 漂到 63.5 s ✗✗（机器状态/热漂移 ✓✓）。**GPU 与 CPU 必须交替各跑两轮** ✓✓ —— 交叉测的结果：**GPU（量化直通）47.0/48.1 s vs CPU 59.9/60.8 s —— GPU 快 21%** ✓✓✓（dequant 路线 39.9/41.8 s 更快但目标要摆脱它 ✓✓）。**MOSS 256/4 GPU（dequant 最快配置）218.5 s vs CPU 187.2 s ✗✗**；**MOSS 512/4 量化直通第三步 device lost** ✗✗（每步 ~285 s）✓✓。
+
 
 
 
