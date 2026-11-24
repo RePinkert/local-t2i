@@ -512,3 +512,15 @@ SD1.5 512/4 直接跑（shell 与 run-as com.termux 都一样）：**第一步�
 ### 内核计时探针撞上一个分配期 SIGBUS（2026-11-25）
 
 给 `matmul-check` 加了内核计时块（MOSS 形状 k=m=3072、n=256，q4_0/q4_K/f32 各 CPU 与 Vulkan 三次取均值），想拿「为什么 MOSS 的 GPU 慢」的直接证据。**探针死在 `ggml_backend_alloc_ctx_tensors` 里** ✗✗：元信息完好（tensor 走查 total=11 599 872 字节 ✓✓）、小张量（run_quant 的几 KB）能分配 ✓✓、**12 MB 的 CPU 后端缓冲一进分配就 SIGBUS** ✗✗（`Bus error`，无断言无日志 ✓✓）——37 MB 的 `std::vector` 同进程里安然无恙 ✓✓，所以不是系统内存不够 ✓✓。栈上打了逐步标记（timing-enter/data/graph/alloc/quantize/warmup）把死点锁在 `ggml_backend_buft_alloc_buffer_n` 内部 ✓✓。**这条 bug 挂账**：探针的计时块留在源码里（标记版），下一步先绕开 `alloc_ctx_tensors`（手写 `buft_alloc_buffer`）或缩尺寸找出阈值。
+
+### 内核级计时拿到了：GPU 的量化 matmul 就是输在内核上（2026-11-25）
+
+绕开 `alloc_ctx_tensors`（逐张量 `buft_alloc_buffer` + 手工挂 `buffer`/`data`）后探针跑通 ✓✓（SIGBUS 只在多张量 plan 分配路径里出现，单张量分配 5.3 MB 无恙 ✓✓）。**MOSS DiT 形状（k=m=3072、n=256）的内核吞吐**（3 次取均值，同机同日）：
+
+| 权重类型 | CPU（8 核） | Vulkan（Adreno 830） |
+| --- | --- | --- |
+| q4_0 | 51.3 ms（94.2 GFLOPS） | **74.8 ms（64.6 GFLOPS）✗ 慢 1.5 倍** |
+| q4_K | 47.5 ms（101.8 GFLOPS） | **72.5 ms（66.6 GFLOPS）✗ 慢 1.5 倍** |
+| f32 | 74.9 ms（64.5 GFLOPS） | **36.6 ms（131.9 GFLOPS）✓ 快 2 倍** |
+
+**结论** ✓✓✓：**GPU 硬件赢 CPU 两倍（f32 内核 132 vs 64 GFLOPS）** ✓✓，**但量化内核（shmem 里逐 tile LUT 反量化）只有自家 f32 内核的一半速度** ✗✗ —— **MOSS 全量化权重正好撞在最慢的内核上，于是整链路输 CPU** ✓✓。SD1.5 赢是因为 im2col 卷积的 matmul 形状（n 是空间维 4096+）喂得饱 GPU 的 tile 并行 ✓✓。**要赢 MOSS 就要量化内核提速一倍**（或把权重一次性转 f16/缓存转换结果——5B f16 = 10 GB 装不下 ✗✗）。**dequant 路线（47 s/it）介于两者之间** ✓✓（matmul_f16 吞吐 − 每 matmul 的转换开销）✓✓。
