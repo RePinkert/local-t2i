@@ -524,3 +524,26 @@ SD1.5 512/4 直接跑（shell 与 run-as com.termux 都一样）：**第一步�
 | f32 | 74.9 ms（64.5 GFLOPS） | **36.6 ms（131.9 GFLOPS）✓ 快 2 倍** |
 
 **结论** ✓✓✓：**GPU 硬件赢 CPU 两倍（f32 内核 132 vs 64 GFLOPS）** ✓✓，**但量化内核（shmem 里逐 tile LUT 反量化）只有自家 f32 内核的一半速度** ✗✗ —— **MOSS 全量化权重正好撞在最慢的内核上，于是整链路输 CPU** ✓✓。SD1.5 赢是因为 im2col 卷积的 matmul 形状（n 是空间维 4096+）喂得饱 GPU 的 tile 并行 ✓✓。**要赢 MOSS 就要量化内核提速一倍**（或把权重一次性转 f16/缓存转换结果——5B f16 = 10 GB 装不下 ✗✗）。**dequant 路线（47 s/it）介于两者之间** ✓✓（matmul_f16 吞吐 − 每 matmul 的转换开销）✓✓。
+
+### 完整内核表与扩展清单：这块驱动的天花板是标量内核（2026-11-25）
+
+`matmul-check timing` 补全（q4_K 需 k 为 256 的倍数，小形状用 k=256；`--flash-attn on` 对 MOSS 无变化 213 s ✗✗）：
+
+| 权重（k=m=3072、n=256） | CPU 8 核 | Vulkan |
+| --- | --- | --- |
+| q4_0 | 46.9 ms（103 GF） | 74.8 ms（65 GF）✗ |
+| q4_K | 48.5 ms（100 GF） | 72.4 ms（67 GF）✗ |
+| f32 | 78.7 ms（61 GF） | 36.6 ms（132 GF）✓ |
+| f16 | 64.1 ms（75 GF） | 36.8 ms（131 GF）✓ |
+
+| 小形状（k=256、m=256、n=64，注意力式） | CPU | Vulkan |
+| --- | --- | --- |
+| q4_K | 5.4 ms | **0.8 ms ✓ 快 6.8 倍** |
+| f16 | 未测 | 0.6 ms |
+| f32 | 未测 | 0.5 ms |
+
+**小矩阵 GPU 快 6.8 倍** ✓✓（注意力不是瓶颈 ✓✓）；**大矩阵的 f16/f32 内核只有 CPU 的 1.3 倍** ✓✓，**量化内核反而输给 CPU** ✗✗。**MOSS 的 47 s/it 已贴近 f16 内核的理论上限**（5.1 TFLOP/步 ÷ 131 GFLOPS ≈ 39 s ✓✓）—— GPU 没有余量可榨 ✓✓。
+
+**驱动扩展清单（171 项）**：**没有 `VK_KHR_cooperative_matrix`、没有 `VK_NV_cooperative_matrix2`、没有 `VK_QCOM_cooperative_matrix_conversion`** ✗✗ —— **Adreno 830 的矩阵硬件在这套 Vulkan 驱动里根本没暴露** ✓✓✓，`matrix cores: none` 不是 ggml 的门槛误判，是驱动真没有 ✓✓。**`GGML_VK_DISABLE_DOT2` 对量化内核无影响**（74.7 ≈ 74.8 ms ✓✓）。
+
+**最终图景** ✓✓：GPU 只能跑标量内核 → f16/f32 大矩阵 132 GFLOPS = CPU 的 1.3 倍（被转换与调度开销吃平）→ 量化内核 65 GFLOPS 输 CPU → **MOSS（5B 全量化 DiT）在这套驱动上赢不了 8 核 CPU，是架构性天花板而非调优问题** ✓✓。SD1.5 赢是形状红利（im2col 大 n + LCM 四步）✓✓。**NPU（矩阵硬件正主）需要 Linux 主机导出，本机无 WSL** ✓✓。
