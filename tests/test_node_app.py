@@ -225,6 +225,32 @@ def test_the_quantized_matmul_is_forced_down_the_dequant_route():
     assert b"qx_needs_dequant = mmp_map == nullptr || x_non_contig || force_dequant" in patch
 
 
+def test_the_node_says_which_model_file_is_missing():
+    server = read("NodeServer.java")
+    store = read("ModelStore.java")
+    assert "missing" in server
+    assert "store.missing()" in server
+    assert "public String missing()" in store
+    assert "the runtime" in store
+    assert "503" in server
+    assert "the model is not on the device yet" in server
+
+
+def test_the_failed_run_carries_the_runtime_output():
+    server = read("NodeServer.java")
+    assert "lastRuntimeOutput" in server
+    assert "escape(lastRuntimeOutput)" in server
+    assert "tail.append(line)" in server
+
+
+def test_the_quality_knob_offers_a_twenty_five_step_iteration():
+    store = read("ModelStore.java")
+    assert '{"quick", "good", "fine"}' in store
+    assert "return 25;" in store
+    assert "精细" in store
+    assert "1015" in store
+
+
 def test_the_gallery_serves_the_pictures_it_lists():
     server = read("NodeServer.java")
     assert '"/gallery/"' in server

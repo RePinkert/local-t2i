@@ -104,7 +104,8 @@ public class NodeServer {
                 return picture(path.substring("/gallery/".length()));
             }
             if (path.equals("/health")) {
-                return TinyHttp.Answer.json("{\"ok\":true,\"ready\":" + store.ready() + "}");
+                return TinyHttp.Answer.json("{\"ok\":true,\"ready\":" + store.ready()
+                        + ",\"missing\":\"" + store.missing() + "\"}");
             }
             if (path.equals("/progress")) {
                 return TinyHttp.Answer.json(progress());
@@ -180,6 +181,13 @@ public class NodeServer {
         String text = new String(incoming.body, StandardCharsets.UTF_8);
         String prompt = field(text, "prompt");
         String chosen = store.model();
+        if (!store.ready()) {
+            TinyHttp.Answer waiting = TinyHttp.Answer.json(
+                    "{\"error\":\"the model is not on the device yet\",\"missing\":\""
+                            + escape(store.missing()) + "\"}");
+            waiting.code = 503;
+            return waiting;
+        }
         int steps = number(text, "steps", store.stepsFor(chosen));
         int seed = number(text, "seed", 42);
         int width = number(text, "width", store.sideFor(chosen));
@@ -308,7 +316,9 @@ public class NodeServer {
                 run(fallback);
             }
             if (!picture.isFile()) {
-                TinyHttp.Answer broken = TinyHttp.Answer.json("{\"error\":\"the runtime produced no picture\"}");
+                TinyHttp.Answer broken = TinyHttp.Answer.json(
+                        "{\"error\":\"the runtime produced no picture\",\"runtime\":\""
+                                + escape(lastRuntimeOutput) + "\"}");
                 broken.code = 500;
                 return broken;
             }
@@ -342,18 +352,41 @@ public class NodeServer {
         Log.i(TAG, "the runtime started");
         BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()));
         String line;
+        StringBuilder tail = new StringBuilder();
         while ((line = reader.readLine()) != null) {
             Log.i(TAG, "runtime: " + line);
             unetPeak = Math.max(unetPeak, unetPeakIn(line));
             if (line.contains("unet out:")) {
                 unetDone++;
             }
+            tail.append(line).append('\n');
+            if (tail.length() > 4000) {
+                tail.delete(0, tail.length() - 4000);
+            }
         }
+        lastRuntimeOutput = tail.toString();
         if (!process.waitFor(900, java.util.concurrent.TimeUnit.SECONDS)) {
             process.destroyForcibly();
             Log.e(TAG, "the runtime did not finish in time");
         }
         return "";
+    }
+
+    private static String lastRuntimeOutput = "";
+
+    private static String escape(String text) {
+        StringBuilder safe = new StringBuilder();
+        for (int i = 0; i < text.length() && i < 2000; i++) {
+            char one = text.charAt(i);
+            if (one == '"' || one == '\\') {
+                safe.append('\\').append(one);
+            } else if (one == '\n' || one == '\r') {
+                safe.append(' ');
+            } else if (one >= ' ') {
+                safe.append(one);
+            }
+        }
+        return safe.toString();
     }
 
     private static double unetPeak = 0.0;

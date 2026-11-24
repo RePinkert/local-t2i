@@ -132,7 +132,7 @@ public class ModelStore {
 
     public static final String[] MODELS = {"moss", "sd15", "sd15q8"};
 
-    public static final String[] QUALITIES = {"quick", "good"};
+    public static final String[] QUALITIES = {"quick", "good", "fine"};
 
     public String quality() {
         return getPreferences().getString("quality", "good");
@@ -157,24 +157,38 @@ public class ModelStore {
         int steps = stepsFor(model);
         int side = sideFor(model);
         int seconds = secondsFor(model, steps, side);
+        String label = "quick".equals(quality()) ? "快" : ("good".equals(quality()) ? "好" : "精细");
         if (seconds < 90) {
-            return (quick() ? "快" : "好") + "（" + side + " px，" + steps + " 步，约 " + seconds + " 秒）";
+            return label + "（" + side + " px，" + steps + " 步，约 " + seconds + " 秒）";
         }
-        return (quick() ? "快" : "好") + "（" + side + " px，" + steps + " 步，约 " + ((seconds + 59) / 60) + " 分）";
+        return label + "（" + side + " px，" + steps + " 步，约 " + ((seconds + 59) / 60) + " 分）";
     }
 
     private boolean quick() {
         return "quick".equals(quality());
     }
 
+    private boolean fine() {
+        return "fine".equals(quality());
+    }
+
     private int secondsFor(String model, int steps, int side) {
         if ("moss".equals(model)) {
+            if (fine()) {
+                return 1015;
+            }
             return side >= 512 ? 592 : 175;
+        }
+        if (fine()) {
+            return 88;
         }
         return side >= 512 ? 41 : 7;
     }
 
     public int stepsFor(String model) {
+        if (fine()) {
+            return 25;
+        }
         if ("moss".equals(model)) {
             return 4;
         }
@@ -182,6 +196,9 @@ public class ModelStore {
     }
 
     public int sideFor(String model) {
+        if (fine()) {
+            return 256;
+        }
         return quick() ? 256 : 512;
     }
 
@@ -278,6 +295,32 @@ public class ModelStore {
 
     public boolean mossReady() {
         return moss().isFile() && textEncoder().isFile() && mossVae().isFile();
+    }
+
+    public String missing() {
+        StringBuilder gaps = new StringBuilder();
+        if ("moss".equals(model())) {
+            if (!moss().isFile()) {
+                gaps.append(moss().getName()).append(' ');
+            }
+            if (!textEncoder().isFile()) {
+                gaps.append(textEncoder().getName()).append(' ');
+            }
+            if (!mossVae().isFile()) {
+                gaps.append(mossVae().getName()).append(' ');
+            }
+        } else {
+            if (!checkpoint().isFile()) {
+                gaps.append(checkpoint().getName()).append(' ');
+            }
+            if (!vae().isFile()) {
+                gaps.append(vae().getName()).append(' ');
+            }
+        }
+        if (!binary().isFile()) {
+            gaps.append("the runtime ");
+        }
+        return gaps.toString().trim();
     }
 
     public void unpackBinary() throws Exception {
