@@ -460,3 +460,22 @@ SD1.5 512/4 直接跑（shell 与 run-as com.termux 都一样）：**第一步�
 | CPU | 38.9 s（9.5 + 9.5 + 9.9 + 10.1） | 43.8 s |
 
 **GPU 还没赢** ✗✗ —— im2col 路线的卷积开销与首步 13.7 s 的热身吃掉了算力优势；conv-direct（快卷积）在 512 px 会 device lost。**下一步**：(1) 走 node app 进程重测 512（厂商驱动对进程上下文敏感，S0 已有先例；app 的模型正在重下）；(2) 修/绕 conv-direct 的 512 px device lost；(3) MOSS 两组基准（DiT 无 conv，量化 matmul 修好后是主要受益方）。
+
+### MOSS 与 SD1.5 的三组基准开测（2026-11-25 凌晨）
+
+**MOSS 256/4（shell，同机同日）**：
+
+| 通道 | 采样合计 | 墙钟 |
+| --- | --- | --- |
+| GPU（quant 直通，te=Vulkan0，vae=cpu） | **333.2 s（82~86 s/it）** | 359.1 s |
+| CPU | **143.9 s（35~37 s/it）** | 154.7 s |
+
+**GPU 比 CPU 慢 2.2 倍** ✗✗ —— 而且比旧的 dequant 路线（164 s ✗✗）还慢一倍 ✗✗。**量化 matmul 修好后直通反而更慢** —— 这条路的 LUT 反量化在 shmem 里每 tile 都要做，且全程 f32 累加（`GGML_VK_NO_F16ACC=1`）；旧 dequant 路线把 A 先转 f16 再走 `matmul_f16`，吃到了 Adreno 的 f16 吞吐。**「dequant 是开销」这个前提在这块 GPU 上对 MOSS 不成立** ✗✗。
+
+**shell 里跑 MOSS 的 node 配置（te=cpu + --params-backend cpu）会静默死** ✗✗：进程树在「prepared params backend buffers (3794.97 MB) on Vulkan_Host」之后被整组杀掉（exit 标记都没写出来 → SIGKILL 连 sh 一起带走 ✓✓）——内存峰值 ~10 GB，shell 进程 oom_score_adj 高，先被收割 ✓✓。**te=Vulkan0 就活** ✓✓（省掉 3.2 GB TE 常驻）。
+
+**SD1.5 512/4 像素契约（同权重同 seed）**：GPU（conv off）vs CPU 的 **MAE 0.094、PSNR 17.4 dB**，**超出容差**（2/255、35 dB）✗✗ —— 但两边配置不同（GPU 带 `--lora-apply-mode immediately --flash-attn off --conv-direct off`，CPU 是默认 auto/runtime LoRA）——**LoRA 合并进 q4_0 权重 vs 运行时叠加，本身就不同图** ✓✓。对齐配置的 CPU 对照（带同样 GPU 专属 flag）**直接 abort** ✗✗（flag 在 CPU 路径上不安全，待查 ✓✓）。
+
+**app 上下文的实验被锁屏挡住** ✗✗：设备中途自动锁屏 → HyperOS 安装门禁回 `INSTALL_FAILED_USER_RESTRICTED` ✓✓、app 处于无 activity 无 service 的坏状态 ✓✓，要解锁重装才能继续。
+
+**下一步**：(1) MOSS GPU 找回吞吐——试 f16acc 开（省 f32 累加）、把 dequant 路线与 te=GPU 组合（旧 164 s 的路线）；(2) 像素契约对齐配置再测；(3) 解锁后 app 上下文重测。
