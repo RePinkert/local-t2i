@@ -180,7 +180,27 @@ public class NodeServer {
     private TinyHttp.Answer generate(TinyHttp.Request incoming) throws Exception {
         String text = new String(incoming.body, StandardCharsets.UTF_8);
         String prompt = field(text, "prompt");
+        String wantedModel = field(text, "model");
+        for (int i = 0; i < ModelStore.MODELS.length; i++) {
+            if (ModelStore.MODELS[i].equals(wantedModel)) {
+                store.setModel(wantedModel);
+            }
+        }
         String chosen = store.model();
+        String backend = field(text, "backend");
+        boolean backendAsked = false;
+        for (int i = 0; i < ModelStore.BACKENDS.length; i++) {
+            if (ModelStore.BACKENDS[i].equals(backend)) {
+                backendAsked = true;
+            }
+        }
+        if (!backendAsked) {
+            backend = store.backend();
+        }
+        if ("moss".equals(store.model()) && !backendAsked) {
+            backend = "cpu";
+            Log.w(TAG, "the moss model runs on the cpu");
+        }
         if (!store.ready()) {
             TinyHttp.Answer waiting = TinyHttp.Answer.json(
                     "{\"error\":\"the model is not on the device yet\",\"missing\":\""
@@ -229,7 +249,7 @@ public class NodeServer {
             command.add(store.lora().getParentFile().getAbsolutePath());
             command.add("--cfg-scale");
             command.add("1");
-            if (!"cpu".equals(store.backend())) {
+            if (!"cpu".equals(backend)) {
                 command.add("--flash-attn");
                 command.add("off");
                 command.add("--conv-direct");
@@ -248,11 +268,6 @@ public class NodeServer {
         command.add(prompt + "<lora:lcm-lora-sdv1-5:1>");
         command.add("--steps");
         command.add(String.valueOf(steps));
-        String backend = store.backend();
-        if ("moss".equals(store.model())) {
-            backend = "cpu";
-            Log.w(TAG, "the moss model runs on the cpu");
-        }
         if ("cpu".equals(backend)) {
             command.add("--backend");
             command.add("cpu");
@@ -344,7 +359,6 @@ public class NodeServer {
         if (!"cpu".equals(store.backend())) {
             builder.environment().put("GGML_IM2COL_F32", "1");
             builder.environment().put("SD_NO_F16", "1");
-            builder.environment().put("GGML_VK_FORCE_DEQUANT_MMQ", "1");
             builder.environment().put("GGML_VK_NO_F16ACC", "1");
         }
         Log.i(TAG, "starting the runtime: " + command);

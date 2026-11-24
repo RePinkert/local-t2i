@@ -213,8 +213,9 @@ def test_the_node_reports_the_progress_of_a_run():
 
 def test_the_gpu_path_avoids_the_broken_quantized_matmul():
     server = read("NodeServer.java")
-    assert "GGML_VK_FORCE_DEQUANT_MMQ" in server
+    assert "GGML_VK_FORCE_DEQUANT_MMQ" not in server
     assert "GGML_IM2COL_F32" in server
+    assert "GGML_VK_NO_F16ACC" in server
     patch = (ROOT / "scripts" / "patches" / "0001-vulkan-quantized-matmul-on-this-gpu.patch").read_bytes()
     assert b"GGML_VK_FORCE_DEQUANT_MMQ" in patch
 
@@ -278,6 +279,16 @@ def test_the_moss_model_always_runs_on_the_cpu():
     assert "the moss model runs on the cpu" in server
     store = read("ModelStore.java")
     assert '"moss".equals(store.model())' in server
+    assert "!backendAsked" in server
+
+
+def test_the_request_can_pick_the_backend():
+    server = read("NodeServer.java")
+    assert 'field(text, "backend")' in server
+    assert "backendAsked" in server
+    assert "ModelStore.BACKENDS" in server
+    assert 'field(text, "model")' in server
+    assert "store.setModel(wantedModel)" in server
 
 
 def test_moss_is_the_model_the_node_starts_with():
