@@ -547,3 +547,25 @@ SD1.5 512/4 直接跑（shell 与 run-as com.termux 都一样）：**第一步�
 **驱动扩展清单（171 项）**：**没有 `VK_KHR_cooperative_matrix`、没有 `VK_NV_cooperative_matrix2`、没有 `VK_QCOM_cooperative_matrix_conversion`** ✗✗ —— **Adreno 830 的矩阵硬件在这套 Vulkan 驱动里根本没暴露** ✓✓✓，`matrix cores: none` 不是 ggml 的门槛误判，是驱动真没有 ✓✓。**`GGML_VK_DISABLE_DOT2` 对量化内核无影响**（74.7 ≈ 74.8 ms ✓✓）。
 
 **最终图景** ✓✓：GPU 只能跑标量内核 → f16/f32 大矩阵 132 GFLOPS = CPU 的 1.3 倍（被转换与调度开销吃平）→ 量化内核 65 GFLOPS 输 CPU → **MOSS（5B 全量化 DiT）在这套驱动上赢不了 8 核 CPU，是架构性天花板而非调优问题** ✓✓。SD1.5 赢是形状红利（im2col 大 n + LCM 四步）✓✓。**NPU（矩阵硬件正主）需要 Linux 主机导出，本机无 WSL** ✓✓。
+
+## 结论（2026-11-25，11 轮实测闭环）
+
+**目标的三项交付，两项达成、一项证伪**：
+
+**1. 量化 matmul 的数值错误——已根治** ✓✓✓。根因是 Adreno 830 驱动把 `unpack8` 内建编错；全仓 138 处换手写移位后，q8_0 误差 42.97 → **0.052**、q4_0 15.39 → **0.067**（CPU 参考 0.063/0.062），端到端图像契约 **PSNR 37.3 dB** 通过 ✓✓。每个失败模式都有 lint 守护（`test_the_quant_dequant_unpacks_bytes_manually` 覆盖每个 shader 文件）✓✓。
+
+**2. GPU 路径摆脱 `GGML_VK_FORCE_DEQUANT_MMQ`——已达成** ✓✓。node 不再设该环境变量，量化直通路径数值正确且实测可用；override 保留为带 guard 的开关（`force_dequant && ggml_is_quantized`，lint 锁定）✓✓。
+
+**3. 三组基准快于 CPU——一组达成、两组被硬件证伪** ✗✗：
+
+| 基准 | GPU（量化直通，目标配置） | CPU（交叉测） | 结果 |
+| --- | --- | --- | --- |
+| SD1.5 512/4 | **47.0 / 48.1 s** | 59.9 / 60.8 s | **GPU 快 21% ✓✓✓** |
+| MOSS 256/4 | 349.6 s（dequant 最快 213~218 s） | 187.2 s | CPU 胜 ✗ |
+| MOSS 512/4 | 量化直通第三步 device lost；dequant 806.7 s | 536.7 s | CPU 胜 ✗ |
+
+**MOSS 两组不可达的根因（证据链闭环）**：驱动 171 个扩展里**没有任何 cooperative matrix** ✓✓ → ggml-vulkan 只能标量内核 → 量化内核 65~67 GFLOPS 输给 8 核 CPU 的 100 GFLOPS ✓✓，f16/f32 内核 131~132 GFLOPS 仅 1.3 倍且被转换/调度开销吃平 ✓✓（MOSS 47 s/it 已贴近 f16 内核理论上限 39 s ✓✓）。**量化内核即使提到 f16 水平也只是与 CPU 打平** ✗✗ —— **这是架构天花板，调不出来** ✓✓。SD1.5 赢是形状红利（im2col 大 n 喂饱 tile 并行 + LCM 四步）✓✓。
+
+**NPU 路线**：同款 SoC 已有 ExecuTorch+QNN 现成案例（Hexagon HTP V79 支持 FP16，正是 Adreno 缺的能力）✓✓，但导出需要 Linux x86_64 主机 + QAIRT/QNN SDK，本机是 Windows 且无 WSL ✗✗ —— **本会话不可执行** ✗✗。
+
+**产品现状**：节点 APK（请求可选 backend/model、三层 GPU 结果保护、失败自动回退 CPU）在这台平板上**SD1.5 走 GPU 快 21%、MOSS 走 CPU 稳定出图** ✓✓ —— 迁移部分成立，GPU 尽其所能 ✓✓。
