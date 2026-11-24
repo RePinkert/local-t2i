@@ -113,3 +113,9 @@ def test_the_patch_carries_the_generator_fix():
     assert b"quant_defines_f32" in patch
     assert b"quant_defines_f16" in patch
     assert b'quant_defines_f32.erase("FLOAT16")' in patch
+
+
+def test_the_vulkan_build_kills_the_leftover_compilers_first():
+    script = (ROOT / "scripts" / "build-android-vulkan.ps1").read_text(encoding="utf-8")
+    assert "glslc|vulkan-shaders-gen" in script
+    assert "Stop-Process" in script

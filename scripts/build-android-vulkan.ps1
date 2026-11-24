@@ -10,6 +10,14 @@ $source = Join-Path $root 'artifacts\sd-src'
 $build = Join-Path $root "artifacts\android-build\$Abi-vulkan"
 $tmp = Join-Path $root 'artifacts\tmp'
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+
+Get-Process -ErrorAction SilentlyContinue |
+    Where-Object { $_.ProcessName -match '^(glslc|vulkan-shaders-gen)$' } |
+    ForEach-Object {
+        Write-Host "killing the leftover $($_.ProcessName) $($_.Id)"
+        Stop-Process -Id $_.Id -Force
+    }
+Start-Sleep -Seconds 2
 $env:TEMP = $tmp
 $env:TMP = $tmp
 $ndk = Join-Path $tools "ndk\$NdkDir"
