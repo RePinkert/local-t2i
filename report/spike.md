@@ -419,3 +419,20 @@ MOSS 仍然强制走 CPU：GPU 上 164 s，CPU 上 159 s，一样快，而 GPU �
 2. 着色器里还没审到的角落（输出回写、split-k 归约与量化路径的组合）。
 
 **下一步**：让 matmul 的量化路径也按类型各生成一个 SPIR-V（`DATA_A_Q4_0` 编译期分支，像 matvec 那样）——没有 spec constant 可选错；编译期分支的反量化已经在 matvec 上被证明是对的。这一步做完若数值对了，GPU 路径就能摘掉 `GGML_VK_FORCE_DEQUANT_MMQ`，三组基准再跑。
+
+### 决定性交叉实验：matvec 对、matmul 错，而且 Q8_0 的 matvec 管线根本建不出来（2026-11-24）
+
+给 matmul-check 加了两组对照：**同一份量化权重、同一列 b，走 matvec（n=1）与走 matmul（n=64）各算一遍**；再加 k/m 形状变体。真机结果（k=256、m=4、q8_0）：
+
+| 通道 | vec col 0（matvec） | matmul | 参考值 |
+| --- | --- | --- | --- |
+| q4_0 | **9.127 5.305 -7.432 -1.917 ✓ 正确** | -3.848 7.223 -1.146 -0.502 ✗ | 9.126 5.304 -7.431 -1.916 |
+| q8_0 | 3.448 11.524 12.910 14.338 ✗ | 3.471 11.516 12.883 14.328 ✗ | 9.393 5.189 -7.505 -1.707 |
+
+三条硬事实：
+
+1. **q4_0 的 matvec 是对的、matmul 是错的** —— 数据没问题（同一份量化缓冲），反量化的数学没问题（matvec 用 `dequant_funcs.glsl` 证明过），坏的只可能在 **`mul_mm.comp` 的量化 load_a 分支**（f32 权重的 matmul 共用同一套 shmem/累加/输出代码且完全正确 ✓，唯一差别就是这个分支）。
+2. **q8_0 的 matvec 管线在这块 Adreno 上建不出来** ✗✗：`compute pipeline creation failed for mul_mat_vec_q8_0_f32_f32: vk::Device::createComputePipeline: ErrorUnknown` —— 建不出就回退到 matmul 路径，所以 q8_0 的 vec 列和 matmul 一样错（数值几乎相同，差在 f16 累加的舍入）。「matvec 永远可信」是错的，只有 q4_0 的 matvec 被实测过。
+3. **每类型一个 SPIR-V（MmTypeA 编译期钉死）误差逐位不变** —— spec constant 的 switch 被排除；错误在两版着色器共有的代码里。
+
+**剩下的头号嫌疑**：量化 load_a 分支用 **packed16/packed32 的 u16/u32 数组视图**（`a_q4_0_p16.data[ib].qs[2*iqs]`）与 **`unpack8`** 取字节，而正确路径（matvec）用的是**逐字节结构体**（`block_q4_0` 的 `uint8_t qs[16]`）与手写 nibble 拆分。`unpack8` 的 `.xy` 提取在 llama.cpp 里有已知驱动 bug 的绕行注释（`// vec4 used due to #12147`）——而 `mul_mm_funcs.glsl` 的 Q8_0 分支正是 `unpack8(...).xy` 的裸用法。**下一步：把量化 load_a 分支的字节取法对齐 matvec（逐字节 + 手写拆分），重编重测**。
