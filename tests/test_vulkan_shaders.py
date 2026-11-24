@@ -43,6 +43,43 @@ DEFINES = {
         "-DD_TYPE=float",
         "-DMULMAT_QUANT=1",
     ],
+    "quant_f32_f16acc": [
+        "-DACC_F16=1",
+        "-DACC_TYPE=float16_t",
+        "-DACC_TYPEV2=f16vec2",
+        "-DACC_TYPE_MAX=float16_t(65504.0)",
+        "-DACC_TYPE_VEC4=f16vec4",
+        "-DFLOAT16=1",
+        "-DFLOAT_TYPE=float",
+        "-DFLOAT_TYPEV2=vec2",
+        "-DFLOAT_TYPEV4=vec4",
+        "-DFLOAT_TYPEV8=f16vec8",
+        "-DLOAD_VEC_A=4",
+        "-DLOAD_VEC_B=4",
+        "-DB_TYPE=vec4",
+        "-DB_TYPEV4=vec4",
+        "-DB_TYPE_SCALAR=float",
+        "-DD_TYPE=float",
+        "-DMULMAT_QUANT=1",
+    ],
+    "quant_f32_dot2": [
+        "-DACC_TYPE=float",
+        "-DACC_TYPEV2=vec2",
+        "-DACC_TYPE_VEC4=vec4",
+        "-DDOT2_F16=1",
+        "-DFLOAT16=1",
+        "-DFLOAT_TYPE=float16_t",
+        "-DFLOAT_TYPEV2=f16vec2",
+        "-DFLOAT_TYPEV4=f16vec4",
+        "-DFLOAT_TYPEV8=f16vec8",
+        "-DLOAD_VEC_A=4",
+        "-DLOAD_VEC_B=4",
+        "-DB_TYPE=vec4",
+        "-DB_TYPEV4=vec4",
+        "-DB_TYPE_SCALAR=float",
+        "-DD_TYPE=float",
+        "-DMULMAT_QUANT=1",
+    ],
 }
 
 
@@ -54,8 +91,9 @@ def compile_variant(name, defines, out):
         str(SHADERS / "mul_mm.comp"),
         "-o",
         str(out),
-        "-O",
     ] + defines
+    if "dot2" not in name:
+        command.append("-O")
     try:
         done = subprocess.run(command, capture_output=True, text=True, timeout=TIMEOUT)
     except subprocess.TimeoutExpired:
@@ -95,6 +133,30 @@ def test_the_generator_pins_the_types_of_the_quantized_shader():
     assert source.count('"B_TYPE"] = "f16vec4"') == 1
 
 
+def test_the_f16_accumulator_variants_keep_the_float16_extension():
+    source = GENERATOR.read_text(encoding="utf-8")
+    keep = 'quant_defines_f32["FLOAT16"] = "1";'
+    erase = source.index('quant_defines_f32.erase("FLOAT16");')
+    guard = source.index("if (f16acc)", erase)
+    restore = source.index(keep, erase)
+    assert erase < guard < restore
+
+
+def test_the_dot2_variant_skips_the_broken_optimizer():
+    source = GENERATOR.read_text(encoding="utf-8")
+    body = source[source.index("void string_to_spv_func"):source.index("std::map<std::string, std::string> merge_maps")]
+    skip = body.index('name.find("_dot2") == std::string::npos')
+    opt = body.index('cmd.push_back("-O")')
+    assert skip < opt
+
+
+def test_the_generator_drains_stderr_without_deadlocking():
+    source = GENERATOR.read_text(encoding="utf-8")
+    body = source[source.index("int execute_command"):source.index("std::map<std::string, std::string> merge_maps")]
+    assert "std::thread stderr_reader" in body
+    assert body.index("std::thread stderr_reader") < body.index("ReadFile(stdout_read")
+
+
 @pytest.mark.skipif(not GENERATOR.is_file(), reason="the vulkan shaders are not checked out")
 def test_the_compiled_defines_are_the_ones_the_generator_emits():
     source = GENERATOR.read_text(encoding="utf-8")
@@ -113,6 +175,8 @@ def test_the_patch_carries_the_generator_fix():
     assert b"quant_defines_f32" in patch
     assert b"quant_defines_f16" in patch
     assert b'quant_defines_f32.erase("FLOAT16")' in patch
+    assert b'quant_defines_f32["FLOAT16"] = "1"' in patch
+    assert b"std::thread stderr_reader" in patch
 
 
 def test_the_vulkan_build_kills_the_leftover_compilers_first():

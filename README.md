@@ -1,4 +1,4 @@
-﻿# android-t2i
+# android-t2i
 
 让一台安卓设备在局域网里当文生图节点：模型跑在设备上，局域网内任何客户端用 OpenAI 兼容接口调它。
 
@@ -10,7 +10,7 @@
 powershell -File scripts\check-all.ps1
 ```
 
-先跑静态检查（零注释、只许 README/AGENTS 两个文档），再跑单元测试（241 例，全部离线，不碰设备）。测试只用 Python 标准库，不需要 numpy 或 pillow。
+先跑静态检查（零注释、只许 README/AGENTS 两个文档），再跑单元测试（244 例，全部离线，不碰设备）。测试只用 Python 标准库，不需要 numpy 或 pillow。
 
 ## 一条跑起来
 

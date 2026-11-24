@@ -92,10 +92,66 @@ index 47318cd2..1cea5918 100644
  
      const uint64_t x_ne = ggml_nelements(src0);
 diff --git a/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp b/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
-index 00304e51..338420cd 100644
+index 00304e51..c80a8b90 100644
 --- a/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
 +++ b/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
-@@ -664,17 +664,38 @@ void matmul_shaders(bool fp16, MatMulIdType matmul_id_type, bool coopmat, bool c
+@@ -120,6 +120,15 @@ int execute_command(std::vector<std::string>& command, std::string& stdout_str,
+     CloseHandle(stdout_write);
+     CloseHandle(stderr_write);
+ 
++    std::string stderr_local;
++    std::thread stderr_reader([&]() {
++        std::array<char, 128> buffer;
++        DWORD bytes_read;
++        while (ReadFile(stderr_read, buffer.data(), (DWORD)buffer.size(), &bytes_read, NULL) && bytes_read > 0) {
++            stderr_local.append(buffer.data(), bytes_read);
++        }
++    });
++
+     std::array<char, 128> buffer;
+     DWORD bytes_read;
+ 
+@@ -127,9 +136,8 @@ int execute_command(std::vector<std::string>& command, std::string& stdout_str,
+         stdout_str.append(buffer.data(), bytes_read);
+     }
+ 
+-    while (ReadFile(stderr_read, buffer.data(), (DWORD)buffer.size(), &bytes_read, NULL) && bytes_read > 0) {
+-        stderr_str.append(buffer.data(), bytes_read);
+-    }
++    stderr_reader.join();
++    stderr_str = std::move(stderr_local);
+ 
+     CloseHandle(stdout_read);
+     CloseHandle(stderr_read);
+@@ -172,6 +180,15 @@ int execute_command(std::vector<std::string>& command, std::string& stdout_str,
+         close(stdout_pipe[1]);
+         close(stderr_pipe[1]);
+ 
++        std::string stderr_local;
++        std::thread stderr_reader([&]() {
++            std::array<char, 128> buffer;
++            ssize_t bytes_read;
++            while ((bytes_read = read(stderr_pipe[0], buffer.data(), buffer.size())) > 0) {
++                stderr_local.append(buffer.data(), bytes_read);
++            }
++        });
++
+         std::array<char, 128> buffer;
+         ssize_t bytes_read;
+ 
+@@ -179,9 +196,8 @@ int execute_command(std::vector<std::string>& command, std::string& stdout_str,
+             stdout_str.append(buffer.data(), bytes_read);
+         }
+ 
+-        while ((bytes_read = read(stderr_pipe[0], buffer.data(), buffer.size())) > 0) {
+-            stderr_str.append(buffer.data(), bytes_read);
+-        }
++        stderr_reader.join();
++        stderr_str = std::move(stderr_local);
+ 
+         close(stdout_pipe[0]);
+         close(stderr_pipe[0]);
+@@ -664,17 +680,49 @@ void matmul_shaders(bool fp16, MatMulIdType matmul_id_type, bool coopmat, bool c
  
      // Quant shader: one SPIR-V for all quant types, selected via MmTypeA spec constant
      {
@@ -105,8 +161,6 @@ index 00304e51..338420cd 100644
 -            {"FLOAT_TYPEV4", FLOAT_TYPE(4, "q4_0")},
 -            {"FLOAT_TYPEV8", FLOAT_TYPE(8, "q4_0")},
 -        };
--
--        string_to_spv(shader_name + "_quant_f16" + dot2_sfx, source_name, merge_maps(merge_maps(base_dict, quant_float_type_dict), {{"MULMAT_QUANT", "1"}, {"LOAD_VEC_B", load_vec}, {"B_TYPE", aligned_b_type_f16}, {"B_TYPE_SCALAR", "float16_t"}, {"B_TYPEV4", "f16vec4"}, {"D_TYPE", "float"}}), fp16, coopmat, coopmat2, f16acc);
 +        std::map<std::string, std::string> quant_defines_f16 = base_dict;
 +        quant_defines_f16["FLOAT16"] = "1";
 +        quant_defines_f16["FLOAT_TYPE"] = "float16_t";
@@ -123,10 +177,21 @@ index 00304e51..338420cd 100644
 +
 +        std::map<std::string, std::string> quant_defines_f32 = base_dict;
 +        quant_defines_f32.erase("FLOAT16");
-+        quant_defines_f32["FLOAT_TYPE"] = "float";
-+        quant_defines_f32["FLOAT_TYPEV2"] = "vec2";
-+        quant_defines_f32["FLOAT_TYPEV4"] = "vec4";
-+        quant_defines_f32["FLOAT_TYPEV8"] = "f16vec8";
++        if (f16acc) {
++            quant_defines_f32["FLOAT16"] = "1";
++        }
++        if (dot2) {
++            quant_defines_f32["FLOAT16"] = "1";
++            quant_defines_f32["FLOAT_TYPE"] = "float16_t";
++            quant_defines_f32["FLOAT_TYPEV2"] = "f16vec2";
++            quant_defines_f32["FLOAT_TYPEV4"] = "f16vec4";
++            quant_defines_f32["FLOAT_TYPEV8"] = "f16vec8";
++        } else {
++            quant_defines_f32["FLOAT_TYPE"] = "float";
++            quant_defines_f32["FLOAT_TYPEV2"] = "vec2";
++            quant_defines_f32["FLOAT_TYPEV4"] = "vec4";
++            quant_defines_f32["FLOAT_TYPEV8"] = "f16vec8";
++        }
 +        quant_defines_f32["LOAD_VEC_A"] = "4";
 +        quant_defines_f32["LOAD_VEC_B"] = "4";
 +        quant_defines_f32["B_TYPE"] = "vec4";
@@ -134,7 +199,8 @@ index 00304e51..338420cd 100644
 +        quant_defines_f32["B_TYPEV4"] = "vec4";
 +        quant_defines_f32["D_TYPE"] = "float";
 +        quant_defines_f32["MULMAT_QUANT"] = "1";
-+
+ 
+-        string_to_spv(shader_name + "_quant_f16" + dot2_sfx, source_name, merge_maps(merge_maps(base_dict, quant_float_type_dict), {{"MULMAT_QUANT", "1"}, {"LOAD_VEC_B", load_vec}, {"B_TYPE", aligned_b_type_f16}, {"B_TYPE_SCALAR", "float16_t"}, {"B_TYPEV4", "f16vec4"}, {"D_TYPE", "float"}}), fp16, coopmat, coopmat2, f16acc);
 +        string_to_spv(shader_name + "_quant_f16" + dot2_sfx, source_name, quant_defines_f16, fp16, coopmat, coopmat2, f16acc);
  
          if (!coopmat2) {
