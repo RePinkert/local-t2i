@@ -20,13 +20,15 @@ index 0000000..be30582
 +target_link_libraries(${TARGET} PRIVATE ggml)
 diff --git a/examples/matmul-check/main.cpp b/examples/matmul-check/main.cpp
 new file mode 100644
-index 0000000..3d984a8
+index 0000000..389f930
 --- /dev/null
 +++ b/examples/matmul-check/main.cpp
-@@ -0,0 +1,607 @@
+@@ -0,0 +1,645 @@
 +#include "ggml.h"
 +#include "ggml-backend.h"
 +#include "ggml-cpu.h"
++
++#include <vulkan/vulkan.h>
 +
 +#include <chrono>
 +#include <cmath>
@@ -513,6 +515,29 @@ index 0000000..3d984a8
 +    ggml_free(ctx);
 +}
 +
++static void run_extensions() {
++    VkInstance instance = nullptr;
++    VkInstanceCreateInfo info{};
++    info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
++    if (vkCreateInstance(&info, nullptr, &instance) != VK_SUCCESS) {
++        return;
++    }
++    uint32_t count = 0;
++    vkEnumeratePhysicalDevices(instance, &count, nullptr);
++    std::vector<VkPhysicalDevice> devices(count);
++    vkEnumeratePhysicalDevices(instance, &count, devices.data());
++    for (uint32_t d = 0; d < count; d++) {
++        uint32_t ext_count = 0;
++        vkEnumerateDeviceExtensionProperties(devices[d], nullptr, &ext_count, nullptr);
++        std::vector<VkExtensionProperties> ext(ext_count);
++        vkEnumerateDeviceExtensionProperties(devices[d], nullptr, &ext_count, ext.data());
++        for (uint32_t i = 0; i < ext_count; i++) {
++            printf("device-ext %s\n", ext[i].extensionName);
++        }
++    }
++    vkDestroyInstance(instance, nullptr);
++}
++
 +static void run_timing(ggml_backend_t backend, const char* name, ggml_type type, int64_t k, int64_t m, int64_t n) {
 +    fprintf(stderr, "timing-enter %s %s %lld %lld %lld\n", name, ggml_type_name(type), (long long) k, (long long) m, (long long) n);
 +    std::mt19937 gen(32);
@@ -560,11 +585,17 @@ index 0000000..3d984a8
 +    fprintf(stderr, "timing-alloc %s\n", name);
 +
 +    ggml_backend_tensor_set(b, b_data.data(), 0, b_data.size() * sizeof(float));
-+    std::vector<uint8_t> quantized(ggml_nbytes(a_quant));
-+    fprintf(stderr, "timing-quantize %s %lld\n", name, (long long) ggml_nbytes(a_quant));
-+    ggml_quantize_chunk(type, weights.data(), quantized.data(), 0, m, k, nullptr);
++    if (type == GGML_TYPE_F16) {
++        std::vector<ggml_fp16_t> half(weights.size());
++        ggml_fp32_to_fp16_row(weights.data(), half.data(), (int) weights.size());
++        ggml_backend_tensor_set(a_quant, half.data(), 0, half.size() * sizeof(ggml_fp16_t));
++    } else {
++        std::vector<uint8_t> quantized(ggml_nbytes(a_quant));
++        fprintf(stderr, "timing-quantize %s %lld\n", name, (long long) ggml_nbytes(a_quant));
++        ggml_quantize_chunk(type, weights.data(), quantized.data(), 0, m, k, nullptr);
++        ggml_backend_tensor_set(a_quant, quantized.data(), 0, quantized.size());
++    }
 +    fprintf(stderr, "timing-quantized %s\n", name);
-+    ggml_backend_tensor_set(a_quant, quantized.data(), 0, quantized.size());
 +
 +    ggml_cgraph* graph = ggml_new_graph(ctx);
 +    ggml_build_forward_expand(graph, out);
@@ -596,12 +627,19 @@ index 0000000..3d984a8
 +    ggml_backend_t cpu = ggml_backend_cpu_init();
 +    ggml_backend_t vk = ggml_backend_init_by_name("Vulkan0", nullptr);
 +    if (argc > 1 && std::string(argv[1]) == "timing") {
++        run_extensions();
 +        run_timing(cpu, "cpu", GGML_TYPE_Q4_0, 3072, 3072, 256);
 +        run_timing(cpu, "cpu", GGML_TYPE_Q4_K, 3072, 3072, 256);
 +        run_timing(vk, "vulkan", GGML_TYPE_Q4_0, 3072, 3072, 256);
 +        run_timing(vk, "vulkan", GGML_TYPE_Q4_K, 3072, 3072, 256);
 +        run_timing(cpu, "cpu", GGML_TYPE_F32, 3072, 3072, 256);
 +        run_timing(vk, "vulkan", GGML_TYPE_F32, 3072, 3072, 256);
++        run_timing(cpu, "cpu", GGML_TYPE_F16, 3072, 3072, 256);
++        run_timing(vk, "vulkan", GGML_TYPE_F16, 3072, 3072, 256);
++        run_timing(cpu, "cpu", GGML_TYPE_Q4_K, 256, 256, 64);
++        run_timing(vk, "vulkan", GGML_TYPE_Q4_K, 256, 256, 64);
++        run_timing(vk, "vulkan", GGML_TYPE_F16, 256, 256, 64);
++        run_timing(vk, "vulkan", GGML_TYPE_F32, 256, 256, 64);
 +        return 0;
 +    }
 +    run_chain(cpu, "cpu");
