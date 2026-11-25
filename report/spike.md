@@ -630,6 +630,12 @@ SD1.5 512/4 直接跑（shell 与 run-as com.termux 都一样）：**第一步�
 
 **结论翻转两次后的定案**：差距既不是「转换开销」（µs 级）也不是「图执行/同步开销」（无空转）——**是 GPU 内核在这台模型形状组合上的有效效率（~86-130 GF）对 CPU（~102-153 GF）的真实差距**，主要来自 CPU 的 q4_K 大形状内核极强（3072²×4096 达 143 GF）而 GPU 封顶 138。**要让 GPU 追平只剩形状效率一条路**：(1) 大 n 形状的管线选择审计（`ggml_vk_guess_matmul_pipeline_map` 是否选了次优 tile/warptile）；(2) CFG 双批（cond+uncond 并成 n×2，让 GPU 吃到大 n 效率）；(3) 换让 CPU 走弱的权重格式（如 f16 权重：GPU 132 vs CPU 75 GF——但 10 GB 装不下，正是「分片加载」的用武之地）。
 
+### 管线审计关闭，转向 bf16 权重 + 分片加载（2026-11-25）
+
+管线审计**开业即歇业**：形状扫描里 GPU 大 n 已跑满 f16 内核天花板（137.9 vs 138.7 GF），管线无余量。**出路是杠杆 (3) 的完全体**：官方 `MOSS-Image-Base` 有 bf16 三片 safetensors（~10 GB），sd.cpp 原生支持 HF 索引分片加载（`init_from_safetensors_index_file`，`.json` 入口 ✓），配 `--mmap` + `--lora-apply-mode immediately` 启用 `device_mmbuffers`（GPU 在映射上就地计算，零拷贝、内核可回收）。**同一份 bf16 权重下的对赌**：GPU 132~138 GF vs CPU bf16 ~75 GF（f16 同级）——GPU 应赢 1.5~1.8 倍，墙钟比 ≤ 1.0 直接达成，且是「分片加载 + 全 GPU」的字面兑现。TE 两侧同用 IQ2_XXS GGUF，隔离出 DiT 变量。
+
+**首跑即第 4 次 kernel panic（2026-11-25）**，但换来三条硬事实：(1) **分片加载支持验证通过**——前台冒烟里索引 3 片全部识别、MOSS-Image 识别、auto-fit 报 `DiT params 9693 MiB -> params disk`（mmap 分片路径真实存在 ✓✓）；(2) **死因定位**：`--lora-apply-mode immediately` 令 `writable_mmap` → `device_mmbuffers` 把 10 GB bf16 **钉成不可回收的驱动内存**，UMA 直接死锁；(3) **新症状入库**：panic 把在写的 nohup 日志撕成全 NUL 字节——查日志前先查 uptime。**下一跑**：去掉 lora-immediate、1 步冒烟先行、护栏全程。
+
 
 **质量地板发现**：Q2_K 的产物是平蓝纹理（CPU 与 GPU 同废 ✓ 排除 GPU bug）——**Q2_K 低于 MOSS DiT 的画质地板**，低精度路线的质量下限是 Q4_K（GPU↔CPU 逐字节一致验证过），Q3_K 待测。上表的 Q2_K 时间数据仅作速度参考，产物不可用。
 

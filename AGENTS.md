@@ -65,6 +65,11 @@
 - **app 域（run-as）不能 exec `/data/local/tmp` 的二进制**（Android W^X + SELinux，`can't execute: Permission denied`）；app 域写 `/data/local/tmp` 也被拒。实验只能在 shell 域跑（靠护栏），app 侧运行时只能走 `nativeLibraryDir`（APK 里的 `libat2isd.so`）。
 - **shell 域的进程是 lmkd 的头号收割对象**：同配置 app 能活、shell 先死。基准被杀不等于配置不可行，要看护栏日志里的 MemAvailable 走势再下结论。
 
+- **Q2_K 是 MOSS DiT 的画质地板之下**：CPU 与 GPU 出的都是平蓝纹理（无结构），同参数 Q4_K 正常——**低精度路线的质量下限是 Q4_K**，Q3_K（2.70 GB）待测。时间数据有效但产物不可用；出图必须过像素判据才算数。
+
+- **`--lora-apply-mode immediately` + `--mmap` 是钉内存炸弹**：`writable_mmap` 触发 `device_mmbuffers`，把 10 GB bf16 权重钉成不可回收的驱动内存 → UMA 死锁 → **kernel panic（第 4 次）**。分片实验一律先跑 1 步冒烟、不带 lora-immediate；真实 LoRA 合并才允许开。
+- **panic 会把在写的文件撕成 NUL 字节**：nohup 日志变全 0 = 设备刚崩过的新症状，先查 `uptime` 再查脚本逻辑。
+
 ## 像素判据
 
 - 同 seed 同 prompt 的两次输出用容差比，不比字节：MAE ≤ 2/255 或 PSNR ≥ 35 dB 算通过（移动 GPU 浮点归约不保证位级一致）。
