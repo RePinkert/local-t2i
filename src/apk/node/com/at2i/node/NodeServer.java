@@ -307,8 +307,9 @@ public class NodeServer {
         } else if ("moss".equals(store.model())) {
             command.add("--flash-attn");
             command.add("off");
+            String te = availableMb >= 7500 ? backend : "cpu";
             command.add("--backend");
-            command.add("diffusion=" + backend + ",te=" + backend + ",vae=cpu");
+            command.add("diffusion=" + backend + ",te=" + te + ",vae=cpu");
         } else {
             command.add("--backend");
             command.add("diffusion=" + backend + ",te=cpu,vae=cpu");

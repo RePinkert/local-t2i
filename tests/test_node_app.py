@@ -118,7 +118,7 @@ def test_the_moss_gpu_path_does_not_park_params_on_the_cpu():
     server = read("NodeServer.java")
     moss_block = server.split('} else if ("moss".equals(store.model())) {')[1].split("        } else {")[0]
     assert "params-backend" not in moss_block
-    assert 'te=" + backend' in moss_block
+    assert 'te=" + te' in moss_block
 
 
 def test_each_weight_downloads_to_its_own_file():
@@ -333,6 +333,12 @@ def test_the_moss_gpu_path_does_not_offload_params_to_the_cpu():
 def test_the_node_memory_maps_the_model_weights():
     server = read("NodeServer.java")
     assert '"--mmap"' in server
+
+
+def test_the_node_picks_the_text_encoder_backend_by_free_memory():
+    server = read("NodeServer.java")
+    assert 'String te = availableMb >= 7500 ? backend : "cpu";' in server
+    assert '",te=" + te + ",vae=cpu"' in server
 
 
 def test_the_node_watches_the_runtime_memory():
