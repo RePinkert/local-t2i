@@ -330,6 +330,11 @@ def test_the_moss_gpu_path_does_not_offload_params_to_the_cpu():
     assert 'command.add("3.0");\n            command.add("--offload-to-cpu");' not in server
 
 
+def test_the_node_memory_maps_the_model_weights():
+    server = read("NodeServer.java")
+    assert '"--mmap"' in server
+
+
 def test_the_node_watches_the_runtime_memory():
     server = read("NodeServer.java")
     assert "processRssKb" in server

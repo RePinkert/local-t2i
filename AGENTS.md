@@ -59,6 +59,12 @@
 - 主机密钥固定在 `artifacts\adbhome\.android\adbkey`，平板从未见过它（指纹尾 `28174@LIGHT-16S`）；若平板端出现授权弹窗，指纹应当与 `adbkey.pub` 一致。
 - 这台机器上 `adb.exe` **写不进** `C:\Users\28174\.android`，也写不进 `%TEMP%`（子进程只能写工作区目录内）。密钥因此由 `ADB_VENDOR_KEYS` 从项目目录供给，adb 服务日志里若再出现 `Failed to get user public key` 且客户端报 `$ADB_VENDOR_KEYS is not set`，说明服务真的没有密钥。
 
+## 内存包络（2026-11-25 定案）
+
+- **模型加载必须带 `--mmap`**：权重进可回收 page cache 而不是匿名内存，内核缺内存时重读磁盘而不是杀进程。实测：不带 mmap 时 MOSS 加载期 MemAvailable 每秒崩 5 GB、连跑通过的配置也被 lmkd 秒杀；带 mmap 后 RSS 5.3 GB 时可用内存纹丝不动，全程跑完。node 与所有基准脚本一律带 `--mmap`（lint 守着）。
+- **app 域（run-as）不能 exec `/data/local/tmp` 的二进制**（Android W^X + SELinux，`can't execute: Permission denied`）；app 域写 `/data/local/tmp` 也被拒。实验只能在 shell 域跑（靠护栏），app 侧运行时只能走 `nativeLibraryDir`（APK 里的 `libat2isd.so`）。
+- **shell 域的进程是 lmkd 的头号收割对象**：同配置 app 能活、shell 先死。基准被杀不等于配置不可行，要看护栏日志里的 MemAvailable 走势再下结论。
+
 ## 像素判据
 
 - 同 seed 同 prompt 的两次输出用容差比，不比字节：MAE ≤ 2/255 或 PSNR ≥ 35 dB 算通过（移动 GPU 浮点归约不保证位级一致）。

@@ -245,6 +245,7 @@ public class NodeServer {
         File picture = new File(store.out(), "at2i-" + stamp + ".png");
         List<String> command = new ArrayList<>();
         command.add(store.binary().getAbsolutePath());
+        command.add("--mmap");
         if ("moss".equals(store.model()) && store.mossReady()) {
             command.add("--diffusion-model");
             command.add(store.moss().getAbsolutePath());

@@ -570,6 +570,26 @@ SD1.5 512/4 直接跑（shell 与 run-as com.termux 都一样）：**第一步�
 
 **产品现状**：节点 APK（请求可选 backend/model、三层 GPU 结果保护、失败自动回退 CPU）在这台平板上**SD1.5 走 GPU 快 21%、MOSS 走 CPU 稳定出图** ✓✓ —— 迁移部分成立，GPU 尽其所能 ✓✓。
 
+### 内核表修正：dequant 路线的量化 matmul 就是 f16 速度（2026-11-25）
+
+用补丁 0004 重编的 `matmul-check timing`（k=m=3072、n=256，同会话）在 `GGML_VK_FORCE_DEQUANT_MMQ=1` 下重测：
+
+| 权重 | CPU | Vulkan（dequant 路线） | 旧表（量化直通 LUT） |
+| --- | --- | --- | --- |
+| q4_0 | 54.5 ms（88.6 GF） | **35.3 ms（137.0 GF）✓** | 74.8 ms（65 GF）✗ |
+| q4_K | 39.3 ms（123.0 GF） | **35.3 ms（136.9 GF）✓** | 72.4 ms（67 GF）✗ |
+| f32 | 76.7 ms（63.0 GF） | 35.0 ms（138.2 GF）✓ | 36.6 ms（132 GF）✓ |
+| f16 | 62.5 ms（77.3 GF） | 34.8 ms（138.7 GF）✓ | 36.8 ms（131 GF）✓ |
+
+**旧表测的是 LUT 直通内核，不是 dequant 路线**——dequant 路线的量化 matmul 与纯 f16 内核只差 0.5 ms，**转换开销在 MOSS 的形状下接近免费**（graph_compute 计时含转换 dispatch ✓）。两个推论：
+
+1. **「量化内核 65 GFLOPS 输 CPU → 架构天花板」的结论只对 LUT 直通成立**；dequant 路线在内核层反超 CPU q4_K 的 123 GF。
+2. **MOSS 端到端仍慢 1.34 倍（48.2 vs 36 s/it）的缺口不在内核也不在转换**（matmul 快 1.11×、转换≈0）——在每步 ~16 s 的非 matmul 开销（提交/同步/小算子/TE 侧），这是下一步的分解目标。
+
+**补丁 0004 的 A/B 未生效的原因已查明**：探针张量没设 `ggml_set_param`，缓存的 PARAM 条件不满足（A/B 逐毫秒相同）——已补上重测。缓存的真实收益上限 = 每步的转换 dispatch 次数 × 单次 dispatch 成本（比预想小，但对小形状占比更大）。
+
+**内存包络的新事实**：日常应用常驻（微信 ~1.1 GB 等）时，MOSS 6.8 GB 加载即触发进程被杀（连跑通过的 CPU 配置也 8 秒内死）；**Q2_K 权重（2.21 GB）已下载待测**，mmap/按需加载是下一个大杠杆（把匿名分配变可回收 page cache）。
+
 ### 设备自动重启的根因：内核 OOM 风暴 → hang_detect → kernel panic（2026-11-25）
 
 用户报告迭代期间设备多次自动重启，怀疑内存问题。重启取证（doctor 的 reboot 段，schema at2i-doctor/3）在重启后第一时间抓到完整现场：
