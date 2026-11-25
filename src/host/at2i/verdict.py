@@ -41,7 +41,7 @@ def peak_rss_mb(summary):
     return float(value) / 1024.0
 
 
-def judge(summary):
+def judge(summary, bench=None):
     verdict = {"backend": "cpu", "carrier": "termux", "viable": None, "reasons": []}
     cpu = device_seconds(summary)
     if cpu is None:
@@ -65,6 +65,17 @@ def judge(summary):
     if rss is not None and rss > MEMORY_LIMIT_MB:
         verdict["reasons"].append("peak rss %.0fMB is above the %.0fMB comfort line" % (rss, MEMORY_LIMIT_MB))
 
+    if bench:
+        verdict["gpu_compute"] = bool(bench.get("gpu_compute"))
+        verdict["wall_clock_ratio"] = bench.get("wall_clock_ratio")
+        verdict["meets_goal"] = bool(bench.get("meets_goal"))
+        if bench.get("meets_goal"):
+            verdict["reasons"].append("the diffusion runs on the gpu and the wall clock is not slower than cpu")
+        elif bench.get("gpu_compute"):
+            verdict["reasons"].append("the diffusion runs on the gpu but the wall clock ratio is %s" % bench.get("wall_clock_ratio"))
+        else:
+            verdict["reasons"].append("no gpu benchmark was measured for the goal metric")
+
     background = summary.get("background_kill", {})
     if background and not background.get("survived", True):
         verdict["carrier"] = "apk"
@@ -77,6 +88,10 @@ def judge(summary):
 
 
 def recommend(decision):
+    if decision.get("meets_goal"):
+        return "gpu-first for the modern model, cpu stays only as the safety fallback"
+    if decision.get("gpu_compute"):
+        return "the gpu computes the modern model but needs more kernel work before it matches cpu wall clock"
     if decision.get("viable") is None:
         return "no device measurement yet, run the spike before choosing a route"
     if decision.get("viable") is False:
@@ -91,10 +106,12 @@ def recommend(decision):
 def main(argv):
     parser = argparse.ArgumentParser()
     parser.add_argument("--summary", required=True)
+    parser.add_argument("--bench", default="")
     parser.add_argument("--out", default="")
     args = parser.parse_args(argv)
     summary = json.loads(Path(args.summary).read_text(encoding="utf-8"))
-    verdict = judge(summary)
+    bench = json.loads(Path(args.bench).read_text(encoding="utf-8")) if args.bench else None
+    verdict = judge(summary, bench)
     verdict["recommendation"] = recommend(verdict)
     payload = json.dumps(verdict, indent=2, ensure_ascii=False)
     print(payload)

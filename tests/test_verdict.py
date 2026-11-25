@@ -53,3 +53,19 @@ def test_high_peak_memory_is_called_out():
     summary = base(device={"total_seconds": 10.0, "peak_rss_kb": 4 * 1024 * 1024})
     result = verdict.judge(summary)
     assert any("peak rss" in reason for reason in result["reasons"])
+
+
+def test_the_verdict_scores_the_gpu_goal():
+    bench = {"gpu_compute": True, "wall_clock_ratio": 0.93, "meets_goal": True}
+    result = verdict.judge(base(), bench)
+    assert result["meets_goal"] is True
+    assert result["gpu_compute"] is True
+    assert result["wall_clock_ratio"] == 0.93
+    assert "gpu-first" in verdict.recommend(result)
+
+
+def test_the_verdict_wants_more_kernel_work_when_the_gpu_is_slower():
+    bench = {"gpu_compute": True, "wall_clock_ratio": 1.37, "meets_goal": False}
+    result = verdict.judge(base(), bench)
+    assert result["meets_goal"] is False
+    assert "kernel work" in verdict.recommend(result)

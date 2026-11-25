@@ -10,7 +10,7 @@
 powershell -File scripts\check-all.ps1
 ```
 
-先跑静态检查（零注释、只许 README/AGENTS 两个文档），再跑单元测试（268 例，全部离线，不碰设备）。测试只用 Python 标准库，不需要 numpy 或 pillow。
+先跑静态检查（零注释、只许 README/AGENTS 两个文档），再跑单元测试（273 例，全部离线，不碰设备）。测试只用 Python 标准库，不需要 numpy 或 pillow。
 
 ## 一条跑起来
 

@@ -1,12 +1,15 @@
 {
   "backend": "cpu",
-  "carrier": "termux or the node apk",
-  "viable": true,
+  "carrier": "termux",
+  "viable": false,
   "reasons": [
-    "the node apk generates on the tablet in 31 to 38 s with the bundled runtime",
-    "the vulkan backend now initialises on the adreno 830 inside an app process, the earlier shell based measurement was an artefact",
-    "the adreno driver still refuses one f16 matvec pipeline, so the gpu path needs one more shader fix",
-    "the cpu path is slower than 30 s per image and the old model shows early model glitches"
+    "cpu run 52.2s, no faster vulkan run measured",
+    "cpu path slower than 30s per image and no working vulkan",
+    "the diffusion runs on the gpu but the wall clock ratio is 1.252",
+    "backgrounded run survived"
   ],
-  "recommendation": "keep the cpu path working, swap the model to a modern diffusion transformer, and finish the vulkan shader fix or move to the opencl backend"
+  "gpu_compute": true,
+  "wall_clock_ratio": 1.252,
+  "meets_goal": false,
+  "recommendation": "the gpu computes the modern model but needs more kernel work before it matches cpu wall clock"
 }

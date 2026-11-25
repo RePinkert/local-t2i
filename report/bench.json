@@ -1,0 +1,56 @@
+{
+  "schema": "at2i-bench/1",
+  "runs": [
+    {
+      "name": "ts8b-cpu1",
+      "backend": "cpu",
+      "steps": [
+        35.2,
+        36.02,
+        37.61
+      ],
+      "steady_seconds": 36.81,
+      "wall_seconds": 158.73
+    },
+    {
+      "name": "ts8b-cpu2",
+      "backend": "cpu",
+      "steps": [
+        43.3,
+        42.41,
+        42.11
+      ],
+      "steady_seconds": 42.26,
+      "wall_seconds": 193.7
+    },
+    {
+      "name": "ts8b-deq-cache",
+      "backend": "vulkan",
+      "steps": [
+        47.76,
+        55.4,
+        50.61
+      ],
+      "steady_seconds": 53.0,
+      "wall_seconds": 227.08
+    },
+    {
+      "name": "ts8b-deq-nocache",
+      "backend": "vulkan",
+      "steps": [
+        47.59,
+        47.51,
+        47.88
+      ],
+      "steady_seconds": 47.7,
+      "wall_seconds": 213.98
+    }
+  ],
+  "cpu_steady_seconds": 39.53,
+  "gpu_steady_seconds": 50.35,
+  "cpu_wall_seconds": 176.21,
+  "gpu_wall_seconds": 220.53,
+  "wall_clock_ratio": 1.252,
+  "gpu_compute": true,
+  "meets_goal": false
+}
