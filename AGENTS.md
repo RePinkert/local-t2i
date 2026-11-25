@@ -70,6 +70,27 @@
 - **`--lora-apply-mode immediately` + `--mmap` 是钉内存炸弹**：`writable_mmap` 触发 `device_mmbuffers`，把 10 GB bf16 权重钉成不可回收的驱动内存 → UMA 死锁 → **kernel panic（第 4 次）**。分片实验一律先跑 1 步冒烟、不带 lora-immediate；真实 LoRA 合并才允许开。
 - **panic 会把在写的文件撕成 NUL 字节**：nohup 日志变全 0 = 设备刚崩过的新症状，先查 `uptime` 再查脚本逻辑。
 
+## 交接给下一个线程（2026-11-25）
+
+**目标原话**：在小米 Pad 8 Pro 上以 Termux 为开发主战场，把 MOSS 文生图计算全程放 GPU——用更低精度/量化权重与分片转换缓存（时间换空间）使 GPU 墙钟不慢于 CPU；判定规则在 `verdict.py`（`--bench report/bench.json`），每个失败模式转 lint/测试。
+
+**已交付（11 个 commit，b744cb7…0356ba3，274 例测试全绿）**：P1 稳定性（重启取证/内存门槛/单飞/超时预算）、P2 产物可见性（出图自动入相册全链路）、内存包络（--mmap 义务化）、verdict 双指标（gpu_compute + wall_clock_ratio）、分账仪器（补丁 0006 GGML_VK_OP_TIMING）、转换缓存（补丁 0004，正确性逐位一致但 UMA 上性能不成立）。
+
+**别再踩的坑（按危险度）**：
+1. **bf16 大模型运行会把内核跑 panic（已 6 次）**：10 GB 权重任何重活（GPU 或 CPU 侧）都触发 `system_is_deadlocked_on_memory`。运行前必须 1 步冒烟 + 护栏（`artifacts/tmp/guard.sh` 纪律）；**NUL 字节日志 = 刚 panic 过，先查 uptime 再查逻辑**。
+2. **驱动预算谎言**：Vulkan 报 `free 15440 MiB`（物理只有 11.6 GB）→ auto-fit 过度承诺 → panic。`--max-vram 3` 钳住预算后 bf16 首次安全跑通（分片形态：`DiT params 9693 MiB -> compute Vulkan0, params disk`）——**这就是分片加载的开关**。
+3. 内核层真相：**GPU≈CPU@Q4_K**（大形状 CPU q4_K 143 GF 反超 GPU 封顶 138）；25% 端到端差距全在形状效率而非开销（转换 µs 级、GPU 零空转）。**Q2_K 在画质地板之下**（CPU/GPU 同废）。
+4. 常规纪律照旧：基准一律 `--mmap`、交叉测、护栏、shell 域优先、app 域不能 exec /data/local/tmp、驱动预算不信、CPU 基线漂移 ±15%。
+
+**未完待办（按序）**：
+1. **bf16 对赌补测**：上次 bet 的 CPU 臂随第 6 次 panic 丢了。重跑 `bet.sh`（在 /data/local/tmp/bench，GPU 臂 87.6 s/步稳态已到手 vs Q4_K 47.7——分片流式有代价）；关键未知数是 **CPU bf16 的稳态 s/步**（预估 55-80，若 > 87.6 则 GPU 胜）。
+2. **预算扫掠 `--max-vram 3/5/7`**：找流式与驻留的拐点（3 GiB 安全但慢 87.6；更大预算理论上逼近 Q4_K 的 47.7 但逼近 panic 悬崖，每次只动一档、冒烟先行）。
+3. 用 `GGML_VK_OP_TIMING=1` 分解 87.6 s/步里流式装载 vs 计算的占比（ts14-bet-gpu.log 里已有分账行）。
+4. Q3_K 画质地板探针（一次 CPU/GPU 对照）；之后 verdict 定稿（`scripts/bench-report.py` 汇总 → `verdict.py --bench`）。
+5. 产品侧（不急）：node 的 bf16 权重下载项 + `--max-vram` 透传 + te 自适应已就位的复核。
+
+**设备现状**：node APK 已装（带 P1/P2 修复与 --mmap），MOSS Q4_K+TE 权重在 app 私有目录且可跑（默认 CPU）；bf16 三片在 /data/local/tmp/bench/moss/；sd-cli-v3（补丁 0004/0006）与 matmul-check-v4 在 /data/local/tmp/bench/。
+
 ## 像素判据
 
 - 同 seed 同 prompt 的两次输出用容差比，不比字节：MAE ≤ 2/255 或 PSNR ≥ 35 dB 算通过（移动 GPU 浮点归约不保证位级一致）。
