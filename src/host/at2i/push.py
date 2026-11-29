@@ -118,7 +118,7 @@ def push_binary(source, dest_rel):
     proc = adb.run(["push", str(source), stage], timeout=3600)
     if proc.returncode != 0:
         raise RuntimeError(
-            "adb push failed for %s: %s" % (source, proc.stderr.decode("utf-8", "replace"))
+            "adb push failed for %s: %s" % (source, proc.stderr)
         )
     adb.run(["shell", "chmod 644 %s" % stage], timeout=120)
     run_as("cp %s %s" % (stage, dest_rel))
