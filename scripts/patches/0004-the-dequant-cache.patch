@@ -1,0 +1,102 @@
+﻿diff --git a/src/ggml-vulkan/ggml-vulkan-types.h b/src/ggml-vulkan/ggml-vulkan-types.h
+index 1b53333..e44e065 100644
+--- a/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -5,6 +5,9 @@
+ 
+ #include <vulkan/vulkan_core.h>
+ 
++#include <unordered_map>
++#include <utility>
++
+ #if defined(GGML_VULKAN_RUN_TESTS) || defined(GGML_VULKAN_CHECK_RESULTS)
+ #include <chrono>
+ #include "ggml-cpu.h"
+@@ -1329,6 +1332,11 @@ struct ggml_backend_vk_context {
+     // True when the K dimension in prealloc_y is padded.
+     bool prealloc_y_last_k_padded {};
+ 
++    // Persistent f16 copies of quantized weights on the dequant route, keyed by tensor data.
++    // Only valid while weights stay immutable: runtime LoRA writes must not use this cache.
++    std::unordered_map<const char *, std::pair<vk_buffer, uint64_t>> dequant_cache;
++    uint64_t dequant_cache_bytes {};
++
+     // Track which nodes have been used since the last sync, and whether they were written to
+     std::vector<const ggml_tensor *> unsynced_nodes_written;
+     std::vector<const ggml_tensor *> unsynced_nodes_read;
+diff --git a/src/ggml-vulkan/ggml-vulkan.cpp b/src/ggml-vulkan/ggml-vulkan.cpp
+index b1fe7f0..e746421 100644
+--- a/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -6894,6 +6894,8 @@ static void ggml_vk_mul_mat_q_f16(ggml_backend_vk_context* ctx, vk_context& subc
+         ggml_vk_get_mul_mat_mat_pipeline_map(ctx, src0->type, y_kernel_type, ggml_prec_get_acc(dst));
+ 
+     static const bool force_dequant = getenv("GGML_VK_FORCE_DEQUANT_MMQ") != nullptr;
++    static const char * dequant_cache_mb = getenv("GGML_VK_DEQUANT_CACHE_MB");
++    static const uint64_t dequant_cache_budget = dequant_cache_mb ? strtoull(dequant_cache_mb, nullptr, 10) * 1024ULL * 1024ULL : 0ULL;
+     const bool qx_needs_dequant = mmp_map == nullptr || x_non_contig || (force_dequant && ggml_is_quantized(src0->type));
+     const bool qy_needs_dequant = y_needs_reformat;
+ 
+@@ -7015,8 +7017,21 @@ static void ggml_vk_mul_mat_q_f16(ggml_backend_vk_context* ctx, vk_context& subc
+         qy_buf_offset = vk_tensor_offset(src1) + src1->view_offs;
+         GGML_ASSERT(d_Qy != nullptr);
+     }
++    vk_buffer d_X_cached;
++    bool qx_cache_hit = false;
++    if (qx_needs_dequant && !x_non_contig && dequant_cache_budget > 0 && (src0->flags & GGML_TENSOR_FLAG_PARAM)) {
++        auto cached = ctx->dequant_cache.find((const char *) src0->data);
++        if (cached != ctx->dequant_cache.end() && cached->second.second == x_sz) {
++            d_X_cached = cached->second.first;
++            qx_cache_hit = true;
++        } else if (ctx->dequant_cache_bytes + x_sz <= dequant_cache_budget) {
++            d_X_cached = ggml_vk_create_buffer_device(ctx->device, x_sz);
++            ctx->dequant_cache[(const char *) src0->data] = std::make_pair(d_X_cached, x_sz);
++            ctx->dequant_cache_bytes += x_sz;
++        }
++    }
+     if (qx_needs_dequant) {
+-        d_X = ctx->prealloc_x;
++        d_X = d_X_cached ? d_X_cached : ctx->prealloc_x;
+         GGML_ASSERT(d_X->size >= x_sz);
+     } else {
+         d_X = d_Qx;
+@@ -7035,7 +7050,7 @@ static void ggml_vk_mul_mat_q_f16(ggml_backend_vk_context* ctx, vk_context& subc
+         GGML_ASSERT(qy_sz == y_sz);
+     }
+ 
+-    if (x_non_contig || qx_needs_dequant) {
++    if (x_non_contig || (qx_needs_dequant && !d_X_cached)) {
+         if (ctx->prealloc_x_need_sync) {
+             ggml_vk_sync_buffers(ctx, subctx);
+         }
+@@ -7043,7 +7058,7 @@ static void ggml_vk_mul_mat_q_f16(ggml_backend_vk_context* ctx, vk_context& subc
+ 
+     if (x_non_contig) {
+         ggml_vk_cpy_to_contiguous(ctx, subctx, to_fp16_vk_0, src0, ggml_vk_subbuffer(ctx, d_Qx, qx_buf_offset), ggml_vk_subbuffer(ctx, d_X, 0));
+-    } else if (qx_needs_dequant) {
++    } else if (qx_needs_dequant && !qx_cache_hit) {
+         const std::vector<uint32_t> pc = { (uint32_t)ne01, (uint32_t)ne10, (uint32_t)ne10, (uint32_t)ne10, (uint32_t)(ggml_nelements(src0)) };
+         ggml_vk_dispatch_pipeline(ctx, subctx, to_fp16_vk_0, { vk_subbuffer{ d_Qx, qx_buf_offset, qx_sz }, vk_subbuffer{ d_X, 0, x_sz } }, pc, { (uint32_t)(x_ne), 1, 1});
+         ggml_vk_sync_buffers(ctx, subctx);
+@@ -7111,7 +7126,7 @@ static void ggml_vk_mul_mat_q_f16(ggml_backend_vk_context* ctx, vk_context& subc
+         b_col_bytes, (uint64_t)dst->nb[1]
+     );  // NOLINT
+ 
+-    if (x_non_contig || qx_needs_dequant) {
++    if (x_non_contig || (qx_needs_dequant && !d_X_cached)) {
+         ctx->prealloc_x_need_sync = true;
+     }
+     if (y_needs_reformat || quantize_y) {
+@@ -13700,6 +13715,12 @@ void ggml_vk_cleanup(ggml_backend_vk_context * ctx) {
+ 
+     ggml_vk_graph_cleanup(ctx);
+ 
++    for (auto & cached : ctx->dequant_cache) {
++        ggml_vk_destroy_buffer(cached.second.first);
++    }
++    ctx->dequant_cache.clear();
++    ctx->dequant_cache_bytes = 0;
++
+     ggml_vk_destroy_buffer(ctx->prealloc_x);
+     ggml_vk_destroy_buffer(ctx->prealloc_y);
+     ggml_vk_destroy_buffer(ctx->prealloc_split_k);
