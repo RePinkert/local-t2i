@@ -12,7 +12,7 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
-TOOL_VERSION = "2"
+TOOL_VERSION = "3"
 
 CODE_EXTENSIONS = {
     ".py": "python",
@@ -854,15 +854,25 @@ def run_code_check(root, patterns):
     return 0
 
 
-INSTRUCTION_FILES = {"readme.md", "agents.md"}
-DOC_BUDGET_BYTES = 12288
+INSTRUCTION_BUDGETS = {
+    "agents.md": 4096,
+    "readme.md": 6144,
+}
+INSTRUCTION_FILES = set(INSTRUCTION_BUDGETS)
+DOC_BUDGET_BYTES = INSTRUCTION_BUDGETS["agents.md"]
+
+HYGIENE_PATTERNS = (
+    ("checkmark marker", re.compile(r"[✓✗]")),
+    ("hardcoded local path", re.compile(r"(?i)[a-z]:\\(?:users|yet)\\")),
+)
 
 
 def run_budget_check(root, patterns):
     bad = 0
     checked = 0
     for full, rel in collect_files(root):
-        if "/" in rel or full.name.lower() not in INSTRUCTION_FILES:
+        key = full.name.lower()
+        if "/" in rel or key not in INSTRUCTION_BUDGETS:
             continue
         if matches_any(rel, patterns):
             continue
@@ -871,17 +881,53 @@ def run_budget_check(root, patterns):
         except OSError:
             continue
         checked += 1
-        if size > DOC_BUDGET_BYTES:
+        limit = INSTRUCTION_BUDGETS[key]
+        if size > limit:
             bad += 1
-            over = size - DOC_BUDGET_BYTES
-            print(f"  {rel}  {over} bytes over the {DOC_BUDGET_BYTES} byte budget")
+            over = size - limit
+            print(f"  {rel}  {over} bytes over the {limit} byte budget")
     if bad:
         print()
         print(
-            f"BUDGET FAILED: {bad} instruction file(s) too large; keep the rules, move the log to a report"
+            f"BUDGET FAILED: {bad} instruction file(s) too large; keep portable rules, move logs to a report"
         )
         return 1
-    print(f"BUDGET OK: {checked} instruction file(s) fit in {DOC_BUDGET_BYTES} bytes")
+    print(f"BUDGET OK: {checked} instruction file(s) fit in budget")
+    return 0
+
+
+def run_hygiene_check(root, patterns):
+    bad = 0
+    checked = 0
+    for full, rel in collect_files(root):
+        if "/" in rel or full.name.lower() not in INSTRUCTION_FILES:
+            continue
+        if matches_any(rel, patterns):
+            continue
+        try:
+            text = read_text(full)
+        except OSError:
+            continue
+        checked += 1
+        hits = []
+        for lineno, line in enumerate(text.splitlines(), 1):
+            for label, regex in HYGIENE_PATTERNS:
+                if regex.search(line):
+                    hits.append((lineno, label, line.strip()[:70]))
+        if hits:
+            bad += 1
+            print(f"{rel}  ({len(hits)})")
+            for lineno, label, snippet in hits[:4]:
+                print(f"  {rel}:{lineno}  [{label}] {snippet}")
+            if len(hits) > 4:
+                print(f"  {rel}  (+{len(hits) - 4} more)")
+    if bad:
+        print()
+        print(
+            f"HYGIENE FAILED: {bad} instruction file(s) carry non-portable markers or local paths"
+        )
+        return 1
+    print(f"HYGIENE OK: {checked} instruction file(s) clean")
     return 0
 
 
@@ -951,7 +997,7 @@ def run_strip(root, patterns):
 def main(argv):
     args = [a for a in argv[1:]]
     mode = "all"
-    if args and args[0] in {"check", "strip", "docs", "budget", "all"}:
+    if args and args[0] in {"check", "strip", "docs", "budget", "hygiene", "all"}:
         mode = args.pop(0)
     root = Path(args[0]).resolve() if args else Path.cwd().resolve()
     here = Path(__file__).resolve().parent
@@ -965,10 +1011,13 @@ def main(argv):
         return run_docs_check(root, patterns, doc_patterns)
     if mode == "budget":
         return run_budget_check(root, patterns)
+    if mode == "hygiene":
+        return run_hygiene_check(root, patterns)
     code = run_code_check(root, patterns)
     docs = run_docs_check(root, patterns, doc_patterns)
     budget = run_budget_check(root, patterns)
-    if code or docs or budget:
+    hygiene = run_hygiene_check(root, patterns)
+    if code or docs or budget or hygiene:
         return 1
     return 0
 
