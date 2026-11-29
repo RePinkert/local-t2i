@@ -12,7 +12,7 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
-TOOL_VERSION = "1"
+TOOL_VERSION = "2"
 
 CODE_EXTENSIONS = {
     ".py": "python",
@@ -50,12 +50,29 @@ SKIP_DIRS = {
 }
 
 JS_REGEX_KEYWORDS = frozenset(
-    "return throw case delete void typeof new in of yield await else do instanceof".split()
+    [
+        "return",
+        "throw",
+        "case",
+        "delete",
+        "void",
+        "typeof",
+        "new",
+        "in",
+        "of",
+        "yield",
+        "await",
+        "else",
+        "do",
+        "instanceof",
+    ]
 )
 JS_REGEX_PRECEDING = frozenset("([{,:;=!?&|+-*%^~<>")
 JS_WHITE = frozenset(" \t\r\n")
 
 DIRECTIVE_PREFIXES = ("#requires",)
+PRIVATE_DIRS = frozenset()
+PRIVATE_MARKER = ""
 
 
 def read_text(path):
@@ -81,11 +98,22 @@ def matches_any(rel, patterns):
     return any(p.search(rel) for p in patterns)
 
 
+def is_private(root, full):
+    try:
+        rel = full.relative_to(root)
+    except ValueError:
+        return False
+    if rel.parts and rel.parts[0] in PRIVATE_DIRS:
+        return True
+    return PRIVATE_MARKER != "" and (rel.parent / PRIVATE_MARKER).is_file()
+
+
 def collect_files(root):
     try:
         proc = subprocess.run(
             ["git", "-C", str(root), "ls-files", "-c", "-o", "--exclude-standard", "-z"],
             capture_output=True,
+            check=False,
         )
     except OSError:
         proc = None
@@ -95,7 +123,7 @@ def collect_files(root):
             if not name:
                 continue
             full = root / name
-            if full.is_file():
+            if full.is_file() and not is_private(root, full):
                 out.append((full, name))
         if out:
             return out
@@ -104,7 +132,8 @@ def collect_files(root):
         dirnames[:] = [d for d in sorted(dirnames) if d not in SKIP_DIRS]
         for name in sorted(filenames):
             full = Path(dirpath) / name
-            out.append((full, full.relative_to(root).as_posix()))
+            if not is_private(root, full):
+                out.append((full, full.relative_to(root).as_posix()))
     return out
 
 
@@ -369,6 +398,22 @@ def js_spans(text):
         i += 1
 
     return spans
+
+
+def at_here_start(text, i):
+    j = i - 1
+    while j >= 0 and text[j] in " \t":
+        j -= 1
+    return j < 0 or text[j] in "\n\r;{}()|=,"
+
+
+def end_after_terminator(text, at):
+    k = at
+    while k < len(text) and text[k] in " \t":
+        k += 1
+    return k
+
+
 def powershell_spans(text):
     n = len(text)
     i = 0
@@ -377,6 +422,23 @@ def powershell_spans(text):
     def line_end(j):
         k = text.find("\n", j)
         return n if k < 0 else k
+
+    def scan_here(j):
+        nl = line_end(j)
+        quote = text[j + 1]
+        if text[j + 2 : nl].strip():
+            return None
+        k = nl + 1
+        while k < n:
+            e = line_end(k)
+            body = text[k:e]
+            stripped = body.lstrip(" \t")
+            tail = stripped[2:].strip()
+            if stripped.startswith(quote + "@") and (tail == "" or tail[0] in ");,"):
+                ends_here = k + len(stripped[2:]) - len(stripped[2:].lstrip()) + 2
+                return end_after_terminator(text, ends_here)
+            k = e + 1
+        return n
 
     while i < n:
         c = text[i]
@@ -394,49 +456,57 @@ def powershell_spans(text):
         if c == "`":
             i += 2
             continue
-        if c == "@" and i + 1 < n and text[i + 1] in "'\"":
-            nl = line_end(i)
-            if not text[i + 2 : nl].strip():
-                terminator = "'" if text[i + 1] == "'" else '"'
-                marker = "\n" + terminator + "@"
-                end = text.find(marker, nl)
-                if end < 0:
-                    i = n
-                else:
-                    i = end + len(marker)
+        if c == "@" and i + 1 < n and text[i + 1] in "'\"" and i + 2 < n and text[i + 2] in "\r\n" and at_here_start(text, i):
+            end = scan_here(i)
+            if end is not None:
+                spans.append((i, end, "pass"))
+                i = end
                 continue
         if c == "'":
-            j = i + 1
-            while j < n:
-                if text[j] == "'":
-                    if j + 1 < n and text[j + 1] == "'":
-                        j += 2
-                        continue
-                    j += 1
-                    break
-                if text[j] == "\n":
-                    break
-                j += 1
+            j = scan_single(text, n, i)
             i = j
             continue
         if c == '"':
-            j = i + 1
-            while j < n:
-                ch = text[j]
-                if ch == "`":
-                    j += 2
-                    continue
-                if ch == '"':
-                    if j + 1 < n and text[j + 1] == '"':
-                        j += 2
-                        continue
-                    j += 1
-                    break
-                j += 1
+            j = scan_double(text, n, i)
             i = j
             continue
         i += 1
     return spans
+
+
+def scan_single(text, n, i):
+    j = i + 1
+    while j < n:
+        c = text[j]
+        if c == "\n":
+            return j + 1
+        if c == "\r" and j + 1 < n and text[j + 1] == "\n":
+            return j + 1
+        if c == "'":
+            if j + 1 < n and text[j + 1] == "'":
+                j += 2
+                continue
+            return j + 1
+        j += 1
+    return n
+
+
+def scan_double(text, n, i):
+    j = i + 1
+    while j < n:
+        c = text[j]
+        if c == "`":
+            j += 2
+            continue
+        if c == "\n":
+            return j + 1
+        if c == '"':
+            if j + 1 < n and text[j + 1] == '"':
+                j += 2
+                continue
+            return j + 1
+        j += 1
+    return n
 
 
 def vbs_spans(text):
@@ -468,15 +538,16 @@ def vbs_spans(text):
         if text[i : i + 3].lower() == "rem":
             before = text[i - 1] if i > 0 else "\n"
             after = text[i + 3] if i + 3 < n else "\n"
-            if before in "\n\r:" or before in " \t" and _rem_at_statement_start(text, i):
-                if after in " \t\r\n":
-                    end = n
-                    k = text.find("\n", i)
-                    if k >= 0:
-                        end = k
-                    spans.append((i, end, ""))
-                    i = end
-                    continue
+            if (
+                before in "\n\r:" or (before in " \t" and _rem_at_statement_start(text, i))
+            ) and after in " \t\r\n":
+                end = n
+                k = text.find("\n", i)
+                if k >= 0:
+                    end = k
+                spans.append((i, end, ""))
+                i = end
+                continue
         i += 1
     return spans
 
@@ -497,7 +568,6 @@ def cmd_spans(text):
     for line in lines:
         bare = line.rstrip("\r\n")
         body = bare.lstrip()
-        leading = bare[: len(bare) - len(body)]
         hit = False
         if body.startswith("::"):
             hit = True
@@ -630,6 +700,10 @@ def find_spans(path, text):
     return merge_spans(spans)
 
 
+def is_neutral(span):
+    return span[2] == "pass"
+
+
 def is_directive(text, start):
     body = text[start:].lstrip().lower()
     return any(body.startswith(prefix) for prefix in DIRECTIVE_PREFIXES)
@@ -675,6 +749,7 @@ def validate_node(path, text):
             text=True,
             encoding="utf-8",
             errors="replace",
+            check=False,
         )
         return proc.returncode == 0
     finally:
@@ -690,11 +765,12 @@ def validate_powershell(path, text):
         return None
     tmp = Path(os.environ.get("TEMP", ".")) / ("cc_validate_" + str(os.getpid()) + ".ps1")
     tmp.write_text(text, encoding="utf-8-sig", newline="\r\n")
+    escaped = str(tmp).replace("'", "''")
     script = (
         "$ErrorActionPreference='SilentlyContinue';"
         "$t=$null;$e=$null;"
-        "[void][System.Management.Automation.Language.Parser]::ParseFile('%s',[ref]$t,[ref]$e);"
-        "if($e.Count -gt 0){exit 1};exit 0" % str(tmp).replace("'", "''")
+        f"[void][System.Management.Automation.Language.Parser]::ParseFile('{escaped}',[ref]$t,[ref]$e);"
+        "if($e.Count -gt 0){exit 1};exit 0"
     )
     try:
         proc = subprocess.run(
@@ -703,6 +779,7 @@ def validate_powershell(path, text):
             text=True,
             encoding="utf-8",
             errors="replace",
+            check=False,
         )
         return proc.returncode == 0
     finally:
@@ -735,15 +812,16 @@ def validate(path, original, stripped):
 
 
 def report(path, spans, text, limit=4):
-    lines = text.splitlines()
-    for idx, (start, end, repl) in enumerate(sorted(spans, key=lambda item: item[0])[:limit]):
+    spans = [s for s in spans if not is_neutral(s)]
+    for _idx, (start, end, _repl) in enumerate(sorted(spans, key=lambda item: item[0])[:limit]):
         lineno = text.count("\n", 0, start) + 1
         body = text[start:end].strip()
         if len(body) > 70:
             body = body[:70] + "..."
-        print("  %s:%d  %s" % (path, lineno, body.replace("\n", " ")))
+        clean_body = body.replace("\n", " ")
+        print(f"  {path}:{lineno}  {clean_body}")
     if len(spans) > limit:
-        print("  %s  (+%d more)" % (path, len(spans) - limit))
+        print(f"  {path}  (+{len(spans) - limit} more)")
 
 
 def run_code_check(root, patterns):
@@ -758,20 +836,52 @@ def run_code_check(root, patterns):
         try:
             spans = find_spans(full, text)
         except (SyntaxError, tokenize.TokenError, ValueError) as exc:
-            print("  %s  UNPARSEABLE: %s" % (rel, exc))
+            print(f"  {rel}  UNPARSEABLE: {exc}")
             bad += 1
             continue
-        if spans:
+        real = [s for s in spans if not is_neutral(s)]
+        if real:
             bad += 1
-            total_spans += len(spans)
-            print("%s  (%d)" % (rel, len(spans)))
-            report(full.relative_to(root), spans, text)
+            total_spans += len(real)
+            print(f"{rel}  ({len(real)})")
+            report(full.relative_to(root), real, text)
         total_files += 1
     if bad:
-        print("")
-        print("NO-COMMENTS FAILED: %d file(s) carry comments" % bad)
+        print()
+        print(f"NO-COMMENTS FAILED: {bad} file(s) carry comments")
         return 1
-    print("NO-COMMENTS OK: %d file(s), 0 comments" % total_files)
+    print(f"NO-COMMENTS OK: {total_files} file(s), 0 comments")
+    return 0
+
+
+INSTRUCTION_FILES = {"readme.md", "agents.md"}
+DOC_BUDGET_BYTES = 12288
+
+
+def run_budget_check(root, patterns):
+    bad = 0
+    checked = 0
+    for full, rel in collect_files(root):
+        if "/" in rel or full.name.lower() not in INSTRUCTION_FILES:
+            continue
+        if matches_any(rel, patterns):
+            continue
+        try:
+            size = len(read_text(full).encode("utf-8"))
+        except OSError:
+            continue
+        checked += 1
+        if size > DOC_BUDGET_BYTES:
+            bad += 1
+            over = size - DOC_BUDGET_BYTES
+            print(f"  {rel}  {over} bytes over the {DOC_BUDGET_BYTES} byte budget")
+    if bad:
+        print()
+        print(
+            f"BUDGET FAILED: {bad} instruction file(s) too large; keep the rules, move the log to a report"
+        )
+        return 1
+    print(f"BUDGET OK: {checked} instruction file(s) fit in {DOC_BUDGET_BYTES} bytes")
     return 0
 
 
@@ -790,12 +900,14 @@ def run_docs_check(root, patterns, doc_patterns):
             kept += 1
             continue
         bad += 1
-        print("  stray doc: %s" % rel)
+        print(f"  stray doc: {rel}")
     if bad:
-        print("")
-        print("DOCS FAILED: %d stray document(s); only README.md and AGENTS.md are allowed" % bad)
+        print()
+        print(
+            f"DOCS FAILED: {bad} stray document(s); only README.md and AGENTS.md are allowed"
+        )
         return 1
-    print("DOCS OK: %d file(s)" % kept)
+    print(f"DOCS OK: {kept} file(s)")
     return 0
 
 
@@ -811,7 +923,7 @@ def run_strip(root, patterns):
         try:
             spans = find_spans(full, original)
         except (SyntaxError, tokenize.TokenError, ValueError) as exc:
-            skipped.append("%s (%s)" % (rel, exc))
+            skipped.append(f"{rel} ({exc})")
             continue
         if not spans:
             continue
@@ -832,14 +944,14 @@ def run_strip(root, patterns):
         for item in failed:
             print("  " + item)
         return 1
-    print("STRIP OK: %d file(s) rewritten" % changed)
+    print(f"STRIP OK: {changed} file(s) rewritten")
     return 0
 
 
 def main(argv):
     args = [a for a in argv[1:]]
     mode = "all"
-    if args and args[0] in {"check", "strip", "docs", "all"}:
+    if args and args[0] in {"check", "strip", "docs", "budget", "all"}:
         mode = args.pop(0)
     root = Path(args[0]).resolve() if args else Path.cwd().resolve()
     here = Path(__file__).resolve().parent
@@ -851,9 +963,12 @@ def main(argv):
         return run_code_check(root, patterns)
     if mode == "docs":
         return run_docs_check(root, patterns, doc_patterns)
+    if mode == "budget":
+        return run_budget_check(root, patterns)
     code = run_code_check(root, patterns)
     docs = run_docs_check(root, patterns, doc_patterns)
-    if code or docs:
+    budget = run_budget_check(root, patterns)
+    if code or docs or budget:
         return 1
     return 0
 
