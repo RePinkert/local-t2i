@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       source:
-        description: which engine to build
+        description: llama or sdcpp
         required: false
         default: llama
   push:
@@ -36,16 +36,37 @@ jobs:
       - name: configure
         run: |
           set -eu
-          cp /w/src/docs/backend/snapdragon/CMakeUserPresets.json /w/src/
           cd /w/src
-          cmake --preset arm64-android-snapdragon-release -B /w/build
+          if [ "${{ inputs.source }}" = "sdcpp" ]; then
+            cmake -B /w/build -G Ninja \
+              -DCMAKE_TOOLCHAIN_FILE=/opt/android-ndk-r29/build/cmake/android.toolchain.cmake \
+              -DANDROID_ABI=arm64-v8a \
+              -DANDROID_PLATFORM=android-28 \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DGGML_HEXAGON=ON \
+              -DHEXAGON_SDK_ROOT=/opt/hexagon/6.7.0.0 \
+              -DGGML_OPENMP=OFF \
+              -DGGML_VULKAN=OFF
+          else
+            cp docs/backend/snapdragon/CMakeUserPresets.json .
+            cmake --preset arm64-android-snapdragon-release -B /w/build
+          fi
       - name: build the hexagon skeleton
-        run: cmake --build /w/build --target ggml-hexagon htp-v79 -j"$(nproc)"
+        run: |
+          set -eu
+          if [ "${{ inputs.source }}" = "sdcpp" ]; then
+            cmake --build /w/build -j"$(nproc)"
+          else
+            cmake --build /w/build --target ggml-hexagon htp-v79 -j"$(nproc)"
+          fi
       - name: collect the artifacts
         run: |
+          set -eu
           mkdir -p "$GITHUB_WORKSPACE/out"
           find /w/build -name 'libggml-htp-*.so' -exec cp -v {} "$GITHUB_WORKSPACE/out/" \;
-          find /w/build -name 'libggml-hexagon.so' -exec cp -v {} "$GITHUB_WORKSPACE/out/" \;
+          find /w/build -maxdepth 3 -name 'libggml*.so' -exec cp -v {} "$GITHUB_WORKSPACE/out/" \;
+          find /w/build -maxdepth 3 -type f \( -name 'sd' -o -name 'sd-cli' \) -exec cp -v {} "$GITHUB_WORKSPACE/out/" \;
+          find /w/build -maxdepth 4 -name 'libc++_shared.so' -exec cp -v {} "$GITHUB_WORKSPACE/out/" \;
           ls -l "$GITHUB_WORKSPACE/out"
       - uses: actions/upload-artifact@v4
         with:
