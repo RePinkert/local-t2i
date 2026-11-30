@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       source:
-        description: llama or sdcpp
+        description: llama, sdcpp or leejet
         required: false
         default: llama
 permissions:
@@ -18,26 +18,32 @@ jobs:
         run: |
           ls /opt
           ls /opt/hexagon
-          ls -d /opt/hexagon/*/tools/*/* 2>/dev/null || true
-          env | grep -iE 'hexagon|ndk|opencl|sdk' || true
       - name: clone the engine
         run: |
           set -eu
-          if [ "${{ inputs.source }}" = "sdcpp" ]; then
+          src="${{ inputs.source }}"
+          if [ "$src" = "sdcpp" ]; then
             git clone --recursive --depth 1 https://github.com/happyyzy/stable-diffusion.cpp.git /w/src
+          elif [ "$src" = "leejet" ]; then
+            git clone --recursive --depth 1 https://github.com/leejet/stable-diffusion.cpp.git /w/src
           else
             git clone --depth 1 https://github.com/ggml-org/llama.cpp.git /w/src
           fi
           ls /w/src
+          ls /w/src/ggml/src/ggml-hexagon || true
+          git -C /w/src log --oneline -1
       - name: configure
         run: |
           set -eu
           cd /w/src
-          SDK="${HEXAGON_SDK_ROOT:-/opt/hexagon/6.7.0.0}"
-          TOOLS="${HEXAGON_TOOLS_ROOT:-}"
-          if [ -z "$TOOLS" ]; then TOOLS="$(ls -d /opt/hexagon/*/tools/HEXAGON_Tools/* | head -1)"; fi
-          echo "sdk=$SDK tools=$TOOLS"
-          if [ "${{ inputs.source }}" = "sdcpp" ]; then
+          if [ "${{ inputs.source }}" = "llama" ]; then
+            cp docs/backend/snapdragon/CMakeUserPresets.json .
+            cmake --preset arm64-android-snapdragon-release -B /w/build
+          else
+            SDK="${HEXAGON_SDK_ROOT:-/opt/hexagon/6.7.0.0}"
+            TOOLS="${HEXAGON_TOOLS_ROOT:-}"
+            if [ -z "$TOOLS" ]; then TOOLS="$(ls -d /opt/hexagon/*/tools/HEXAGON_Tools/* | head -1)"; fi
+            echo "sdk=$SDK tools=$TOOLS"
             cmake -B /w/build -G Ninja \
               -DCMAKE_TOOLCHAIN_FILE=${ANDROID_NDK_ROOT:-/opt/android-ndk-r29}/build/cmake/android.toolchain.cmake \
               -DANDROID_ABI=arm64-v8a \
@@ -50,17 +56,14 @@ jobs:
               -DGGML_CCACHE=OFF \
               -DGGML_OPENMP=OFF \
               -DGGML_VULKAN=OFF
-          else
-            cp docs/backend/snapdragon/CMakeUserPresets.json .
-            cmake --preset arm64-android-snapdragon-release -B /w/build
           fi
       - name: build the hexagon skeleton
         run: |
           set -eu
-          if [ "${{ inputs.source }}" = "sdcpp" ]; then
-            cmake --build /w/build -j"$(nproc)"
-          else
+          if [ "${{ inputs.source }}" = "llama" ]; then
             cmake --build /w/build --target ggml-hexagon htp-v79 -j"$(nproc)"
+          else
+            cmake --build /w/build -j"$(nproc)"
           fi
       - name: collect the artifacts
         run: |
@@ -69,7 +72,6 @@ jobs:
           find /w/build -name 'libggml-htp-*.so' -exec cp -v {} "$GITHUB_WORKSPACE/out/" \;
           find /w/build -maxdepth 3 -name 'libggml*.so' -exec cp -v {} "$GITHUB_WORKSPACE/out/" \;
           find /w/build -maxdepth 3 -type f \( -name 'sd' -o -name 'sd-cli' \) -exec cp -v {} "$GITHUB_WORKSPACE/out/" \;
-          find /w/build -maxdepth 4 -name 'libc++_shared.so' -exec cp -v {} "$GITHUB_WORKSPACE/out/" \;
           ls -l "$GITHUB_WORKSPACE/out"
       - uses: actions/upload-artifact@v4
         with:
