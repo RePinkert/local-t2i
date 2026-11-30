@@ -12,6 +12,7 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class NodeServer {
@@ -24,6 +25,8 @@ public class NodeServer {
     private final ModelStore store;
     private TinyHttp server;
     private int port;
+    private static String devicesJson = null;
+    private static long devicesAt = 0L;
 
     public NodeServer(Context context) {
         this.context = context;
@@ -110,6 +113,9 @@ public class NodeServer {
             }
             if (path.equals("/logs")) {
                 return TinyHttp.Answer.json(logsJson());
+            }
+            if (path.equals("/devices")) {
+                return TinyHttp.Answer.json(devices());
             }
             if (path.equals("/telemetry")) {
                 return TinyHttp.Answer.json(SystemTelemetry.sampleJson(
@@ -688,11 +694,59 @@ public class NodeServer {
         }
     }
 
+    private File hexBinary() {
+        File library = new File(context.getApplicationInfo().nativeLibraryDir, "libat2ihex.so");
+        if (library.isFile()) {
+            return library;
+        }
+        return store.binary();
+    }
+
+    private String devices() {
+        long now = System.currentTimeMillis();
+        if (devicesJson != null && now - devicesAt < 60000L) {
+            return devicesJson;
+        }
+        StringBuilder text = new StringBuilder();
+        boolean ok = false;
+        try {
+            List<String> command = new ArrayList<String>();
+            command.add(hexBinary().getAbsolutePath());
+            command.add("--list-devices");
+            ProcessBuilder builder = new ProcessBuilder(command);
+            builder.redirectErrorStream(true);
+            builder.directory(store.root());
+            builder.environment().put("LD_LIBRARY_PATH", context.getApplicationInfo().nativeLibraryDir + ":/system/lib64");
+            builder.environment().put("GGML_HEXAGON_ARCH", "v79");
+            builder.environment().put("GGML_HEXAGON_LIBHTP_DIR", context.getApplicationInfo().nativeLibraryDir);
+            Process process = builder.start();
+            BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
+            String line;
+            while ((line = reader.readLine()) != null && text.length() < 3000) {
+                text.append(line).append('\n');
+            }
+            reader.close();
+            ok = process.waitFor(45, TimeUnit.SECONDS);
+            if (ok) {
+                ok = process.exitValue() == 0;
+            } else {
+                process.destroy();
+            }
+        } catch (Exception error) {
+            text.append(error.toString());
+        }
+        devicesAt = now;
+        devicesJson = "{\"ok\":" + (ok ? "true" : "false") + ",\"text\":\"" + escape(text.toString()) + "\"}";
+        return devicesJson;
+    }
+
     private String run(List<String> command, String backend, String gpuFlags, long budgetSeconds, long capKb, long freeFloorKb) throws Exception {
         ProcessBuilder builder = new ProcessBuilder(command);
         builder.redirectErrorStream(true);
         builder.directory(store.root());
         builder.environment().put("LD_LIBRARY_PATH", "/system/lib64");
+        builder.environment().put("GGML_HEXAGON_ARCH", "v79");
+        builder.environment().put("GGML_HEXAGON_LIBHTP_DIR", context.getApplicationInfo().nativeLibraryDir);
         if (!"cpu".equals(backend)) {
             if (!gpuFlags.contains("no_dequant")) {
                 builder.environment().put("GGML_VK_FORCE_DEQUANT_MMQ", "1");

@@ -19,9 +19,10 @@ def test_the_apk_drops_the_previous_runtime_entry():
     assert "-like '*.dex'" in text
 
 
-def test_the_apk_ships_exactly_one_runtime_and_it_is_the_right_bytes():
+def test_the_apk_ships_one_runtime_and_only_the_npu_modules_beside_it():
     text = read(BUILD)
-    assert "the apk must carry exactly one runtime library" in text
+    assert "the apk must carry the runtime as lib/arm64-v8a/libat2isd.so" in text
+    assert "$hexNames -contains $name" in text
     assert "$shippedSize -ne $wanted" in text
     assert "artifacts\\at2i.apk" in text
 

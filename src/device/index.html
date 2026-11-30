@@ -856,6 +856,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
           <div class="stat-list">
             <div class="stat-item"><span class="stat-k">当前频率 / 峰值</span><span class="stat-v" id="perfNpuFreq">--</span></div>
             <div class="stat-item"><span class="stat-k">架构 / 骨架库</span><span class="stat-v" id="perfNpuArch">--</span></div>
+            <div class="stat-item"><span class="stat-k">ggml 后端</span><span class="stat-v" id="perfNpuDevices">--</span></div>
             <div class="stat-item"><span class="stat-k">整机功耗（电池）</span><span class="stat-v" id="perfNpuPower">--</span></div>
             <div class="stat-item"><span class="stat-k">整机温度 / 热档</span><span class="stat-v" id="perfNpuTemp">--</span></div>
             <div class="stat-item"><span class="stat-k">硬件状态</span><span class="stat-v" id="perfNpuState">--</span></div>
@@ -934,6 +935,7 @@ const perfMemPsi = document.getElementById('perfMemPsi');
 const perfNpuTotal = document.getElementById('perfNpuTotal');
 const perfNpuFreq = document.getElementById('perfNpuFreq');
 const perfNpuArch = document.getElementById('perfNpuArch');
+const perfNpuDevices = document.getElementById('perfNpuDevices');
 const perfNpuPower = document.getElementById('perfNpuPower');
 const perfNpuTemp = document.getElementById('perfNpuTemp');
 const perfNpuState = document.getElementById('perfNpuState');
@@ -1083,6 +1085,7 @@ let watcher = null;
 let clockTicker = null;
 let dlWatcher = null;
 let telemetryTimer = null;
+let devicesAt = 0;
 let reconnectTimer = null;
 let wasRunning = false;
 let inFlightGenerate = false;
@@ -1280,6 +1283,21 @@ async function pollTelemetry() {
       if (d.thermal && d.thermal.status >= 0) { heat.push('热档 ' + d.thermal.status); }
       perfNpuTemp.textContent = heat.length ? heat.join(' · ') : '--';
       perfNpuState.textContent = d.npu.status || '--';
+      if (Date.now() - devicesAt > 30000) {
+        devicesAt = Date.now();
+        fetch('/devices', { headers: { 'Authorization': 'Bearer ' + token() } })
+          .then(function (answer) { return answer.json(); })
+          .then(function (data) {
+            const lines = String((data && data.text) || '').split('\n').filter(function (line) { return line.indexOf('ggml-hex:') !== 0; });
+            const names = [];
+            for (let i = 0; i < lines.length; i++) {
+              const parts = lines[i].split('\t');
+              if (parts.length > 1) { names.push(parts[0]); }
+            }
+            perfNpuDevices.textContent = names.length ? names.join(' \u00b7 ') : ((data && data.text) || '--').slice(0, 80);
+          })
+          .catch(function () { perfNpuDevices.textContent = '--'; });
+      }
       perfNpuNote.textContent = d.npu.source === 'devfreq'
         ? '来自 devfreq 实时读数。'
         : 'HTP 架构与骨架库取自厂商文件；SELinux 不许 app 读 devfreq/kgsl，负载与频率需 QNN 运行时自报。';

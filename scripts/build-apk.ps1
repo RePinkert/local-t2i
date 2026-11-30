@@ -80,6 +80,30 @@ $bytes = [System.IO.File]::ReadAllBytes($runtimePath)
 $stream.Write($bytes, 0, $bytes.Length)
 $stream.Close()
 Write-Output "the runtime ships as lib/arm64-v8a/libat2isd.so"
+
+$hexDir = Join-Path $root 'artifacts\hexagon'
+$hexNames = @()
+if (Test-Path $hexDir) {
+    $hexRuntime = Join-Path $hexDir 'sd-cli'
+    if (Test-Path $hexRuntime) {
+        $entry = $zip.CreateEntry('lib/arm64-v8a/libat2ihex.so')
+        $stream = $entry.Open()
+        $hexBytes = [System.IO.File]::ReadAllBytes($hexRuntime)
+        $stream.Write($hexBytes, 0, $hexBytes.Length)
+        $stream.Close()
+        $hexNames += 'libat2ihex.so'
+        Write-Output "the hexagon runtime ships as lib/arm64-v8a/libat2ihex.so"
+    }
+    foreach ($skel in Get-ChildItem $hexDir -Filter '*.so') {
+        $entry = $zip.CreateEntry('lib/arm64-v8a/' + $skel.Name)
+        $stream = $entry.Open()
+        $skelBytes = [System.IO.File]::ReadAllBytes($skel.FullName)
+        $stream.Write($skelBytes, 0, $skelBytes.Length)
+        $stream.Close()
+        $hexNames += $skel.Name
+        Write-Output "the module ships as lib/arm64-v8a/$($skel.Name)"
+    }
+}
 $zip.Dispose()
 
 $shipped = [System.IO.Compression.ZipFile]::OpenRead($apk)
@@ -88,10 +112,17 @@ foreach ($lib in $libs) {
   Write-Output "the apk ships $($lib.FullName) ($([math]::Round($lib.Length/1MB,1)) MB)"
 }
 $shipped.Dispose()
-if ($libs.Count -ne 1) {
-  throw 'the apk must carry exactly one runtime library'
+foreach ($lib in $libs) {
+  $name = $lib.FullName.Substring($lib.FullName.LastIndexOf('/') + 1)
+  if ($name -eq 'libat2isd.so') { continue }
+  if ($hexNames -contains $name) { continue }
+  throw "the apk carries an unexpected library $($lib.FullName)"
 }
-$shippedSize = $libs[0].Length
+$runtimeEntry = @($libs | Where-Object { $_.FullName -eq 'lib/arm64-v8a/libat2isd.so' })
+if ($runtimeEntry.Count -ne 1) {
+  throw 'the apk must carry the runtime as lib/arm64-v8a/libat2isd.so'
+}
+$shippedSize = $runtimeEntry[0].Length
 $wanted = (Get-Item $runtimePath).Length
 if ($shippedSize -ne $wanted) {
   throw "the apk carries $shippedSize bytes but the runtime $runtimePath is $wanted bytes"

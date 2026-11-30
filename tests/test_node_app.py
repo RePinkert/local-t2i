@@ -400,3 +400,15 @@ def test_the_telemetry_reports_only_what_it_can_measure():
     assert 'id="perfNpuPower"' in page
     assert 'id="perfNpuArch"' in page
     assert "npuLoad >= 0 ? npuLoad + '%' : '--'" in page
+
+def test_the_apk_carries_the_npu_stack_and_reports_its_backends():
+    server = read("NodeServer.java")
+    build = (ROOT / "scripts" / "build-apk.ps1").read_text(encoding="utf-8")
+    page = (ROOT / "src" / "device" / "index.html").read_text(encoding="utf-8")
+    assert 'path.equals("/devices")' in server
+    assert "libat2ihex.so" in server
+    assert "GGML_HEXAGON_LIBHTP_DIR" in server
+    assert "GGML_HEXAGON_ARCH" in server
+    assert "artifacts\\hexagon" in build
+    assert 'id="perfNpuDevices"' in page
+    assert "fetch('/devices'" in page

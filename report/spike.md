@@ -646,51 +646,45 @@ SD1.5 512/4 直接跑（shell 与 run-as com.termux 都一样）：**第一步�
 | 权重 | CPU | Vulkan（dequant 路线） | 旧表（量化直通 LUT） |
 | --- | --- | --- | --- |
 | q4_0 | 54.5 ms（88.6 GF） | **35.3 ms（137.0 GF）✓** | 74.8 ms（65 GF）✗ |
-## 2026-11-30 NPU 打通第一步：Hexagon 后端在这台设备上注册成功（CI 构建）
+## 2026-11-30 APK 之内：HTP0 在真 app 进程里注册成功
 
-### 构建走通（GitHub Actions + 高通工具链镜像）
+上一轮在 Termux 里能列出 HTP0，但会话打不开。这一轮把它搬进了 APK。
 
-`hexagon` workflow（`.github/workflows/hexagon.yml`）在 `ghcr.io/snapdragon-toolchain/arm64-android:v0.8` 里编出骨架库，两轮验证：
+### 打包内容（`scripts\build-apk.ps1`）
 
-| 目标 | 结果 | 产物 |
+`artifacts\hexagon\` 里的模块随 APK 进 `lib/arm64-v8a/`：
+
+| 条目 | 来源 | 作用 |
 | --- | --- | --- |
-| 上游 llama.cpp（冒烟） | 成功 | `libggml-hexagon.so` 10.3 MB |
-| happyyzy/stable-diffusion.cpp（我们要用的引擎，MIT） | 成功，约 4 分钟 | `libggml-htp-v73/v75/v79/v81.so` + `sd-cli` 173 MB |
+| libat2isd.so | 本地构建的 sd.cpp（Vulkan 一路） | 现有出图运行时 |
+| libat2ihex.so | CI 构建的 happyyzy sd.cpp（Hexagon 一路） | NPU 探针与后续 HTP 出图 |
+| libggml-htp-v73/v79.so | CI 构建的 HTP 骨架 | DSP 侧代码，必须对 fastrpc 守护进程可读 |
+| libcdsprpc.so / vendor.qti.hardware.dsp-V1-ndk.so / libvmmem.so | 设备 `/vendor/lib64` | fastrpc 客户端链路，app 命名空间拿不到厂商那份 |
 
-镜像内路径：Android NDK `/opt/android-ndk-r29`、Hexagon SDK `/opt/hexagon/6.7.0.0`。**必须显式传 `-DHEXAGON_TOOLS_ROOT`**，否则 `hexagon_fun.cmake` 的 `string(FIND)` 拿到空串直接报错。骨架是 Qualcomm Hexagon 的 ELF32（`llvm-readelf -h` 报 `Machine: Qualcomm Hexagon`）。
+校验从「必须只有一份运行时」改成了「必须以 libat2isd.so 承载运行时、其余条目必须是白名单模块」，字节数比对保留。
 
-### 真机：HTP0 设备注册成功（无 root、app 上下文）
-
-在 `run-as com.termux`（uid 10114）里跑 CI 产物：
+### 真机结果（com.at2i.node，untrusted_app，无 root）
 
 ```
+ggml-hex: Loading driver libcdsprpc.so
+ggml-hex: FASTRPC_GET_DOMAINS query failed (0x6c), using static CDSP domains
 ggml-hex: Hexagon Arch version v79
 ggml-hex: device 0: HTP0 (phys=0, virt=0, domain=cdsp:3)
 HTP0    Hexagon
 CPU     CPU
 ```
 
-**这是第一次在这台平板上看到 NPU 作为可用后端出现。** 一路踩掉的依赖：
+两条新事实：
 
-| 障碍 | 现象 | 解法 |
-| --- | --- | --- |
-| `libcdsprpc.so` 找不到 | `dlopen failed: library not found` | 从 `/vendor/lib64` 复制到可加载目录 |
-| vendor 库被命名空间挡住 | `not accessible for the namespace "(default)"` | 同上（复制到 app 自己的目录即可加载） |
-| `vendor.qti.hardware.dsp-V1-ndk.so` 缺失 | 同上 | 一并复制 |
-| `libvmmem.so` 缺失 | 同上 | 一并复制 |
-| 架构被猜成 v73 | `FastRPC capability query failed (err 114)` → `defaulting to v73` | `GGML_HEXAGON_ARCH=v79` 显式钉死；钉死后 v73 的报错消失 |
+1. **`untrusted_app` 能开 `/dev/fastrpc-cdsp`**。上一轮 `runas_app` 的 EACCES 是那个域特有的，不是整机限制——这条把「NPU 在本机做不了」彻底作废。
+2. **`DSPRPC_GET_DSP_INFO` 在 app 域里成功了**（Termux 里它返回 114，只能靠 `GGML_HEXAGON_ARCH` 猜）。也就是说 **NPU 的真实架构版本可以从 app 里问出来**，面板不必再靠配置硬写。
 
-**注意**：`FASTRPC_GET_DOMAINS` 仍然失败（0x6c），后端回退到静态 CDSP 域（`cdsp:3`）后可用；`remote_handle_control(DSPRPC_GET_DSP_INFO)` 返回 114，所以**架构版本探测在这个 vendor 驱动上不可用**——这正好是面板要显示的那个值，说明它只能由我们自己设定或由 QNN 提供。
+### 新增接口与面板
 
-### 还差最后一步：骨架库放哪
+- `GET /devices`：跑一次 `libat2ihex.so --list-devices`，返回原始输出，30 秒缓存。这是面板与自动化脚本都能用的 NPU 真值来源。
+- 性能面板 NPU 卡片新增「ggml 后端」一行，直接显示 `HTP0 · CPU`；读不到就显示 `--`。
+- 生成命令的进程环境已带上 `GGML_HEXAGON_ARCH=v79` 与 `GGML_HEXAGON_LIBHTP_DIR=<nativeLibraryDir>`。
 
-`htp_iface_open` 失败：`uri file:///libggml-htp-v79.so?...&_domain=cdsp&_session=0 error 0x72`。三条回退都试过（绝对路径 URI、`FASTRPC_MANAGE_DSP_LIBRARY_PATH`、进程环境变量），全部失败。
+### 还没验证的那一步
 
-原因不在于找不到文件，而在于**unsigned PD 的加载方是 fastrpc 守护进程，不是我们的进程**：它读 `/data/local/tmp/sdhx` 里的骨架时被 SELinux 挡住。这也解释了 local-dream / nightmare-mobile 为什么把骨架库**打进 APK 的 `lib/arm64-v8a`**——那里对守护进程是可读的。
-
-所以下一版必须把 `libggml-htp-v79.so` 随 APK 走，宿主侧再把 `GGML_HEXAGON_LIBHTP_DIR` 指向 `/data/app/<pkg>/lib/arm64`。
-
-### 仍然成立的旧结论与新作废项
-
-- 作废："NPU 路线本机做不了（需要 Linux 主机）"。**CI 已经能编出骨架，设备也已经把 HTP0 认成可用后端。**
-- 成立：厂商 QNN 宿主库对 app 不可 dlopen（命名空间），QNN 那份仍要随包走；但 `libcdsprpc.so` / `vendor.qti.hardware.dsp-V1-ndk.so` / `libvmmem.so` 可以直接从 `/vendor/lib64` 复制，不必重新分发。
+`--list-devices` 只枚举设备，**不打开会话**。骨架能否被 DSP 加载（上一轮 0x72 的那一步），要在 HTP0 上真跑一次计算才知道。下一步：把 `HTP0` 接进生成路径，先 256 px / 1 步，看 `htp_iface_open` 是否通过。
