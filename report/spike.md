@@ -646,35 +646,20 @@ SD1.5 512/4 直接跑（shell 与 run-as com.termux 都一样）：**第一步�
 | 权重 | CPU | Vulkan（dequant 路线） | 旧表（量化直通 LUT） |
 | --- | --- | --- | --- |
 | q4_0 | 54.5 ms（88.6 GF） | **35.3 ms（137.0 GF）✓** | 74.8 ms（65 GF）✗ |
-### 2026-11-30 NPU 第一次提交的崩溃定位到函数，以及真正的墙
+### 2026-11-30 DSP 的可寻址上限：3.13 GiB，用户态扩不了
 
-界面配置 FHD 1920×1088 / 25 步 / MOSS / HTP0。开 `GGML_HEXAGON_VERBOSE=1` 抓墓碑并用未 strip 的 `sd-cli` 符号化，崩溃栈落在一行里：
+max_vmem 不是「内存不够」，是 **DSP 的 IOVA 窗口**：FastRPC 用一个 32 位 context bank，窗口 4 GiB，每个映射按大小向上取 2 的幂对齐，碎片化之后实际可用约 3.1~3.5 GiB。本机实测：
 
-```
-memcpy
-ggml_hexagon_tensor_repack      ggml/src/ggml-hexagon/ggml-hexagon.cpp:2426
-ggml_hexagon_graph_repack       ggml-hexagon.cpp:2438
-ggml_backend_hexagon_graph_optimize  ggml-hexagon.cpp:2691
-ggml_ext_optimize_native        ggml/src/ggml-ext.cpp:488
-ggml_ext_plan_create            ggml-ext.cpp:496
-ggml_backend_sched_split_graph_impl
-measure                         src/core/compute_workspace.cpp:248
-```
+| 量 | 字节 | GiB |
+| --- | --- | --- |
+| 默认 max_vmem | 3 347 161 088 | 3.12 |
+| GGML_HEXAGON_VMEM=0 自测值 | 3 355 418 624 | 3.13 |
+| FHD 下申请的 HTP0-HOST 缓冲 | 6 423 590 400 | 5.98 |
+| 其中被 staged 进 HTP0 的权重 | 3 173.97 MiB | 3.10 |
+| 一次图预留实际要的 | 6 854 462 208 | 6.38 |
 
-signal 11 / SEGV_MAPERR / fault addr 0x80 / "Cause: null pointer dereference" —— **不是我们的补丁，是 ggml-hexagon 在"预留工作区、还没分配缓冲区"的阶段就去 reshape/repack 权重**，张量指针为空，memcpy 打在 +0x80。
+上游同类证据：llama.cpp issue #33277（QCS9075 上 gemma-4-E2B 报 out of IOVA space，报错行正是 possibly out of IOVA space, try --no-host）、#30534（描述这个 4 GiB 窗口与 2 的幂对齐碎片）、PR #22487（新增 GGML_HEXAGON_VMEM，可覆写默认值或用 0 自测；默认就是 ~3.2 GB）。内核侧确实有「按需扩展 DSP 映射」的 fastrpc mmap 补丁，但那是 dtsi/carveout 层的事，要改内核或刷机——违反本项目红线。
 
-关掉运行时 repack（`GGML_HEXAGON_RT_REPACK=0`）后崩溃消失，露出真正的墙：
+**结论：这个上限用户态扩不了。** 能做的只有把「要映射的东西」压到 3.13 GiB 以内。按上表算术：5.98 − 3.10（权重挪回系统内存）= **2.88 GiB < 3.13 GiB**，所以下一步是给 NPU 路径加 --params-backend cpu，而不是缩分辨率。
 
-```
-taged compute params (3173.97 MB, 378 tensors, 7 blocks) to HTP0, taking 3.44s
-[E] ggml-hex: HTP0 host buffer size 6423590400 exceeds max_vmem 3347161088
-[E] ggml_gallocr_reserve_n_impl: failed to allocate HTP0-HOST buffer of size 6854462208
-[E] ggml_backend_sched_alloc_splits: failed to reserve graph buffers
-[E] MOSS-Image segment 1/1 (graph) failed during workspace allocation
-```
-
-**FHD 下 HTP0 的 HOST 缓冲要 6.85 GB，而 DSP 只给 3.35 GB。** 而且 (`--backend` 日志）3.17 GB 的权重是被**staged 到 HTP0** 的，占掉了这个缓冲的一半——所以下一步的杠杆不是"缩小图"，而是**把参数挪回系统内存**（`--params-backend`），让 HTP 只放激活。粗略算术：6.42 − 3.17 ≈ 3.25 GB，正好在 3.35 GB 门槛的边缘。
-
-另外两条已排除：`GGML_HEXAGON_OPBATCH=0` 对预留尺寸**无影响**（同样 6.42 GB）；内存守卫与本机 OOM 都与本次无关（峰值 2.5 GB、剩余 6.5 GB）。
-
-开发期纪律：后端选 CPU/混合直接 400 拒绝，GPU/NPU 失败也不回退 CPU（`CPU_ALLOWED = false`），并加了 `hex_env` 请求字段用于不重编 APK 就能调 `GGML_HEXAGON_*` 开关。
+已排除：GGML_HEXAGON_HOSTBUF=0 对本例无效（sd.cpp 自己的 params staging 才是把 3.17 GB 塞进 HTP0 的那一步）；GGML_HEXAGON_OPBATCH=0 不影响预留尺寸。
