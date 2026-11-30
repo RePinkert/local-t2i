@@ -176,7 +176,9 @@ public class NodeServer {
                 + ",\"head\":\"" + escapeTail(firstRuntimeOutput, 4000) + "\""
                 + ",\"vk_lines\":\"" + escapeTail(vkDiagOutput, 6000) + "\""
                 + ",\"gpu_output\":\"" + escapeTail(lastGpuOutput, 3500) + "\""
-                + ",\"runtime\":\"" + escapeTail(lastRuntimeOutput, 3500) + "\""
+                + ",\"runtime\":\"" + escapeTail(lastRuntimeOutput, 12000) + "\""
+                + ",\"kill_reason\":\"" + escapeTail(killReason, 200) + "\""
+                + ",\"exit_code\":" + lastExitCode
                 + "}";
     }
 
@@ -530,6 +532,8 @@ public class NodeServer {
         long capKb = (store.isMaxVramMode() && totalMb > 2048) ? Math.max(7000L, totalMb - 1024L) * 1024 : 7000L * 1024;
         long freeFloorKb = store.isMaxVramMode() ? 900L * 1024 : 1500L * 1024;
         residencyKillKb = 0;
+        killReason = "";
+        lastExitCode = -999;
         currentRssKb = 0;
         peakRssKb = 0;
         segmentsUsed = 0;
@@ -835,6 +839,7 @@ public class NodeServer {
                     long freeKb = memAvailableMb() * 1024;
                     if (rssKb > rssCapKb || (freeKb >= 0 && freeKb < minFreeKb)) {
                         residencyKillKb = rssKb > 0 ? rssKb : 1;
+                        killReason = "rss=" + rssKb + "k free=" + (freeKb / 1024) + "MB cap=" + (rssCapKb / 1024) + "MB floor=" + (minFreeKb / 1024) + "MB";
                         Log.e(TAG, "the runtime blew its memory budget, rss " + rssKb + " kB free " + freeKb + " kB");
                         watched.destroyForcibly();
                         return;
@@ -904,6 +909,11 @@ public class NodeServer {
         if (!process.waitFor(budgetSeconds, java.util.concurrent.TimeUnit.SECONDS)) {
             process.destroyForcibly();
             Log.e(TAG, "the runtime did not finish in time");
+        }
+        try {
+            lastExitCode = process.exitValue();
+        } catch (IllegalThreadStateException still) {
+            lastExitCode = -1;
         }
         activeProcess = null;
         activeRuntimePid = -1;
@@ -1072,6 +1082,8 @@ public class NodeServer {
     private static final AtomicBoolean BUSY = new AtomicBoolean(false);
 
     private static volatile long residencyKillKb = 0;
+    private static volatile String killReason = "";
+    private static volatile int lastExitCode = -999;
 
     private static volatile long peakRssKb = 0;
 
