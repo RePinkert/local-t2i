@@ -646,53 +646,51 @@ SD1.5 512/4 直接跑（shell 与 run-as com.termux 都一样）：**第一步�
 | 权重 | CPU | Vulkan（dequant 路线） | 旧表（量化直通 LUT） |
 | --- | --- | --- | --- |
 | q4_0 | 54.5 ms（88.6 GF） | **35.3 ms（137.0 GF）✓** | 74.8 ms（65 GF）✗ |
-## 2026-11-30 设备能力实测：app 到底能读到什么（为 NPU 探针定边界）
+## 2026-11-30 NPU 打通第一步：Hexagon 后端在这台设备上注册成功（CI 构建）
 
-用户要求「性能面板识别 NPU 的功耗与频率」。先测清楚**app 上下文到底能读到什么**，再决定面板画什么。方法是 NDK 交叉编译一个 8 KB 的探针，推到设备，用 `run-as com.termux` 在 app 上下文里跑（uid 10114，域 `runas_app`）。
+### 构建走通（GitHub Actions + 高通工具链镜像）
 
-| 路径 | app 上下文 | 判读 |
+`hexagon` workflow（`.github/workflows/hexagon.yml`）在 `ghcr.io/snapdragon-toolchain/arm64-android:v0.8` 里编出骨架库，两轮验证：
+
+| 目标 | 结果 | 产物 |
 | --- | --- | --- |
-| /sys/class/kgsl/kgsl-3d0/* | **Permission denied** | GPU 忙碌率/频率对 app 完全不可读 |
-| /sys/class/devfreq/ | **Permission denied** | NPU（cdsp）频率/负载同样不可读 |
-| /proc/interrupts | **Permission denied** | 拿不到 fastrpc 中断计数 |
-| /proc/pressure/memory | **Permission denied** | 面板里的 PSI 一直是 0，因为从来没读到过 |
-| /sys/class/power_supply/battery/* | **Permission denied** | 功耗只能走 BatteryManager |
-| /sys/class/thermal/thermal_zone0/temp | 可读（30.8 ℃） | 但项目红线禁止用它当事实源 |
-| /sys/devices/system/cpu/cpu*/cpufreq/* | 可读 | CPU 频率是唯一还活着的硬件计数器 |
+| 上游 llama.cpp（冒烟） | 成功 | `libggml-hexagon.so` 10.3 MB |
+| happyyzy/stable-diffusion.cpp（我们要用的引擎，MIT） | 成功，约 4 分钟 | `libggml-htp-v73/v75/v79/v81.so` + `sd-cli` 173 MB |
 
-**结论一：面板上的 GPU 95% / 20% 从来不是测量值**，是 `SystemTelemetry` 在 kgsl 读不到时按阶段编出来的。这一轮把它删掉了：读不到就输出 `-1`，页面显示 `--`。
+镜像内路径：Android NDK `/opt/android-ndk-r29`、Hexagon SDK `/opt/hexagon/6.7.0.0`。**必须显式传 `-DHEXAGON_TOOLS_ROOT`**，否则 `hexagon_fun.cmake` 的 `string(FIND)` 拿到空串直接报错。骨架是 Qualcomm Hexagon 的 ELF32（`llvm-readelf -h` 报 `Machine: Qualcomm Hexagon`）。
 
-**结论二：NPU 的负载与频率在这台设备上没有任何 sysfs 出口**。要显示它们，只能让 QNN 运行时自己报，或者整机功耗（电池电流 × 电压）当代理指标。
+### 真机：HTP0 设备注册成功（无 root、app 上下文）
 
-设备上的厂商 QNN 资产（对 app 可读目录可列举）：
-
-| 文件 | 大小/位置 | 意义 |
-| --- | --- | --- |
-| /vendor/lib/rfsa/adsp/libQnnHtpV79Skel.so | 8 596 664 B | **HTP v79 的 DSP 骨架库就在设备上**，unsigned PD 可直接用 |
-| /vendor/lib64/libQnnHtp.so | 厂商运行时 | 应用侧无法 dlopen |
-| /vendor/lib64/libQnnHtpV79Stub.so | 厂商存根 | 同上 |
-| /vendor/lib64/libQnnGenAiTransformer.so | 厂商 GenAI | 同上 |
-
-**结论三：厂商 QNN 库对 app 是「看得见、拿不到」。** 探针 `dlopen("/vendor/lib64/libQnnHtp.so")` 返回：
+在 `run-as com.termux`（uid 10114）里跑 CI 产物：
 
 ```
-library "/vendor/lib64/libQnnHtp.so" ... is not accessible for the namespace "(default)"
+ggml-hex: Hexagon Arch version v79
+ggml-hex: device 0: HTP0 (phys=0, virt=0, domain=cdsp:3)
+HTP0    Hexagon
+CPU     CPU
 ```
 
-和上一轮 OpenCL 撞的是同一堵墙（linker namespace）。**要上 NPU，必须把 QAIRT 的 aarch64 运行时（约 28 MB）装进 APK**，不能指望复用厂商那份。设备自带的 `libQnnHtpV79Skel.so` 仍然有用——那是 DSP 侧，由 fastrpc 加载，不走 app 的命名空间。
+**这是第一次在这台平板上看到 NPU 作为可用后端出现。** 一路踩掉的依赖：
 
-**结论四：fastrpc 设备节点对 `runas_app` 是 EACCES**（`/dev/fastrpc-cdsp`，label `vendor_qdsp_device`）。这个结论**不能**直接推给真 app：`runas_app` 与 `untrusted_app` 的 SELinux 授权不同，local-dream 与 nightmare-mobile 在同类零售机上确实跑通了 HTP。要定论必须在 `untrusted_app` 域里测一次，也就是**下一版 APK 里带一个 JNI 探针**。
+| 障碍 | 现象 | 解法 |
+| --- | --- | --- |
+| `libcdsprpc.so` 找不到 | `dlopen failed: library not found` | 从 `/vendor/lib64` 复制到可加载目录 |
+| vendor 库被命名空间挡住 | `not accessible for the namespace "(default)"` | 同上（复制到 app 自己的目录即可加载） |
+| `vendor.qti.hardware.dsp-V1-ndk.so` 缺失 | 同上 | 一并复制 |
+| `libvmmem.so` 缺失 | 同上 | 一并复制 |
+| 架构被猜成 v73 | `FastRPC capability query failed (err 114)` → `defaulting to v73` | `GGML_HEXAGON_ARCH=v79` 显式钉死；钉死后 v73 的报错消失 |
 
-**设备事实**：`ro.debuggable=0`、`ro.build.type=user`、SELinux Enforcing、SoC `sun`、机型号 25091RP04C、安全补丁 2026-10-01。
+**注意**：`FASTRPC_GET_DOMAINS` 仍然失败（0x6c），后端回退到静态 CDSP 域（`cdsp:3`）后可用；`remote_handle_control(DSPRPC_GET_DSP_INFO)` 返回 114，所以**架构版本探测在这个 vendor 驱动上不可用**——这正好是面板要显示的那个值，说明它只能由我们自己设定或由 QNN 提供。
 
-### ggml-hexagon 的现状（同一轮核对）
+### 还差最后一步：骨架库放哪
 
-- 树里 `artifacts/sd-src/ggml/src/ggml-hexagon/` **有宿主侧源码**（`ggml-hexagon.cpp`、`htp-drv.cpp`、`htp-opnode.cpp`、`htp-fusion.cpp`、`htp-kparams.cpp`、`htp-repack.cpp`），但**缺 `htp/` 目录（DSP 骨架的 C 源码与 `cmake-toolchain.cmake`）**，且 `GGML_HEXAGON` 从未打开，没有任何 `libggml-htp-*.so` 产物。
-- 上游 `llama.cpp` 的 `docs/backend/snapdragon/` 给出的构建路径是容器：`ghcr.io/snapdragon-toolchain/arm64-android:v0.8`（内含 Android NDK + Hexagon SDK 6.7），产出 `libggml-htp-v73/v75/v79/v81/v85.so`。**宿主机是 x86_64 Windows，本机 WSL 与 Docker 都未安装，且当前会话没有管理员权限**——这是 NPU 路线唯一的硬门槛。
-- 上游把 Hexagon NPU 当一个 "GPU" 设备用（`-ngl`、`HTP0:0`），日志会打印 `Hexagon Arch version v79`——**这正是面板要显示的那个真值**，一旦后端接上就不需要 sysfs。
+`htp_iface_open` 失败：`uri file:///libggml-htp-v79.so?...&_domain=cdsp&_session=0 error 0x72`。三条回退都试过（绝对路径 URI、`FASTRPC_MANAGE_DSP_LIBRARY_PATH`、进程环境变量），全部失败。
 
-### 这一轮的代码改动
+原因不在于找不到文件，而在于**unsigned PD 的加载方是 fastrpc 守护进程，不是我们的进程**：它读 `/data/local/tmp/sdhx` 里的骨架时被 SELinux 挡住。这也解释了 local-dream / nightmare-mobile 为什么把骨架库**打进 APK 的 `lib/arm64-v8a`**——那里对守护进程是可读的。
 
-- `SystemTelemetry.java`：删掉按阶段编造的 GPU 百分比；PSI 读不到输出 `-1`；新增 `battery`（BatteryManager 电流/电压/温度/电量，功率 = |I|×V）、`thermal.status`（PowerManager）、`npu.arch/skel/vendor_qnn/fastrpc/source`。所有取不到的量一律 `-1`。
-- `src/device/index.html`：NPU 卡片新增「架构 / 骨架库」「整机功耗（电池）」「整机温度 / 热档」三行；负载与频率读不到显示 `--`，不再显示 0%。
-- 测试：`test_the_telemetry_reports_only_what_it_can_measure` 守住「不许编数字」「必须走 BatteryManager」「不许用 /sys/class/thermal」。
+所以下一版必须把 `libggml-htp-v79.so` 随 APK 走，宿主侧再把 `GGML_HEXAGON_LIBHTP_DIR` 指向 `/data/app/<pkg>/lib/arm64`。
+
+### 仍然成立的旧结论与新作废项
+
+- 作废："NPU 路线本机做不了（需要 Linux 主机）"。**CI 已经能编出骨架，设备也已经把 HTP0 认成可用后端。**
+- 成立：厂商 QNN 宿主库对 app 不可 dlopen（命名空间），QNN 那份仍要随包走；但 `libcdsprpc.so` / `vendor.qti.hardware.dsp-V1-ndk.so` / `libvmmem.so` 可以直接从 `/vendor/lib64` 复制，不必重新分发。
