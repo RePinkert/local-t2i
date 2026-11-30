@@ -1,0 +1,53 @@
+name: hexagon
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: which engine to build
+        required: false
+        default: llama
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/hexagon.yml
+permissions:
+  contents: read
+jobs:
+  skel:
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/snapdragon-toolchain/arm64-android:v0.8
+    steps:
+      - name: show the toolchain the image ships
+        run: |
+          ls /opt
+          ls /opt/hexagon || true
+      - name: clone the engine
+        run: |
+          set -eu
+          if [ "${{ inputs.source }}" = "sdcpp" ]; then
+            git clone --recursive --depth 1 https://github.com/happyyzy/stable-diffusion.cpp.git /w/src
+          else
+            git clone --depth 1 https://github.com/ggml-org/llama.cpp.git /w/src
+          fi
+          ls /w/src
+          ls /w/src/docs/backend/snapdragon || true
+      - name: configure
+        run: |
+          set -eu
+          cp /w/src/docs/backend/snapdragon/CMakeUserPresets.json /w/src/
+          cd /w/src
+          cmake --preset arm64-android-snapdragon-release -B /w/build
+      - name: build the hexagon skeleton
+        run: cmake --build /w/build --target ggml-hexagon -j"$(nproc)"
+      - name: collect the artifacts
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          find /w/build -name 'libggml-htp-*.so' -exec cp -v {} "$GITHUB_WORKSPACE/out/" \;
+          find /w/build -name 'libggml-hexagon.so' -exec cp -v {} "$GITHUB_WORKSPACE/out/" \;
+          ls -l "$GITHUB_WORKSPACE/out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hexagon-skel
+          path: out
