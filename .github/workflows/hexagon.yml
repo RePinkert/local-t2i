@@ -40,7 +40,7 @@ jobs:
           cd /w/src
           cmake --preset arm64-android-snapdragon-release -B /w/build
       - name: build the hexagon skeleton
-        run: cmake --build /w/build --target ggml-hexagon -j"$(nproc)"
+        run: cmake --build /w/build --target ggml-hexagon htp-v79 -j"$(nproc)"
       - name: collect the artifacts
         run: |
           mkdir -p "$GITHUB_WORKSPACE/out"
