@@ -1,7 +1,6 @@
 param(
-    [string]$Variant = 'client',
-    [ValidateSet('cpu', 'vulkan', 'opencl')]
-    [string]$Runtime = 'cpu'
+    [ValidateSet('cpu', 'vulkan')]
+    [string]$Runtime = 'vulkan'
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
@@ -28,29 +27,27 @@ $env:PATH = (Join-Path $javaHome 'bin') + ';' + $env:PATH
 Remove-Item $build -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path "$build\res", "$build\classes", "$build\dex", "$build\gen" | Out-Null
 
-$source = Join-Path $root "src\apk\$Variant"
+$source = Join-Path $root 'src\apk\node'
 $manifestRaw = Get-Content (Join-Path $source 'AndroidManifest.xml') -Raw -Encoding UTF8
 $package = ([regex]::Match($manifestRaw, 'package="([^"\r\n]+)"')).Groups[1].Value
 $appName = ([regex]::Match($manifestRaw, 'android:label="([^"\r\n]+)"')).Groups[1].Value
 
-$assets = Join-Path $source 'assets'
+$assets = Join-Path $build 'assets'
 New-Item -ItemType Directory -Force -Path $assets | Out-Null
 Copy-Item (Join-Path $root 'src\device\index.html') (Join-Path $assets 'index.html') -Force
-if ($Variant -eq 'node') {
-    $runtimePath = Join-Path $root "artifacts\android-build\sd-cli-arm64-$Runtime"
-    if (-not (Test-Path $runtimePath)) {
-        $runtimePath = Join-Path $root 'artifacts\android-build\sd-cli-arm64'
-    }
-    if (-not (Test-Path $runtimePath)) {
-        throw 'the android runtime is missing, run scripts\build-android-runtime.ps1 first'
-    }
-    Copy-Item $runtimePath (Join-Path $assets 'sd') -Force
-    Write-Output "the runtime in the apk: $([math]::Round((Get-Item (Join-Path $assets 'sd')).Length/1MB,1)) MB"
+$runtimePath = Join-Path $root "artifacts\android-build\sd-cli-arm64-$Runtime"
+if (-not (Test-Path $runtimePath)) {
+    $runtimePath = Join-Path $root 'artifacts\android-build\sd-cli-arm64'
 }
+if (-not (Test-Path $runtimePath)) {
+    throw 'the android runtime is missing, run scripts\build-android-runtime.ps1 first'
+}
+Copy-Item $runtimePath (Join-Path $assets 'sd') -Force
+Write-Output "the runtime in the apk: $([math]::Round((Get-Item (Join-Path $assets 'sd')).Length/1MB,1)) MB"
 
 & $aapt2 compile --dir (Join-Path $source 'res') -o (Join-Path $build 'res.zip')
 if ($LASTEXITCODE -ne 0) { throw 'aapt2 compile failed' }
-& $aapt2 link -o (Join-Path $build 'base.apk') -I $androidJar --manifest (Join-Path $source 'AndroidManifest.xml') --java (Join-Path $build 'gen') --min-sdk-version 26 --target-sdk-version 35 --version-code 1 --version-name 1.0 -A $assets (Join-Path $build 'res.zip')
+& $aapt2 link -o (Join-Path $build 'base.apk') -I $androidJar --manifest (Join-Path $source 'AndroidManifest.xml') --java (Join-Path $build 'gen') --min-sdk-version 26 --target-sdk-version 35 --version-code 15 --version-name 2.13 -A $assets (Join-Path $build 'res.zip')
 if ($LASTEXITCODE -ne 0) { throw 'aapt2 link failed' }
 
 $sources = Get-ChildItem $source -Recurse -Filter '*.java' | ForEach-Object { $_.FullName }
@@ -61,11 +58,7 @@ $classFiles = Get-ChildItem (Join-Path $build 'classes') -Recurse -Filter '*.cla
 & $d8 --lib $androidJar --min-api 26 --output (Join-Path $build 'dex') $classFiles
 if ($LASTEXITCODE -ne 0) { throw 'd8 failed' }
 
-Push-Location (Join-Path $build 'dex')
-& $aapt2 version | Out-Null
-Pop-Location
-
-$apk = Join-Path $build "$Variant-unsigned.apk"
+$apk = Join-Path $build 'at2i-unsigned.apk'
 Copy-Item (Join-Path $build 'base.apk') $apk -Force
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = [System.IO.Compression.ZipFile]::Open($apk, 'Update')
@@ -81,55 +74,45 @@ foreach ($dex in Get-ChildItem (Join-Path $build 'dex') -Filter '*.dex') {
   $stream.Write($bytes, 0, $bytes.Length)
   $stream.Close()
 }
-if ($Variant -eq 'node') {
-  $runtimePath = Join-Path $root "artifacts\android-build\sd-cli-arm64-$Runtime"
-  if (-not (Test-Path $runtimePath)) {
-    $runtimePath = Join-Path $root 'artifacts\android-build\sd-cli-arm64'
-  }
-  $entry = $zip.CreateEntry('lib/arm64-v8a/libat2isd.so')
-  $stream = $entry.Open()
-  $bytes = [System.IO.File]::ReadAllBytes($runtimePath)
-  $stream.Write($bytes, 0, $bytes.Length)
-  $stream.Close()
-  Write-Output "the runtime ships as lib/arm64-v8a/libat2isd.so"
-}
+$entry = $zip.CreateEntry('lib/arm64-v8a/libat2isd.so')
+$stream = $entry.Open()
+$bytes = [System.IO.File]::ReadAllBytes($runtimePath)
+$stream.Write($bytes, 0, $bytes.Length)
+$stream.Close()
+Write-Output "the runtime ships as lib/arm64-v8a/libat2isd.so"
 $zip.Dispose()
+
 $shipped = [System.IO.Compression.ZipFile]::OpenRead($apk)
 $libs = @($shipped.Entries | Where-Object { $_.FullName -like 'lib/*' })
 foreach ($lib in $libs) {
   Write-Output "the apk ships $($lib.FullName) ($([math]::Round($lib.Length/1MB,1)) MB)"
 }
 $shipped.Dispose()
-if ($Variant -eq 'node') {
-  if ($libs.Count -ne 1) {
-    throw 'the apk must carry exactly one runtime library'
-  }
-  $shippedSize = $libs[0].Length
-  $wanted = (Get-Item $runtimePath).Length
-  if ($shippedSize -ne $wanted) {
-    throw "the apk carries $shippedSize bytes but the runtime $runtimePath is $wanted bytes"
-  }
-  Write-Output "the runtime in the apk matches $runtimePath"
-} elseif ($libs.Count -ne 0) {
-  throw 'the client apk must not carry a runtime library'
+if ($libs.Count -ne 1) {
+  throw 'the apk must carry exactly one runtime library'
 }
+$shippedSize = $libs[0].Length
+$wanted = (Get-Item $runtimePath).Length
+if ($shippedSize -ne $wanted) {
+  throw "the apk carries $shippedSize bytes but the runtime $runtimePath is $wanted bytes"
+}
+Write-Output "the runtime in the apk matches $runtimePath"
 
 $keystore = Join-Path $root 'artifacts\keystore\debug.keystore'
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $keystore) | Out-Null
 if (-not (Test-Path $keystore)) {
   & $keytool -genkeypair -keystore $keystore -storepass android -keypass android -alias at2i -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=at2i, OU=dev, O=at2i, L=none, S=none, C=CN" | Out-Null
 }
-$aligned = Join-Path $build "$Variant-aligned.apk"
+$aligned = Join-Path $build 'at2i-aligned.apk'
 & $zipalign -f 4 $apk $aligned
 if ($LASTEXITCODE -ne 0) { throw 'zipalign failed' }
-$signed = Join-Path $root "artifacts\at2i-$Variant.apk"
+$signed = Join-Path $root 'artifacts\at2i.apk'
 & $apksigner sign --ks $keystore --ks-pass pass:android --key-pass pass:android --ks-key-alias at2i --out $signed $aligned
 if ($LASTEXITCODE -ne 0) { throw 'apksigner failed' }
 & $apksigner verify --verbose $signed | Select-Object -Last 3
 $size = (Get-Item $signed).Length
 if ($size -lt 10000) { throw "the signed apk is only $size bytes" }
-Write-Output "the apk is $([math]::Round($size/1MB,1)) MB" 
-
+Write-Output "the apk is $([math]::Round($size/1MB,1)) MB"
 Write-Output "apk: $signed"
 Write-Output "package: $package  label: $appName"
 exit 0

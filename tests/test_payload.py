@@ -28,11 +28,11 @@ def test_the_payload_carries_the_three_device_files(tmp_path):
 def test_the_weights_list_names_the_url_and_the_checksum(tmp_path):
     build(tmp_path)
     text = (tmp_path / "weights.env").read_text(encoding="utf-8")
-    for key in ("MODEL_URL", "MODEL_SHA256", "VAE_URL", "VAE_SHA256", "LORA_URL", "LORA_SHA256"):
+    for key in ("MODEL_URL", "MODEL_SHA256", "LLM_URL", "LLM_SHA256", "VAE_URL", "VAE_SHA256", "TOKENIZER_URL", "TOKENIZER_SHA256"):
         assert key + "=" in text, key
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
     for entry in manifest["entries"]:
-        if entry["id"] == "sd15-q4-0-gguf":
+        if entry["id"] == "moss-image-sft-q4-k-gguf":
             assert entry["url"] in text
             assert entry["sha256"] in text
 

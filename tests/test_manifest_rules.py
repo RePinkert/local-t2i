@@ -52,7 +52,7 @@ def test_every_gguf_entry_records_the_tensor_type_fingerprint():
         for label, count in fingerprint.items():
             assert label == label.upper(), entry["id"]
             assert isinstance(count, int) and count > 0, entry["id"]
-    assert seen >= 3
+    assert seen >= 2
 
 
 def test_the_fetch_path_verifies_the_fingerprint_after_the_hash():

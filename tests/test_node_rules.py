@@ -1,4 +1,3 @@
-import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -12,7 +11,7 @@ def read(name):
 def test_the_cpu_fallback_strips_every_gpu_only_flag():
     server = read("NodeServer.java")
     fallback = server[server.index("falling back to the cpu"):]
-    for flag in ("--params-backend", "--conv-direct", "--flash-attn", "--lora-apply-mode", "--type"):
+    for flag in ("--params-backend", "--max-vram", "--disable-prefetch", "--conv-direct", "--flash-attn", "--lora-apply-mode", "--type"):
         assert '"%s".equals(item)' % flag in fallback, flag
 
 

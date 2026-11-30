@@ -23,28 +23,29 @@ def build_project(tmp_path):
     (root / "tools").mkdir(parents=True)
     (root / "artifacts" / "host").mkdir(parents=True)
     (root / "src" / "device").mkdir(parents=True)
-    (root / "models" / "checkpoints").mkdir(parents=True)
-    (root / "models" / "vae").mkdir(parents=True)
-    (root / "models" / "loras").mkdir(parents=True)
+    (root / "models" / "models").mkdir(parents=True)
+    (root / "models" / "tokenizer").mkdir(parents=True)
     source_root = Path(__file__).resolve().parents[1]
     for script in (source_root / "src" / "device").glob("*.sh"):
         shutil.copy(script, root / "src" / "device" / script.name)
     (root / "tools" / "termux-app_arm64-v8a.apk").write_bytes(b"apk")
     (root / "tools" / "sd-cpp-src.zip").write_bytes(b"zip")
-    model = root / "models" / "checkpoints" / "stable-diffusion-v1-5-Q4_0.gguf"
+    model = root / "models" / "models" / "MOSS-Image-SFT-Q4_K.gguf"
     model.write_bytes(b"gguf-bytes")
-    vae = root / "models" / "vae" / "diffusion_pytorch_model.safetensors"
+    llm = root / "models" / "models" / "Qwen3.5-9B-UD-IQ2_XXS.gguf"
+    llm.write_bytes(b"llm-bytes")
+    vae = root / "models" / "models" / "flux2-vae_small.safetensors"
     vae.write_bytes(b"vae-bytes")
-    lora = root / "models" / "loras" / "lcm-lora-sdv1-5.safetensors"
-    lora.write_bytes(b"lora-bytes")
+    tok = root / "models" / "tokenizer" / "tokenizer.json"
+    tok.write_bytes(b"{}")
     import hashlib
 
     manifest = {
         "schema": "at2i-models/1",
         "entries": [
             {
-                "id": "sd15-q4-0-gguf",
-                "role": "checkpoint-gguf",
+                "id": "moss-image-sft-q4-k-gguf",
+                "role": "diffusion-model-gguf",
                 "file": model.name,
                 "url": "https://example.invalid/model.gguf",
                 "size_bytes": model.stat().st_size,
@@ -53,7 +54,17 @@ def build_project(tmp_path):
                 "note": "test",
             },
             {
-                "id": "taesd",
+                "id": "qwen3-5-9b-iq2-xxs-gguf",
+                "role": "text-encoder-gguf",
+                "file": llm.name,
+                "url": "https://example.invalid/llm.gguf",
+                "size_bytes": llm.stat().st_size,
+                "sha256": hashlib.sha256(llm.read_bytes()).hexdigest(),
+                "license": "test",
+                "note": "test",
+            },
+            {
+                "id": "flux2-vae-small",
                 "role": "vae",
                 "file": vae.name,
                 "url": "https://example.invalid/vae.safetensors",
@@ -63,12 +74,12 @@ def build_project(tmp_path):
                 "note": "test",
             },
             {
-                "id": "lcm-lora-sdv1-5",
-                "role": "lora",
-                "file": lora.name,
-                "url": "https://example.invalid/lora.safetensors",
-                "size_bytes": lora.stat().st_size,
-                "sha256": hashlib.sha256(lora.read_bytes()).hexdigest(),
+                "id": "moss-image-tokenizer",
+                "role": "tokenizer",
+                "file": tok.name,
+                "url": "https://example.invalid/tokenizer.json",
+                "size_bytes": tok.stat().st_size,
+                "sha256": hashlib.sha256(tok.read_bytes()).hexdigest(),
                 "license": "test",
                 "note": "test",
             },
@@ -113,17 +124,18 @@ def test_spike_runs_end_to_end_against_a_fake_tablet(tmp_path, monkeypatch):
     names = [entry["name"] for entry in summary["steps"]]
     assert "authorize" in names
     assert "push-bootstrap.sh" in names
-    assert "weight-sd15-q4-0-gguf" in names
+    assert "weight-moss-image-sft-q4-k-gguf" in names
     assert "cpu-baseline" in names
-    assert summary["weights"]["sd15-q4-0-gguf"]["matched"] is True
-    assert summary["weights"]["taesd"]["matched"] is True
-    assert summary["weights"]["lcm-lora-sdv1-5"]["matched"] is True
+    assert summary["weights"]["moss-image-sft-q4-k-gguf"]["matched"] is True
+    assert summary["weights"]["qwen3-5-9b-iq2-xxs-gguf"]["matched"] is True
+    assert summary["weights"]["flux2-vae-small"]["matched"] is True
+    assert summary["weights"]["moss-image-tokenizer"]["matched"] is True
     assert (root / "artifacts" / "spike" / "summary.json").is_file()
     assert (root / "artifacts" / "spike" / "device-facts.txt").is_file()
     assert (root / "artifacts" / "spike" / "doctor.json").is_file()
     assert summary["device_facts"]["gpu"] is not None
     order = [entry["name"] for entry in summary["steps"]]
-    assert order.index("weight-sd15-q4-0-gguf") < order.index("bootstrap")
+    assert order.index("weight-moss-image-sft-q4-k-gguf") < order.index("bootstrap")
     states = {entry["name"]: entry["state"] for entry in summary["steps"]}
     assert states["space"] == "ok"
     assert summary["space"]["available_bytes"] == 93 * 1024 ** 3

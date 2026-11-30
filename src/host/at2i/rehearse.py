@@ -16,9 +16,10 @@ else:
 
 ROOT = Path(__file__).resolve().parents[3]
 STUB_FILES = [
-    ("models/checkpoints/stable-diffusion-v1-5-Q4_0.gguf", "sd15-q4-0-gguf", "checkpoint-gguf", b"gguf-stub"),
-    ("models/vae/diffusion_pytorch_model.safetensors", "taesd", "vae", b"vae-stub"),
-    ("models/loras/lcm-lora-sdv1-5.safetensors", "lcm-lora-sdv1-5", "lora", b"lora-stub"),
+    ("models/models/MOSS-Image-SFT-Q4_K.gguf", "moss-image-sft-q4-k-gguf", "diffusion-model-gguf", b"gguf-stub"),
+    ("models/models/Qwen3.5-9B-UD-IQ2_XXS.gguf", "qwen3-5-9b-iq2-xxs-gguf", "text-encoder-gguf", b"llm-stub"),
+    ("models/models/flux2-vae_small.safetensors", "flux2-vae-small", "vae", b"vae-stub"),
+    ("models/tokenizer/tokenizer.json", "moss-image-tokenizer", "tokenizer", b"{}"),
 ]
 
 

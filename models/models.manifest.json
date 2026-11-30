@@ -2,51 +2,6 @@
   "schema": "at2i-models/1",
   "entries": [
     {
-      "id": "sd15-pruned-emaonly",
-      "role": "checkpoint",
-      "file": "v1-5-pruned-emaonly.safetensors",
-      "url": "https://huggingface.co/stable-diffusion-v1-5/stable-diffusion-v1-5/resolve/main/v1-5-pruned-emaonly.safetensors",
-      "size_bytes": 4265146304,
-      "sha256": "6ce0161689b3853acaa03779ec93eafe75a02f4ced659bee03f50797806fa2fa",
-      "license": "CreativeML Open RAIL++-M",
-      "note": "fp16 source checkpoint, convert locally to gguf"
-    },
-    {
-      "id": "sd15-q4-0-gguf",
-      "role": "checkpoint-gguf",
-      "file": "stable-diffusion-v1-5-Q4_0.gguf",
-      "url": "https://huggingface.co/gpustack/stable-diffusion-v1-5-GGUF/resolve/main/stable-diffusion-v1-5-Q4_0.gguf",
-      "size_bytes": 1747190784,
-      "sha256": "c2f6e92f9d08d69cc673a1003528ac8199274b3c0eaec88d5fbefe5af67bd42b",
-      "tensor_types": {"F16": 839, "Q4_0": 291},
-      "license": "CreativeML Open RAIL++-M",
-      "note": "prebuilt quantized gguf, no conversion needed",
-      "device_file": "checkpoints/stable-diffusion-v1-5-Q4_0.gguf"
-    },
-    {
-      "id": "taesd",
-      "role": "vae",
-      "file": "diffusion_pytorch_model.safetensors",
-      "url": "https://huggingface.co/madebyollin/taesd/resolve/main/diffusion_pytorch_model.safetensors",
-      "size_bytes": 9793292,
-      "sha256": "db169d69145ec4ff064e49d99c95fa05d3eb04ee453de35824a6d0f325513549",
-      "license": "MIT",
-      "note": "tiny autoencoder, low memory latent decode",
-      "device_file": "vae/diffusion_pytorch_model.safetensors"
-    },
-    {
-      "id": "lcm-lora-sdv1-5",
-      "role": "lora",
-      "file": "pytorch_lora_weights.safetensors",
-      "url": "https://huggingface.co/latent-consistency/lcm-lora-sdv1-5/resolve/main/pytorch_lora_weights.safetensors",
-      "size_bytes": 134621556,
-      "sha256": "8f90d840e075ff588a58e22c6586e2ae9a6f7922996ee6649a7f01072333afe4",
-      "license": "apache-2.0",
-      "note": "4 to 8 step sampling on sd 1.5",
-      "device_file": "loras/lcm-lora-sdv1-5.safetensors",
-      "lora_tag": "lora:lcm-lora-sdv1-5:1"
-    },
-    {
       "id": "moss-image-sft-q4-k-gguf",
       "role": "diffusion-model-gguf",
       "file": "MOSS-Image-SFT-Q4_K.gguf",

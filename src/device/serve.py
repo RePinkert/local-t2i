@@ -153,33 +153,44 @@ def runtime(root):
 
 
 def weights(root):
-    base = Path(root) / "models"
-    model = base / "checkpoints"
-    vae = base / "vae"
-    lora = base / "loras"
-    model_file = sorted(model.glob("*.gguf"))[0] if model.is_dir() else None
-    vae_file = sorted(vae.glob("*.safetensors"))[0] if vae.is_dir() else None
-    lora_file = sorted(lora.glob("*.safetensors"))[0] if lora.is_dir() else None
-    return model_file, vae_file, lora_file
+    base = Path(root) / "models" / "models"
+    if not base.is_dir():
+        base = Path(root) / "models"
+    diffusion = base / "MOSS-Image-SFT-Q4_K.gguf"
+    llm = base / "Qwen3.5-9B-UD-IQ2_XXS.gguf"
+    vae = base / "flux2-vae_small.safetensors"
+    tokenizer = base / "tokenizer.json"
+    return (
+        diffusion if diffusion.is_file() else None,
+        llm if llm.is_file() else None,
+        vae if vae.is_file() else None,
+        tokenizer if tokenizer.is_file() else None,
+    )
 
 
 def generate(root, prompt, steps, seed, width, height):
     binary = runtime(root)
     if binary is None:
         return None, "runtime binary not found"
-    model_file, vae_file, lora_file = weights(root)
-    if model_file is None:
-        return None, "no checkpoint"
+    model_file, llm_file, vae_file, tokenizer_file = weights(root)
+    if model_file is None or llm_file is None or vae_file is None:
+        return None, "missing moss weights"
     output = Path(root) / "out" / "request.png"
     output.parent.mkdir(parents=True, exist_ok=True)
     command = [
         str(binary),
-        "-m",
+        "--mmap",
+        "--diffusion-model",
         str(model_file),
+        "--llm",
+        str(llm_file),
+        "--vae",
+        str(vae_file),
         "--steps",
         str(steps),
         "--cfg-scale",
-        "1",
+        "3.0",
+        "--offload-to-cpu",
         "--backend",
         "cpu",
         "-s",
@@ -193,10 +204,8 @@ def generate(root, prompt, steps, seed, width, height):
         "-o",
         str(output),
     ]
-    if vae_file is not None:
-        command += ["--taesd", str(vae_file)]
-    if lora_file is not None:
-        command += ["--lora-model-dir", str(lora_file.parent)]
+    if tokenizer_file is not None:
+        command += ["--tokenizer", str(tokenizer_file)]
     proc = subprocess.run(command, capture_output=True, text=True)
     if proc.returncode != 0 or not output.is_file():
         return None, (proc.stderr or proc.stdout)[-500:]

@@ -23,7 +23,7 @@ def test_the_apk_ships_exactly_one_runtime_and_it_is_the_right_bytes():
     text = read(BUILD)
     assert "the apk must carry exactly one runtime library" in text
     assert "$shippedSize -ne $wanted" in text
-    assert "the client apk must not carry a runtime library" in text
+    assert "artifacts\\at2i.apk" in text
 
 
 def test_an_empty_apk_fails_the_build():

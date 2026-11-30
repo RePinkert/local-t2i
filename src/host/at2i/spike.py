@@ -306,7 +306,7 @@ def main(argv):
     summary["steps"].append(step("preflight", "ok", "facts written"))
 
     manifest = json.loads((ROOT / "models" / "models.manifest.json").read_text(encoding="utf-8"))
-    wanted = ("sd15-q4-0-gguf", "taesd", "lcm-lora-sdv1-5")
+    wanted = ("moss-image-sft-q4-k-gguf", "qwen3-5-9b-iq2-xxs-gguf", "flux2-vae-small", "moss-image-tokenizer")
     required = weights_bytes(manifest, wanted) + BUILD_ALLOWANCE_BYTES
     avail = parsing.parse_df_avail_bytes(facts_text)
     summary["space"] = {
@@ -343,9 +343,10 @@ def main(argv):
     if not args.skip_weights:
         expected = {entry["id"]: entry for entry in manifest["entries"]}
         weights = [
-            ("models/checkpoints/stable-diffusion-v1-5-Q4_0.gguf", "sd15-q4-0-gguf"),
-            ("models/vae/diffusion_pytorch_model.safetensors", "taesd"),
-            ("models/loras/lcm-lora-sdv1-5.safetensors", "lcm-lora-sdv1-5"),
+            ("models/models/MOSS-Image-SFT-Q4_K.gguf", "moss-image-sft-q4-k-gguf"),
+            ("models/models/Qwen3.5-9B-UD-IQ2_XXS.gguf", "qwen3-5-9b-iq2-xxs-gguf"),
+            ("models/models/flux2-vae_small.safetensors", "flux2-vae-small"),
+            ("models/tokenizer/tokenizer.json", "moss-image-tokenizer"),
         ]
         for dest_rel, model_id in weights:
             source = ROOT / dest_rel

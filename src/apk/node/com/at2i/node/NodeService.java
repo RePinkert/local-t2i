@@ -6,176 +6,124 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
-import android.content.pm.ServiceInfo;
-import android.os.Build;
 import android.os.IBinder;
 import android.util.Log;
+
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class NodeService extends Service {
 
     public static final String TAG = "at2i";
     public static final String CHANNEL = "at2i-node";
 
+    public static volatile boolean downloading = false;
+    public static volatile String downloadText = "";
+    public static volatile int downloadPercent = 0;
+
+    private static final AtomicBoolean PREPARING = new AtomicBoolean(false);
+
     private NodeServer server;
 
     @Override
     public void onCreate() {
         super.onCreate();
+        new ModelStore(this).markRunningJobInterrupted();
         NotificationChannel channel = new NotificationChannel(
-                CHANNEL, "文生图节点", NotificationManager.IMPORTANCE_LOW);
+                CHANNEL, "文生图", NotificationManager.IMPORTANCE_LOW);
         NotificationManager manager = getSystemService(NotificationManager.class);
         manager.createNotificationChannel(channel);
-        startForeground(7, notification("节点启动中"));
+        startForeground(7, notification("服务启动中"));
         try {
             server = new NodeServer(this);
             server.start(8082);
-            startForeground(7, notification("节点已在 " + server.port() + " 端口待命"));
+            startForeground(7, notification("已在 " + server.port() + " 端口待命"));
         } catch (Exception error) {
             Log.e(TAG, "the node server could not start", error);
-            startForeground(7, notification("节点启动失败：" + error.getMessage()));
+            startForeground(7, notification("启动失败：" + error.getMessage()));
         }
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && "prepare".equals(intent.getAction())) {
-            new Thread(new Runnable() {
-                @Override
-                public void run() {
-                    prepare();
-                }
-            }).start();
+            if (PREPARING.compareAndSet(false, true)) {
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            prepare();
+                        } finally {
+                            PREPARING.set(false);
+                        }
+                    }
+                }).start();
+            }
         }
         return START_STICKY;
     }
 
+    private void report(String text, int percent) {
+        downloadText = text;
+        downloadPercent = percent;
+        startForeground(7, notification(text));
+    }
+
+    private ModelStore.Progress progressOf(final int index, final int totalFiles) {
+        return new ModelStore.Progress() {
+            private int lastPct = -1;
+
+            @Override
+            public void running(String name, long done, long total) {
+                int pct = total > 0 ? (int) (done * 100 / total) : 0;
+                if (pct != lastPct) {
+                    lastPct = pct;
+                    int overall = ((index * 100) + pct) / totalFiles;
+                    String doneMb = String.format(java.util.Locale.US, "%.0f", done / (1024.0 * 1024.0));
+                    String totalMb = String.format(java.util.Locale.US, "%.0f", total / (1024.0 * 1024.0));
+                    report("正在下载 (" + (index + 1) + "/" + totalFiles + ") " + name + " " + pct + "% (" + doneMb + "/" + totalMb + " MB)", overall);
+                }
+            }
+
+            @Override
+            public void done(String name) {
+                int overall = ((index + 1) * 100) / totalFiles;
+                report("已就绪：" + name, overall);
+            }
+        };
+    }
+
     private void prepare() {
+        downloading = true;
         ModelStore store = new ModelStore(this);
         try {
+            report("正在准备运行时", 0);
             store.unpackBinary();
-            store.download(
-                    "https://huggingface.co/kostakoff/stable-diffusion-v1-5-GGUF/resolve/main/v1-5-pruned_Q8_0.gguf",
-                    store.checkpointQ8(),
-                    "148a269718917aec66470ed1c83f360908db2447a4421282db1530ad4acb703a",
-                    new ModelStore.Progress() {
-                        @Override
-                        public void running(String name, long done, long total) {
-                            startForeground(7, notification("正在下载 " + name + " " + (done * 100 / total) + "%"));
-                        }
-
-                        @Override
-                        public void done(String name) {
-                            startForeground(7, notification("宸插氨缁細" + name));
-                        }
-                    });
-            store.download(
-                    "https://huggingface.co/gpustack/stable-diffusion-v1-5-GGUF/resolve/main/stable-diffusion-v1-5-Q4_0.gguf",
-                    store.checkpointQ4(),
-                    "c2f6e92f9d08d69cc673a1003528ac8199274b3c0eaec88d5fbefe5af67bd42b",
-                    new ModelStore.Progress() {
-                        @Override
-                        public void running(String name, long done, long total) {
-                            startForeground(7, notification("正在下载 " + name + " " + (done * 100 / total) + "%"));
-                        }
-
-                        @Override
-                        public void done(String name) {
-                            startForeground(7, notification("已就绪：" + name));
-                        }
-                    });
-            store.download(
-                    "https://huggingface.co/madebyollin/taesd/resolve/main/diffusion_pytorch_model.safetensors",
-                    store.vae(),
-                    "db169d69145ec4ff064e49d99c95fa05d3eb04ee453de35824a6d0f325513549",
-                    new ModelStore.Progress() {
-                        @Override
-                        public void running(String name, long done, long total) {
-                            startForeground(7, notification("正在下载 " + name));
-                        }
-
-                        @Override
-                        public void done(String name) {
-                            startForeground(7, notification("已就绪：" + name));
-                        }
-                    });
             store.download(
                     "https://huggingface.co/leejet/MOSS-Image-SFT-GGUF/resolve/main/MOSS-Image-SFT-Q4_K.gguf",
                     store.moss(),
                     "902dbb0364d8b313cd91792b3cfe7c87b987386f0c5414986f3f1027b82b2225",
-                    new ModelStore.Progress() {
-                        @Override
-                        public void running(String name, long done, long total) {
-                            startForeground(7, notification("正在下载 " + name + " " + (done * 100 / total) + "%"));
-                        }
-
-                        @Override
-                        public void done(String name) {
-                            startForeground(7, notification("已就绪：" + name));
-                        }
-                    });
+                    progressOf(0, 4));
             store.download(
                     "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-UD-IQ2_XXS.gguf",
                     store.textEncoder(),
                     "570ce2bbc92545cffbcb01df43cba59d86093dadc34c25da9f554d256bc70b91",
-                    new ModelStore.Progress() {
-                        @Override
-                        public void running(String name, long done, long total) {
-                            startForeground(7, notification("正在下载 " + name + " " + (done * 100 / total) + "%"));
-                        }
-
-                        @Override
-                        public void done(String name) {
-                            startForeground(7, notification("已就绪：" + name));
-                        }
-                    });
+                    progressOf(1, 4));
             store.download(
                     "https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/vae/flux2-vae_small.safetensors",
                     store.mossVae(),
                     "d8d52ba036475f5fb07c8b435e176d3d97ebfa82f0d1a1c317f9cc1e25bd013b",
-                    new ModelStore.Progress() {
-                        @Override
-                        public void running(String name, long done, long total) {
-                            startForeground(7, notification("正在下载 " + name + " " + (done * 100 / total) + "%"));
-                        }
-
-                        @Override
-                        public void done(String name) {
-                            startForeground(7, notification("已就绪：" + name));
-                        }
-                    });
+                    progressOf(2, 4));
             store.download(
                     "https://huggingface.co/OpenMOSS-Team/MOSS-Image-Base/resolve/main/tokenizer/tokenizer.json",
                     store.mossTokenizer(),
                     "06b9509352d2af50381ab2247e083b80d32d5c0aba91c272ca9ff729b6a0e523",
-                    new ModelStore.Progress() {
-                        @Override
-                        public void running(String name, long done, long total) {
-                            startForeground(7, notification("正在下载 " + name));
-                        }
-
-                        @Override
-                        public void done(String name) {
-                            startForeground(7, notification("已就绪：" + name));
-                        }
-                    });
-            store.download(
-                    "https://huggingface.co/latent-consistency/lcm-lora-sdv1-5/resolve/main/pytorch_lora_weights.safetensors",
-                    store.lora(),
-                    "8f90d840e075ff588a58e22c6586e2ae9a6f7922996ee6649a7f01072333afe4",
-                    new ModelStore.Progress() {
-                        @Override
-                        public void running(String name, long done, long total) {
-                            startForeground(7, notification("正在下载 " + name));
-                        }
-
-                        @Override
-                        public void done(String name) {
-                            startForeground(7, notification("全部就绪"));
-                        }
-                    });
+                    progressOf(3, 4));
+            report("模型全部就绪", 100);
         } catch (Exception error) {
             Log.e(TAG, "the model could not be fetched", error);
-            startForeground(7, notification("下载失败：" + error.getMessage()));
+            report("下载失败：" + error.getMessage(), downloadPercent);
+        } finally {
+            downloading = false;
         }
     }
 
@@ -184,7 +132,7 @@ public class NodeService extends Service {
         PendingIntent pending = PendingIntent.getActivity(
                 this, 0, open, PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder builder = new Notification.Builder(this, CHANNEL)
-                .setContentTitle("文生图节点")
+                .setContentTitle("文生图")
                 .setContentText(text)
                 .setSmallIcon(android.R.drawable.ic_menu_upload)
                 .setContentIntent(pending);

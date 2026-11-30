@@ -1,6 +1,4 @@
 import json
-import re
-import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -11,7 +9,8 @@ def read(name):
     return (NODE / "com" / "at2i" / "node" / name).read_text(encoding="utf-8")
 
 
-def test_the_node_ships_the_runtime_and_the_interface():
+def test_the_unified_app_ships_the_runtime_and_the_interface():
+    assert not (ROOT / "src" / "apk" / "client").exists()
     manifest = (NODE / "AndroidManifest.xml").read_text(encoding="utf-8")
     assert 'package="com.at2i.node"' in manifest
     assert "android.permission.INTERNET" in manifest
@@ -38,34 +37,42 @@ def test_the_node_speaks_http_without_the_jdk_server():
     assert "0.0.0.0" in tiny
 
 
-def test_the_node_downloads_the_weights_with_a_checksum():
+def test_the_node_downloads_only_moss_weights_with_checksums():
     store = read("ModelStore.java")
     assert "SHA-256" in store
     assert "checksum mismatch" in store
     service = read("NodeService.java")
     assert "huggingface.co" in service
-    assert "c2f6e92f9d08d69cc673a1003528ac8199274b3c0eaec88d5fbefe5af67bd42b" in service
+    assert "902dbb0364d8b313cd91792b3cfe7c87b987386f0c5414986f3f1027b82b2225" in service
+    assert "stable-diffusion-v1-5" not in service
+    assert "lcm-lora-sdv1-5" not in service
+    assert "taesd" not in service
 
 
-def test_the_node_runs_the_runtime_with_the_prompt_it_was_given():
+def test_sd15_is_completely_removed_from_app_and_manifest():
+    manifest = json.loads((ROOT / "models" / "models.manifest.json").read_text(encoding="utf-8"))
+    ids = {entry["id"] for entry in manifest["entries"]}
+    assert not any("sd15" in item or "taesd" in item or "lcm-lora" in item for item in ids)
+    for name in ("ModelStore.java", "NodeServer.java", "NodeService.java"):
+        text = read(name)
+        assert "sd15" not in text.lower(), name
+        assert "taesd" not in text.lower(), name
+        assert "lcm-lora" not in text.lower(), name
+
+
+def test_the_node_runs_moss_with_the_prompt_it_was_given():
     server = read("NodeServer.java")
     assert 'command.add("-p")' in server
-    assert "command.add(prompt +" in server
+    assert "command.add(prompt);" in server
     assert "--backend" in server
-    assert 'store.backend()' in server
-
-
-def test_the_node_can_run_the_modern_moss_model():
-    server = read("NodeServer.java")
+    assert "store.backend()" in server
     assert '"--diffusion-model"' in server
     assert '"--llm"' in server
     assert '"--vae"' in server
     assert '"--tokenizer"' in server
-    assert "mossReady()" in server
-    store = read("ModelStore.java")
-    assert "MOSS-Image-SFT-Q4_K.gguf" in store
-    assert "Qwen3.5-9B-UD-IQ2_XXS.gguf" in store
-    assert "flux2-vae_small.safetensors" in store
+    assert "MOSS-Image-SFT-Q4_K.gguf" in read("ModelStore.java")
+    assert "Qwen3.5-9B-UD-IQ2_XXS.gguf" in read("ModelStore.java")
+    assert "flux2-vae_small.safetensors" in read("ModelStore.java")
 
 
 def test_the_manifest_lists_the_modern_model():
@@ -75,19 +82,6 @@ def test_the_manifest_lists_the_modern_model():
     assert "Qwen3.5-9B-UD-IQ2_XXS.gguf" in files
     assert "flux2-vae_small.safetensors" in files
     assert "tokenizer.json" in files
-
-
-def test_the_node_asks_for_the_lora_by_name_in_the_prompt():
-    server = read("NodeServer.java")
-    assert "<lora:lcm-lora-sdv1-5:1>" in server
-    guarded = (
-        'if ("moss".equals(store.model())) {\n'
-        '            command.add(prompt);\n'
-        '        } else {\n'
-        '            command.add(prompt + "<lora:lcm-lora-sdv1-5:1>");\n'
-        '        }'
-    )
-    assert guarded in server
 
 
 def test_the_node_keeps_one_generation_in_flight():
@@ -114,40 +108,31 @@ def test_the_hard_timeout_covers_the_longest_advertised_run():
     assert "public int secondsFor(" in store
 
 
-def test_the_moss_gpu_path_does_not_park_params_on_the_cpu():
-    server = read("NodeServer.java")
-    moss_block = server.split('} else if ("moss".equals(store.model())) {')[1].split("        } else {")[0]
-    assert "params-backend" not in moss_block
-    assert 'te=" + te' in moss_block
-
-
-def test_each_weight_downloads_to_its_own_file():
-    service = read("NodeService.java")
+def test_sharded_gpu_loading_is_default_and_uses_disk_params_with_vram_budget():
     store = read("ModelStore.java")
-    assert "checkpointQ4()" in service
-    assert "checkpointQ8()" in service
-    assert "store.checkpoint()," not in service
-    assert "public File checkpointQ4()" in store
+    server = read("NodeServer.java")
+    assert '"Vulkan0-sharded"' in store
+    assert 'getString("backend", "Vulkan0-sharded")' in store
+    assert '"--params-backend"' in server
+    assert '"diffusion=disk,te="' in server
+    assert '"--max-vram"' in server
+    assert '"Vulkan0=" + store.vramBudgetGib(availableMb)' in server
+    assert '"--disable-prefetch"' in server
 
 
 def test_the_node_says_what_it_is_downloading_in_readable_chinese():
     service = read("NodeService.java")
     assert "正在下载" in service
     assert "已就绪" in service
+    assert "宸插氨" not in service
 
 
 def test_the_node_apk_avoids_what_android_cannot_compile():
-    for name in ("MainActivity.java", "NodeServer.java", "NodeService.java", "ModelStore.java", "TinyHttp.java"):
+    for name in ("MainActivity.java", "NodeServer.java", "NodeService.java", "ModelStore.java", "TinyHttp.java", "SystemTelemetry.java"):
         text = read(name)
         assert "->" not in text, name
         assert ".resolve(" not in text, name
         assert "com.sun.net.httpserver" not in text, name
-
-
-def test_the_client_app_also_avoids_lambdas():
-    text = (ROOT / "src" / "apk" / "client" / "com" / "at2i" / "client" / "MainActivity.java").read_text(encoding="utf-8")
-    assert "->" not in text
-    assert "com.sun.net.httpserver" not in text
 
 
 def test_the_cross_build_asks_for_the_toolchain_we_need():
@@ -158,12 +143,15 @@ def test_the_cross_build_asks_for_the_toolchain_we_need():
     assert "arm64-v8a" in script
 
 
-def test_the_client_prefers_a_discovered_node_over_the_local_default():
-    text = (ROOT / "src" / "apk" / "client" / "com" / "at2i" / "client" / "MainActivity.java").read_text(encoding="utf-8")
-    assert "DISCOVERY_PORT = 4711" in text
-    assert "255.255.255.255" in text
-    assert "startsWith(\"127.0.0.1\")" in text
-    assert "getPreferences" in text
+def test_the_unified_app_supports_discovery_insets_and_sharing():
+    activity = read("MainActivity.java")
+    assert "DISCOVERY_PORT = 4711" in activity
+    assert "255.255.255.255" in activity
+    assert "setOnApplyWindowInsetsListener" in activity
+    assert "getSystemWindowInsetTop" in activity
+    assert "ACTION_SEND" in activity
+    assert "FLAG_GRANT_READ_URI_PERMISSION" in activity
+    assert "MediaStore.Images.Media.RELATIVE_PATH" in activity
 
 
 def test_the_node_answers_the_discovery_broadcast():
@@ -171,27 +159,6 @@ def test_the_node_answers_the_discovery_broadcast():
     assert "DISCOVERY_PORT" in text
     assert "at2i?" in text
     assert "startDiscovery" in text
-
-
-def test_the_client_finds_a_node_without_being_told_where_it_is():
-    text = (ROOT / "src" / "apk" / "client" / "com" / "at2i" / "client" / "MainActivity.java").read_text(encoding="utf-8")
-    assert "127.0.0.1:8082" in text
-    assert "127.0.0.1:8081" in text
-    assert "probe(" in text
-    assert "/health" in text
-
-
-def test_the_client_keeps_its_rows_below_the_status_bar():
-    text = (ROOT / "src" / "apk" / "client" / "com" / "at2i" / "client" / "MainActivity.java").read_text(encoding="utf-8")
-    assert "setOnApplyWindowInsetsListener" in text
-    assert "getSystemWindowInsetTop" in text
-
-
-def test_the_client_can_share_the_picture_it_drew():
-    text = (ROOT / "src" / "apk" / "client" / "com" / "at2i" / "client" / "MainActivity.java").read_text(encoding="utf-8")
-    assert "ACTION_SEND" in text
-    assert "FLAG_GRANT_READ_URI_PERMISSION" in text
-    assert "MediaStore.Images.Media.RELATIVE_PATH" in text
 
 
 def test_the_node_reads_the_size_and_the_step_count_from_the_request():
@@ -207,18 +174,47 @@ def test_a_number_field_is_not_read_as_a_quoted_string():
     assert 'Integer.parseInt(text.substring(start, end))' in server
 
 
-def test_the_app_offers_a_quality_switch():
+def test_the_app_exposes_aspect_ratio_fhd_budget_and_settings():
     store = read("ModelStore.java")
-    main = read("MainActivity.java")
-    assert "nextQuality" in store
-    assert "qualityName" in store
-    assert "quality" in main
-
-
-def test_moss_gets_more_steps_than_sd15():
-    store = read("ModelStore.java")
-    assert "stepsFor" in store
-    assert '"moss".equals(model)' in store
+    server = read("NodeServer.java")
+    page = (ROOT / "src" / "device" / "index.html").read_text(encoding="utf-8")
+    assert "ASPECTS" in store
+    assert '{"hd", "fhd", "qhd"}' in store
+    assert "2073600L" in store
+    assert "3686400L" in store
+    assert "widthFor" in store
+    assert "heightFor" in store
+    assert "Range" in store
+    assert '"/settings"' in server
+    assert '"/prepare"' in server
+    assert '"/dismiss-job"' in server
+    assert '"/cancel"' in server
+    assert '"/logs"' in server
+    assert '\\"rss_mb\\"' in server
+    assert '"--vae-tiling"' in server
+    assert '"--cache-mode"' in server
+    assert '"easycache"' in server
+    assert '"-t"' in server
+    assert '\\"eta_seconds\\"' in server
+    assert "[hidden] { display: none !important; }" in page
+    assert "meterEta" in page
+    assert "cancelBtn" in page
+    assert "ensureProgressPolling" in page
+    assert "visibilitychange" in page
+    assert "nav.tabbar" in page
+    assert "fitPreviewFrame" in page
+    assert "showRatioPreview(true)" in page
+    assert "openLightbox" in page
+    assert "@media (min-width: 760px)" in page
+    assert "ratioBox" in page
+    assert "aspectChips" in page
+    assert "tierChips" in page
+    assert "data-tier=\"draft\"" not in page
+    assert "data-tier=\"preview\"" not in page
+    assert "settingsPanel" in page
+    assert "Vulkan0-sharded" in page
+    assert "startReconnect" in page
+    assert "recoveryCard" in page
 
 
 def test_the_node_falls_back_to_the_cpu_when_the_gpu_gives_nothing():
@@ -249,16 +245,11 @@ def test_the_node_reports_the_progress_of_a_run():
     assert "running" in server
 
 
-def test_the_gpu_path_avoids_the_broken_quantized_matmul():
+def test_the_gpu_path_enables_fast_dequant_route_for_moss():
     server = read("NodeServer.java")
-    assert "GGML_VK_FORCE_DEQUANT_MMQ" not in server
+    assert "GGML_VK_FORCE_DEQUANT_MMQ" in server
     assert "GGML_IM2COL_F32" in server
     assert "GGML_VK_NO_F16ACC" in server
-    patch = (ROOT / "scripts" / "patches" / "0001-vulkan-quantized-matmul-on-this-gpu.patch").read_bytes()
-    assert b"GGML_VK_FORCE_DEQUANT_MMQ" in patch
-
-
-def test_the_quantized_matmul_is_forced_down_the_dequant_route():
     patch = (ROOT / "scripts" / "patches" / "0001-vulkan-quantized-matmul-on-this-gpu.patch").read_bytes()
     assert b'getenv("GGML_VK_FORCE_DEQUANT_MMQ")' in patch
     assert b"qx_needs_dequant = mmp_map == nullptr || x_non_contig || (force_dequant && ggml_is_quantized(src0->type))" in patch
@@ -282,17 +273,16 @@ def test_the_failed_run_carries_the_runtime_output():
     assert "tail.append(line)" in server
 
 
-def test_the_quality_knob_offers_a_twenty_five_step_iteration():
+def test_the_step_selector_offers_a_twenty_five_step_iteration():
     store = read("ModelStore.java")
-    assert '{"quick", "good", "fine"}' in store
-    assert "return 25;" in store
-    assert "精细" in store
-    assert "1015" in store
+    assert "{4, 8, 16, 25}" in store
+    assert "public int steps()" in store
 
 
 def test_the_gallery_serves_the_pictures_it_lists():
     server = read("NodeServer.java")
     assert '"/gallery/"' in server
+    assert '{\\"items\\":[' in server
     assert "image/png" in read("TinyHttp.java")
     assert "at2i-" in server
 
@@ -311,23 +301,15 @@ def test_the_node_serves_a_save_route():
     assert "Base64.decode" in server
 
 
-def test_the_web_view_saves_pictures_through_the_bridge():
+def test_the_web_view_saves_and_shares_through_the_bridge():
     activity = read("MainActivity.java")
     assert "public void save(final String encoded)" in activity
+    assert "public void share(final String encoded)" in activity
     assert "saveToAlbum(encoded)" in activity
+    assert "shareToAlbum(encoded)" in activity
     page = (ROOT / "src" / "device" / "index.html").read_text(encoding="utf-8")
     assert "window.android.save" in page
-
-
-def test_the_moss_gpu_path_does_not_offload_params_to_the_cpu():
-    server = read("NodeServer.java")
-    guarded = (
-        'if ("cpu".equals(backend)) {\n'
-        '                command.add("--offload-to-cpu");\n'
-        '            }'
-    )
-    assert guarded in server
-    assert 'command.add("3.0");\n            command.add("--offload-to-cpu");' not in server
+    assert "window.android.share" in page
 
 
 def test_the_node_memory_maps_the_model_weights():
@@ -337,18 +319,22 @@ def test_the_node_memory_maps_the_model_weights():
 
 def test_the_node_picks_the_text_encoder_backend_by_free_memory():
     server = read("NodeServer.java")
-    assert 'String te = availableMb >= 7500 ? backend : "cpu";' in server
-    assert '",te=" + te + ",vae=cpu"' in server
+    assert 'if ("Vulkan0".equals(teDev) && availableMb < 7500)' in server
+    assert '"te=disk"' in server
+    assert '",te=" + teDev + ",vae=" + vaeDev' in server
 
 
-def test_the_node_watches_the_runtime_memory():
+def test_the_node_watches_the_runtime_memory_and_persists_jobs():
     server = read("NodeServer.java")
+    service = read("NodeService.java")
     assert "processRssKb" in server
     assert "VmRSS:" in server
     assert "destroyForcibly" in server
-    assert "1200L * 1024" in server
+    assert "1500L * 1024" in server
     assert "7000L * 1024" in server
     assert "residency_kill_kb" in server
+    assert "saveJob(" in server
+    assert "markRunningJobInterrupted" in service
 
 
 def test_the_web_view_waits_for_the_node_to_listen():
@@ -366,31 +352,51 @@ def test_the_page_leaves_the_size_and_the_steps_to_the_node():
     assert "watchProgress" in page
 
 
-def test_the_moss_model_always_runs_on_the_cpu():
-    server = read("NodeServer.java")
-    assert "the moss model runs on the cpu" in server
-    store = read("ModelStore.java")
-    assert '"moss".equals(store.model())' in server
-    assert "!backendAsked" in server
-
-
 def test_the_request_can_pick_the_backend():
     server = read("NodeServer.java")
     assert 'field(text, "backend")' in server
     assert "backendAsked" in server
     assert "ModelStore.BACKENDS" in server
-    assert 'field(text, "model")' in server
-    assert "store.setModel(wantedModel)" in server
 
 
-def test_moss_is_the_model_the_node_starts_with():
-    store = read("ModelStore.java")
-    assert 'getString("model", "moss")' in store
-
-
-def test_the_quality_label_names_the_size_the_steps_and_the_time():
+def test_the_quality_label_names_the_ratio_dimensions_and_steps():
     store = read("ModelStore.java")
     assert "qualityName" in store
     assert "px" in store
     assert "步" in store
-    assert "分" in store
+
+
+def test_telemetry_panel_max_vram_and_one_second_timer():
+    telemetry = read("SystemTelemetry.java")
+    server = read("NodeServer.java")
+    store = read("ModelStore.java")
+    page = (ROOT / "src" / "device" / "index.html").read_text(encoding="utf-8")
+    assert "/proc/meminfo" in telemetry
+    assert "/sys/class/kgsl/kgsl-3d0" in telemetry
+    assert "/proc/pressure/memory" in telemetry
+    assert '"/telemetry"' in server
+    assert "isMaxVramMode" in store
+    assert "availableMb - 1024.0" in store
+    assert 'data-vram="max"' in page
+    assert 'id="panePerf"' in page
+    assert "setInterval(watchProgress, 1000)" in page
+    assert "setInterval(renderProgressClock, 1000)" in page
+    assert "inFlightGenerate" in page
+    assert "GGML_VK_DEQUANT_CACHE_MB" in server
+    assert "bench-tmp.png" in server
+
+def test_the_telemetry_reports_only_what_it_can_measure():
+    telemetry = read("SystemTelemetry.java")
+    page = (ROOT / "src" / "device" / "index.html").read_text(encoding="utf-8")
+    assert "BatteryManager" in telemetry
+    assert "BATTERY_PROPERTY_CURRENT_NOW" in telemetry
+    assert "/vendor/lib/rfsa/adsp" in telemetry
+    assert "Skel.so" in telemetry
+    assert "/sys/class/thermal" not in telemetry
+    assert "gpuPct = 95" not in telemetry
+    assert "gpuPct = 20" not in telemetry
+    assert "loadPct = -1" in telemetry
+    assert "getCurrentThermalStatus" in telemetry
+    assert 'id="perfNpuPower"' in page
+    assert 'id="perfNpuArch"' in page
+    assert "npuLoad >= 0 ? npuLoad + '%' : '--'" in page

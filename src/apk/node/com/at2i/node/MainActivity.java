@@ -1,157 +1,76 @@
 package com.at2i.node;
 
+import android.annotation.SuppressLint;
+import android.app.Activity;
+import android.content.ContentValues;
+import android.content.Context;
 import android.content.Intent;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.provider.MediaStore;
+import android.util.Base64;
 import android.view.View;
 import android.webkit.JavascriptInterface;
-import android.webkit.ValueCallback;
-import android.webkit.WebView;
-import android.webkit.WebViewClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
-import android.widget.Button;
-import android.widget.EditText;
-import android.widget.LinearLayout;
-import android.widget.TextView;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
 import android.widget.Toast;
 
-import android.app.Activity;
+import java.io.OutputStream;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
 
 public class MainActivity extends Activity {
 
+    private static final String LOCAL_URL = "http://127.0.0.1:8082/";
+    private static final int DISCOVERY_PORT = 4711;
+
     private WebView web;
-
     private boolean pageReady = false;
-
     private int reloads = 0;
-    private TextView status;
-    private EditText prompt;
+    private String currentUrl = LOCAL_URL;
 
+    @SuppressLint("SetJavaScriptEnabled")
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        int pad = (int) (14 * getResources().getDisplayMetrics().density);
-        root.setPadding(pad, pad, pad, pad);
-        root.setBackgroundColor(0xFFF5F6F8);
-
-        TextView title = new TextView(this);
-        title.setText("文生图节点");
-        title.setTextSize(20);
-        title.setTextColor(0xFF16181D);
-        root.addView(title);
-
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        prompt = new EditText(this);
-        prompt.setHint("写一句想看什么");
-        prompt.setSingleLine(true);
-        prompt.setBackgroundColor(0xFFFFFFFF);
-        prompt.setTextColor(0xFF16181D);
-        prompt.setPadding(pad, 0, pad, 0);
-        Button make = new Button(this);
-        make.setText("出图");
-        make.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                send();
-            }
-        });
-        bar.addView(make);
-        bar.addView(prompt, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        root.addView(bar);
-
-        Button model = new Button(this);
-        model.setText("模型：" + store().modelName());
-        model.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                ModelStore store = store();
-                store.setModel(store.nextModel());
-                model.setText("模型：" + store.modelName());
-                status.setText("模型切到 " + store.modelName());
-            }
-        });
-        root.addView(model);
-
-        Button backend = new Button(this);
-        backend.setText("后端：" + store().backend());
-        backend.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                ModelStore store = store();
-                String next = store.nextBackend();
-                store.setBackend(next);
-                backend.setText("后端：" + store.backend());
-                status.setText("后端切到 " + store.backend());
-            }
-        });
-        root.addView(backend);
-
-        Button quality = new Button(this);
-        quality.setText("画质：" + store().qualityName());
-        quality.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                ModelStore store = store();
-                store.setQuality(store.nextQuality());
-                quality.setText("画质：" + store.qualityName());
-                status.setText("画质切到 " + store.qualityName());
-            }
-        });
-        root.addView(quality);
-
-        Button prepare = new Button(this);
-        prepare.setText("准备模型（首次要下约 12 GB）");
-        prepare.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                Intent intent = new Intent(MainActivity.this, NodeService.class);
-                intent.setAction("prepare");
-                startService(intent);
-                status.setText("开始下载模型，进度看通知栏");
-            }
-        });
-        root.addView(prepare);
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(0xFFF0F4F8);
 
         web = new WebView(this);
+        web.setBackgroundColor(0xFFF0F4F8);
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setDomStorageEnabled(true);
         web.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageFinished(WebView view, String url) {
                 pageReady = true;
+                reloads = 0;
             }
 
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (request != null && !request.isForMainFrame()) {
+                    return;
+                }
                 pageReady = false;
                 reload();
             }
         });
         web.addJavascriptInterface(new Bridge(), "android");
-        web.loadUrl("http://127.0.0.1:8082/");
-        web.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                reload();
-            }
-        }, 1500);
-        root.addView(web, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        status = new TextView(this);
-        status.setTextColor(0xFF6B7280);
-        root.addView(status);
-
-        ModelStore store = store();
+        root.addView(web, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
 
         root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override
             public android.view.WindowInsets onApplyWindowInsets(View v, android.view.WindowInsets insets) {
-                v.setPadding(pad, insets.getSystemWindowInsetTop() + pad, pad, pad);
+                v.setPadding(0, insets.getSystemWindowInsetTop(), 0, insets.getSystemWindowInsetBottom());
                 return insets;
             }
         });
@@ -163,10 +82,15 @@ public class MainActivity extends Activity {
         } else {
             startService(service);
         }
-    }
 
-    private ModelStore store() {
-        return new ModelStore(this);
+        String saved = getPreferences(Context.MODE_PRIVATE).getString("node_url", "");
+        currentUrl = saved.isEmpty() ? LOCAL_URL : saved;
+        web.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                web.loadUrl(currentUrl);
+            }
+        }, 600);
     }
 
     private void reload() {
@@ -177,53 +101,120 @@ public class MainActivity extends Activity {
         web.postDelayed(new Runnable() {
             @Override
             public void run() {
-                web.loadUrl("http://127.0.0.1:8082/");
+                web.loadUrl(currentUrl);
             }
-        }, 1500);
-    }
-
-    private void send() {
-        String text = prompt.getText().toString().trim();
-        if (text.isEmpty()) {
-            toast("先写一句想看什么");
-            return;
-        }
-        if (!pageReady) {
-            reload();
-            toast("页面还没连上，稍等一下再试");
-            return;
-        }
-        String quoted = text.replace("\\", "\\\\").replace("'", "\\'");
-        web.evaluateJavascript("window.at2iRun ? window.at2iRun('" + quoted + "') : ''", null);
-        status.setText("设备正在出图…");
+        }, 1200);
     }
 
     private void toast(String text) {
         Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
     }
 
+    private Uri writeToAlbum(String encoded) throws Exception {
+        byte[] raw = Base64.decode(encoded, Base64.DEFAULT);
+        String name = "at2i-" + System.currentTimeMillis() + ".png";
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.Images.Media.DISPLAY_NAME, name);
+        values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+        values.put(MediaStore.Images.Media.RELATIVE_PATH,
+                Environment.DIRECTORY_PICTURES + "/at2i");
+        Uri uri = getContentResolver().insert(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+        if (uri == null) {
+            return null;
+        }
+        OutputStream out = getContentResolver().openOutputStream(uri);
+        out.write(raw);
+        out.close();
+        return uri;
+    }
+
     private void saveToAlbum(String encoded) {
         try {
-            byte[] raw = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT);
-            String name = "at2i-" + System.currentTimeMillis() + ".png";
-            android.content.ContentValues values = new android.content.ContentValues();
-            values.put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, name);
-            values.put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png");
-            values.put(android.provider.MediaStore.Images.Media.RELATIVE_PATH,
-                    android.os.Environment.DIRECTORY_PICTURES + "/at2i");
-            android.net.Uri uri = getContentResolver().insert(
-                    android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+            Uri uri = writeToAlbum(encoded);
             if (uri == null) {
                 toast("相册不接受这张图");
                 return;
             }
-            java.io.OutputStream out = getContentResolver().openOutputStream(uri);
-            out.write(raw);
-            out.close();
             toast("已存进相册");
         } catch (Exception error) {
             toast("存相册失败：" + error.getMessage());
         }
+    }
+
+    private void shareToAlbum(String encoded) {
+        try {
+            Uri uri = writeToAlbum(encoded);
+            if (uri == null) {
+                toast("相册不接受这张图");
+                return;
+            }
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("image/png");
+            send.putExtra(Intent.EXTRA_STREAM, uri);
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(send, "分享这张图"));
+        } catch (Exception error) {
+            toast("分享失败：" + error.getMessage());
+        }
+    }
+
+    private void discoverNodes() {
+        Thread worker = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    DatagramSocket socket = new DatagramSocket();
+                    socket.setBroadcast(true);
+                    socket.setSoTimeout(2500);
+                    byte[] message = "at2i?".getBytes("UTF-8");
+                    DatagramPacket packet = new DatagramPacket(message, message.length,
+                            InetAddress.getByName("255.255.255.255"), DISCOVERY_PORT);
+                    socket.send(packet);
+                    byte[] buffer = new byte[256];
+                    DatagramPacket reply = new DatagramPacket(buffer, buffer.length);
+                    socket.receive(reply);
+                    String text = new String(reply.getData(), 0, reply.getLength(), "UTF-8").trim();
+                    socket.close();
+                    if (text.startsWith("at2i ")) {
+                        final String found = reply.getAddress().getHostAddress() + ":" + text.substring(5).trim();
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                web.evaluateJavascript("window.at2iFoundNode && window.at2iFoundNode('" + found + "')", null);
+                            }
+                        });
+                    }
+                } catch (Exception error) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            web.evaluateJavascript("window.at2iFoundNode && window.at2iFoundNode('')", null);
+                        }
+                    });
+                }
+            }
+        });
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    private void switchNode(String raw) {
+        String target = raw == null ? "" : raw.trim();
+        if (target.isEmpty() || "local".equalsIgnoreCase(target)) {
+            currentUrl = LOCAL_URL;
+            getPreferences(Context.MODE_PRIVATE).edit().remove("node_url").apply();
+        } else {
+            String base = target.contains("://") ? target : "http://" + target;
+            if (!base.endsWith("/")) {
+                base = base + "/";
+            }
+            currentUrl = base;
+            getPreferences(Context.MODE_PRIVATE).edit().putString("node_url", currentUrl).apply();
+        }
+        reloads = 0;
+        pageReady = false;
+        web.loadUrl(currentUrl);
     }
 
     private class Bridge {
@@ -232,7 +223,9 @@ public class MainActivity extends Activity {
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
-                    status.setText(text);
+                    if (text != null && !text.isEmpty()) {
+                        toast(text);
+                    }
                 }
             });
         }
@@ -243,6 +236,44 @@ public class MainActivity extends Activity {
                 @Override
                 public void run() {
                     saveToAlbum(encoded);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void share(final String encoded) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    shareToAlbum(encoded);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void prepare() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    Intent intent = new Intent(MainActivity.this, NodeService.class);
+                    intent.setAction("prepare");
+                    startService(intent);
+                    toast("开始下载模型，进度看页面或通知栏");
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void discover() {
+            discoverNodes();
+        }
+
+        @JavascriptInterface
+        public void connect(final String target) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    switchNode(target);
                 }
             });
         }

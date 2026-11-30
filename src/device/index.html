@@ -33,10 +33,11 @@
   --grey-700: hsl(209, 34%, 30%);
   --grey-800: hsl(211, 39%, 23%);
   --grey-900: hsl(209, 61%, 16%);
+  --primary-100: hsl(206, 82%, 94%);
   --primary-400: hsl(206, 82%, 58%);
   --primary-500: hsl(208, 88%, 38%);
   --primary-700: hsl(211, 88%, 28%);
-  --primary-900: hsl(215, 88%, 18%);
+  --red-100: hsl(360, 85%, 95%);
   --red-800: hsl(360, 85%, 25%);
   --shadow-1: 0 1px 3px hsla(0, 0%, 0%, .2);
   --shadow-2: 0 4px 6px hsla(0, 0%, 0%, .2);
@@ -45,6 +46,10 @@
   --surface: var(--grey-100);
   --surface-raised: #fff;
   --surface-sunken: var(--grey-200);
+  --surface-tint: var(--primary-100);
+  --surface-warn: var(--red-100);
+  --surface-scrim: hsla(209, 61%, 8%, .88);
+  --border-subtle: var(--grey-300);
   --border-strong: var(--grey-500);
   --text-primary: var(--grey-900);
   --text-secondary: var(--grey-700);
@@ -60,6 +65,9 @@
     --surface: var(--grey-900);
     --surface-raised: var(--grey-800);
     --surface-sunken: hsl(209, 61%, 12%);
+    --surface-tint: hsl(211, 52%, 22%);
+    --surface-warn: hsl(360, 40%, 20%);
+    --border-subtle: var(--grey-700);
     --border-strong: var(--grey-400);
     --text-primary: var(--grey-200);
     --text-secondary: var(--grey-300);
@@ -72,8 +80,9 @@
     --shadow-2: 0 4px 6px hsla(0, 0%, 0%, .4);
   }
 }
+[hidden] { display: none !important; }
 * { box-sizing: border-box; }
-html, body { margin: 0; min-height: 100%; }
+html, body { margin: 0; height: 100%; }
 body {
   background: var(--surface);
   color: var(--text-primary);
@@ -85,90 +94,187 @@ body {
   word-break: normal;
   display: flex;
   justify-content: center;
-  padding: var(--space-5) var(--space-4);
 }
 @supports (text-spacing: auto) {
   body { text-spacing: auto; }
 }
-main {
+.shell {
   width: 100%;
-  max-width: 720px;
+  max-width: 1440px;
+  height: 100dvh;
   display: flex;
   flex-direction: column;
-  gap: var(--space-5);
 }
-header { display: flex; flex-direction: column; gap: var(--space-1); }
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-4);
+  background: var(--surface-raised);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+.brand {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  min-width: 0;
+}
 h1 {
   margin: 0;
   font-size: var(--text-xl);
   font-weight: var(--weight-bold);
   line-height: var(--leading-tight);
+  flex-shrink: 0;
 }
 .where {
   margin: 0;
   font-size: var(--text-xs);
   color: var(--text-tertiary);
+  line-height: var(--leading-normal);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.composer, .stage {
-  background: var(--surface-raised);
-  border-radius: var(--radius);
-  padding: var(--space-5);
-  box-shadow: var(--shadow-1);
+nav.tabbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-shrink: 0;
+}
+.tab {
+  background: var(--surface-sunken);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-normal);
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-full);
+}
+.tab.active {
+  background: var(--surface-tint);
+  color: var(--action);
+  font-weight: var(--weight-bold);
+}
+.banners {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4) 0;
+  flex-shrink: 0;
 }
-textarea {
+.banners:empty { padding: 0; }
+.viewport {
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+.studio {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.stage-col {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.controls-col {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-height: 0;
+}
+.stage-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  height: 100%;
+}
+.stage-box {
   width: 100%;
-  min-height: var(--space-9);
-  resize: none;
-  font-family: inherit;
-  font-size: var(--text-base);
-  line-height: var(--leading-loose);
-  color: var(--text-primary);
-  background: var(--surface-sunken);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
-  padding: var(--space-3) var(--space-4);
-  outline: none;
-}
-textarea::placeholder { color: var(--text-tertiary); }
-.actions { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
-button {
-  font-family: inherit;
-  font-size: var(--text-base);
-  font-weight: var(--weight-bold);
-  border: none;
-  border-radius: var(--radius);
-  padding: var(--space-3) var(--space-5);
-  cursor: pointer;
-}
-button.primary {
-  background: var(--action);
-  color: var(--action-text);
-  box-shadow: var(--shadow-1);
-}
-button.primary:active {
-  background: var(--action-pressed);
-  box-shadow: none;
-}
-button.quiet { background: var(--surface-sunken); color: var(--text-primary); }
-button:disabled {
-  background: var(--surface-sunken);
-  color: var(--text-disabled);
-  box-shadow: none;
-  cursor: default;
-}
-.hint { font-size: var(--text-xs); color: var(--text-tertiary); }
-.frame {
-  width: 100%;
-  aspect-ratio: 1 / 1;
-  border-radius: var(--radius);
-  overflow: hidden;
-  background: repeating-conic-gradient(var(--grey-100) 0% 25%, var(--surface-raised) 0% 50%) 50% / 24px 24px;
+  height: 38vh;
+  min-height: 220px;
   display: flex;
   align-items: center;
   justify-content: center;
+  background: var(--surface-sunken);
+  border-radius: var(--radius);
+  padding: var(--space-2);
+  overflow: hidden;
+}
+@media (min-width: 760px) {
+  .viewport {
+    overflow: hidden;
+  }
+  .studio {
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(340px, 0.85fr);
+    gap: var(--space-4);
+    height: 100%;
+  }
+  .stage-col {
+    height: 100%;
+  }
+  .stage-box {
+    flex: 1;
+    height: auto;
+    min-height: 0;
+  }
+  .controls-col {
+    height: 100%;
+    overflow-y: auto;
+    padding-right: var(--space-1);
+  }
+}
+.card {
+  background: var(--surface-raised);
+  border-radius: var(--radius);
+  padding: var(--space-4);
+  box-shadow: var(--shadow-1);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.setup {
+  background: var(--surface-tint);
+  border: 1px solid var(--border-subtle);
+}
+.recovery {
+  background: var(--surface-warn);
+  border: 1px solid var(--border-subtle);
+}
+.setup-title {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-bold);
+  color: var(--text-primary);
+  line-height: var(--leading-normal);
+}
+.setup-desc {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  line-height: var(--leading-normal);
+}
+.frame {
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: repeating-conic-gradient(var(--grey-100) 0% 25%, var(--surface-raised) 0% 50%) 50% / 24px 24px;
+  border: 2px solid var(--action);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: width .18s ease, height .18s ease;
+  flex-shrink: 0;
+}
+.frame.has-image {
+  border-color: var(--border-subtle);
 }
 .frame img {
   width: 100%;
@@ -176,9 +282,147 @@ button:disabled {
   object-fit: contain;
   display: none;
 }
-.idle { color: var(--text-tertiary); font-size: var(--text-sm); }
+.ratio-overlay {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius);
+  background: var(--surface-tint);
+  text-align: center;
+}
+.ratio-tag {
+  font-size: var(--text-xl);
+  font-weight: var(--weight-bold);
+  color: var(--action);
+  line-height: var(--leading-tight);
+}
+.ratio-dims {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  line-height: var(--leading-tight);
+}
+.section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.section-title {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-bold);
+  color: var(--text-primary);
+  line-height: var(--leading-tight);
+}
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.group-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.group-label {
+  font-size: var(--text-xs);
+  font-weight: var(--weight-bold);
+  color: var(--text-tertiary);
+  line-height: var(--leading-normal);
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+.chip {
+  font-family: inherit;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-normal);
+  background: var(--surface-sunken);
+  color: var(--text-secondary);
+  border: 1px solid transparent;
+  border-radius: var(--radius-full);
+  padding: var(--space-1) var(--space-3);
+  cursor: pointer;
+}
+.chip.active {
+  background: var(--surface-tint);
+  color: var(--action);
+  border-color: var(--action);
+  font-weight: var(--weight-bold);
+}
+textarea, input[type="text"] {
+  width: 100%;
+  font-family: inherit;
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+  color: var(--text-primary);
+  background: var(--surface-sunken);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  padding: var(--space-2) var(--space-3);
+  outline: none;
+}
+textarea {
+  min-height: var(--space-8);
+  resize: none;
+}
+textarea::placeholder, input::placeholder { color: var(--text-tertiary); }
+.actions, .row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+button {
+  font-family: inherit;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-bold);
+  border: none;
+  border-radius: var(--radius);
+  padding: var(--space-2) var(--space-4);
+  cursor: pointer;
+}
+button.primary {
+  font-size: var(--text-base);
+  background: var(--action);
+  color: var(--action-text);
+  box-shadow: var(--shadow-1);
+  padding: var(--space-2) var(--space-5);
+}
+button.primary:active {
+  background: var(--action-pressed);
+  box-shadow: none;
+}
+button.quiet {
+  background: var(--surface-sunken);
+  color: var(--text-primary);
+}
+button:disabled {
+  background: var(--surface-sunken);
+  color: var(--text-disabled);
+  box-shadow: none;
+  cursor: default;
+}
+.hint {
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+  line-height: var(--leading-normal);
+}
+.meter-box {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
 .meter {
-  height: var(--space-1);
+  height: var(--space-2);
   border-radius: var(--radius-full);
   background: var(--surface-sunken);
   overflow: hidden;
@@ -190,80 +434,454 @@ button:disabled {
   background: var(--action);
   transition: width .3s linear;
 }
-.stage .row { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
+.meter-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  line-height: var(--leading-tight);
+}
 a.save {
   display: none;
-  font-size: var(--text-sm);
+  font-size: var(--text-xs);
   font-weight: var(--weight-bold);
   color: var(--action);
   text-decoration: underline;
+  padding: var(--space-1) var(--space-2);
 }
 #status {
-  width: 100%;
-  min-height: var(--space-5);
-  margin: 0;
-  font-size: var(--text-sm);
-  color: var(--text-secondary);
-}
-#status.error { color: var(--danger); }
-.gallery { display: flex; flex-direction: column; gap: var(--space-3); }
-.gallery h2 {
   margin: 0;
   font-size: var(--text-xs);
-  font-weight: var(--weight-bold);
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
   line-height: var(--leading-normal);
 }
-#strip {
+#status.error { color: var(--danger); }
+.gallery-pane {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   display: flex;
-  gap: var(--space-2);
-  overflow-x: auto;
-  padding-bottom: var(--space-1);
+  flex-direction: column;
+  gap: var(--space-3);
+}
+#strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: var(--space-3);
 }
 #strip img {
-  width: var(--space-8);
-  height: var(--space-8);
+  width: 100%;
+  aspect-ratio: 1 / 1;
   object-fit: cover;
   border-radius: var(--radius);
-  box-shadow: inset 0 0 0 1px hsla(0, 0%, 0%, .1);
+  box-shadow: var(--shadow-1);
+  cursor: pointer;
 }
-button:focus-visible, a:focus-visible, textarea:focus-visible {
+.lightbox {
+  position: fixed;
+  inset: 0;
+  background: var(--surface-scrim);
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-4);
+  gap: var(--space-3);
+  z-index: 100;
+}
+.lightbox-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.lightbox-stage img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-2);
+}
+.lightbox-bar {
+  background: var(--surface-raised);
+  border-radius: var(--radius);
+  padding: var(--space-3) var(--space-4);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+.node-input {
+  flex: 1;
+  min-width: 160px;
+}
+.perf-pane {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.perf-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--space-3);
+}
+@media (min-width: 760px) {
+  .perf-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.perf-big {
+  font-size: var(--text-xl);
+  font-weight: var(--weight-bold);
+  color: var(--action);
+  line-height: var(--leading-tight);
+}
+.perf-chart {
+  width: 100%;
+  height: var(--space-8);
+  display: block;
+  background: var(--surface-sunken);
+  border-radius: var(--radius);
+}
+.core-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: var(--space-2);
+}
+.core-tile {
+  background: var(--surface-sunken);
+  border-radius: var(--radius);
+  padding: var(--space-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.core-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  line-height: var(--leading-tight);
+}
+.core-bar {
+  height: var(--space-1);
+  border-radius: var(--radius-full);
+  background: var(--surface-raised);
+  overflow: hidden;
+}
+.core-fill {
+  height: 100%;
+  background: var(--action);
+  border-radius: var(--radius-full);
+}
+.stat-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+.stat-item {
+  background: var(--surface-sunken);
+  border-radius: var(--radius);
+  padding: var(--space-2) var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.stat-k {
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+  line-height: var(--leading-tight);
+}
+.stat-v {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-bold);
+  color: var(--text-primary);
+  line-height: var(--leading-tight);
+}
+.badge {
+  font-size: var(--text-xs);
+  font-weight: var(--weight-bold);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-full);
+  background: var(--surface-tint);
+  color: var(--action);
+  line-height: var(--leading-tight);
+}
+.badge.warn {
+  background: var(--surface-warn);
+  color: var(--danger);
+}
+button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visible {
   outline: 2px solid var(--border-strong);
   outline-offset: 2px;
 }
 </style>
 </head>
 <body>
-<main>
+<div class="shell">
   <header>
-    <h1>文生图</h1>
-    <p class="where" id="where"></p>
+    <div class="brand">
+      <h1>文生图</h1>
+      <p class="where" id="where">正在连接本机引擎…</p>
+    </div>
+    <nav class="tabbar">
+      <button class="tab active" data-tab="create" type="button">创作</button>
+      <button class="tab" data-tab="gallery" type="button">画廊</button>
+      <button class="tab" data-tab="perf" type="button">性能</button>
+    </nav>
   </header>
-  <section class="composer">
-    <textarea id="prompt" placeholder="写一句想看什么，比如：黄昏的灯塔" aria-label="提示词"></textarea>
-    <div class="actions">
-      <button class="primary" id="go">出图</button>
-      <button class="quiet" id="again" disabled>再来一张</button>
-      <span class="hint">Ctrl+Enter 也可以</span>
-    </div>
-    <p id="status"></p>
-  </section>
-  <section class="stage">
-    <div class="frame">
-      <span class="idle" id="idle">还没有图</span>
-      <img id="shot" alt="生成的图片">
-    </div>
-    <div class="meter" id="meter" hidden><div class="bar" id="bar"></div></div>
+
+  <div class="banners">
+    <section class="card recovery" id="recoveryCard" hidden>
+      <p class="setup-title" id="recoveryTitle">上次任务已中断</p>
+      <p class="setup-desc" id="recoveryDesc"></p>
+      <div class="row">
+        <button class="quiet" id="recoverSafeBtn" type="button">降档显存并恢复提示词</button>
+        <button class="quiet" id="dismissRecoveryBtn" type="button">知道了</button>
+      </div>
+    </section>
+
+    <section class="card setup" id="setupCard" hidden>
+      <p class="setup-title" id="setupTitle">首次使用需准备 MOSS-Image 模型（约 6.8 GB）</p>
+      <p class="setup-desc" id="setupDesc">支持断点续传，仅下载现代 MOSS-Image 权重，默认按层分片在手机 GPU 上渲染。</p>
+      <div class="meter" id="dlMeter" hidden><div class="bar" id="dlBar"></div></div>
+      <div class="row">
+        <button class="quiet" id="prepareBtn" type="button">下载模型</button>
+        <span class="hint" id="dlText"></span>
+      </div>
+    </section>
+  </div>
+
+  <main class="viewport">
+    <section class="studio" id="paneCreate">
+      <div class="stage-col">
+        <div class="card stage-card">
+          <div class="stage-box" id="stageBox">
+            <div class="frame" id="stageFrame">
+              <div class="ratio-overlay" id="idle">
+                <span class="ratio-tag" id="ratioBox">16:9</span>
+                <p class="ratio-dims" id="ratioDims">1920 × 1088 · 2.09 MP</p>
+              </div>
+              <img id="shot" alt="生成的图片">
+            </div>
+          </div>
+
+          <div class="meter-box" id="meter" hidden>
+            <div class="meter"><div class="bar" id="bar"></div></div>
+            <div class="meter-meta">
+              <span id="meterStep">准备中…</span>
+              <span id="meterEta">预计剩余计算中…</span>
+            </div>
+            <div class="row">
+              <button class="quiet" id="cancelBtn" type="button" hidden>停止生成</button>
+              <span class="hint" id="meterMem"></span>
+            </div>
+          </div>
+
+          <div class="row" id="shotActions" hidden>
+            <button class="quiet" id="toAlbum" type="button">存进相册</button>
+            <button class="quiet" id="shareBtn" type="button">分享</button>
+            <a class="save" id="save" download="at2i.png">保存图片</a>
+          </div>
+          <p id="status"></p>
+        </div>
+      </div>
+
+      <div class="controls-col">
+        <div class="card composer">
+          <div class="section-head">
+            <h2 class="section-title">出图设置</h2>
+            <span class="hint" id="ratioSub">FHD 全高清 · 2.07 MP</span>
+          </div>
+
+          <textarea id="prompt" placeholder="写一句想看什么，比如：黄昏的海边灯塔，电影感逆光" aria-label="提示词"></textarea>
+
+          <div class="group">
+            <span class="group-label">画面比例</span>
+            <div class="chips" id="aspectChips">
+              <button class="chip" data-aspect="1:1" type="button">1:1</button>
+              <button class="chip" data-aspect="4:3" type="button">4:3</button>
+              <button class="chip" data-aspect="3:4" type="button">3:4</button>
+              <button class="chip" data-aspect="16:9" type="button">16:9</button>
+              <button class="chip" data-aspect="9:16" type="button">9:16</button>
+              <button class="chip" data-aspect="3:2" type="button">3:2</button>
+              <button class="chip" data-aspect="2:3" type="button">2:3</button>
+            </div>
+          </div>
+
+          <div class="group">
+            <span class="group-label">目标像素规模</span>
+            <div class="chips" id="tierChips">
+              <button class="chip" data-tier="hd" type="button">1K 高清</button>
+              <button class="chip" data-tier="fhd" type="button">FHD 全高清</button>
+              <button class="chip" data-tier="qhd" type="button">2K 超清</button>
+            </div>
+          </div>
+
+          <div class="group">
+            <span class="group-label">采样步数</span>
+            <div class="chips" id="stepChips">
+              <button class="chip" data-steps="4" type="button">4 步</button>
+              <button class="chip" data-steps="8" type="button">8 步</button>
+              <button class="chip" data-steps="16" type="button">16 步</button>
+              <button class="chip" data-steps="25" type="button">25 步</button>
+            </div>
+          </div>
+
+          <div class="actions">
+            <button class="primary" id="go" type="button">出图</button>
+            <button class="quiet" id="again" type="button" disabled>再来一张</button>
+            <span class="hint" id="specHint">MOSS-Image</span>
+          </div>
+        </div>
+
+        <div class="card" id="settingsPanel">
+          <div class="section-head">
+            <h2 class="section-title">后端引擎设置</h2>
+            <span class="hint" id="modelStatus">正在检查权重…</span>
+          </div>
+
+          <div class="group">
+            <span class="group-label">渲染引擎（ARM GPU 分片加载）</span>
+            <div class="chips" id="backendChips">
+              <button class="chip" data-backend="hybrid" type="button">混合加速（CPU+GPU）</button>
+              <button class="chip" data-backend="Vulkan0-sharded" type="button">GPU 分片</button>
+              <button class="chip" data-backend="Vulkan0" type="button">GPU 全量</button>
+              <button class="chip" data-backend="cpu" type="button">CPU 多核</button>
+            </div>
+            <span class="hint" id="backendHint">按层分片流式加载进 GPU 显存，兼顾速度与低内存安全。</span>
+          </div>
+
+          <div class="group" id="vramGroup">
+            <span class="group-label">分片显存预算（ARM 统一内存 UMA）</span>
+            <div class="chips" id="vramChips">
+              <button class="chip" data-vram="1.5" type="button">1.5 GiB（省内存）</button>
+              <button class="chip" data-vram="2.0" type="button">2.0 GiB（均衡）</button>
+              <button class="chip" data-vram="3.0" type="button">3.0 GiB（更快）</button>
+              <button class="chip" data-vram="max" type="button">最大化（留 1 GB 余量）</button>
+            </div>
+            <span class="hint" id="vramHint">最大化模式会动态保留 1 GB 安全内存，将剩余可用内存全部用于 GPU 分片以压榨性能。</span>
+          </div>
+
+          <div class="group">
+            <span class="group-label">加速策略（缓存 / 单路 / Turbo LoRA）</span>
+            <div class="chips" id="accelChips">
+              <button class="chip" data-accel="taylorseer" type="button">TaylorSeer 预测加速</button>
+              <button class="chip" data-accel="easycache" type="button">EasyCache 缓存</button>
+              <button class="chip" data-accel="standard" type="button">标准 CFG 3.0</button>
+              <button class="chip" data-accel="turbo" type="button">极速单路 CFG 1.0</button>
+            </div>
+            <span class="hint" id="accelHint">EasyCache 跳过冗余 DiT 特征计算，兼顾画质与速度。</span>
+          </div>
+
+          <div class="group">
+            <span class="group-label">局域网节点（可选）</span>
+            <div class="row">
+              <input class="node-input" id="nodeAddr" type="text" placeholder="留空用本机，示例：局域网地址">
+              <button class="quiet" id="discoverBtn" type="button">搜附近</button>
+              <button class="quiet" id="connectBtn" type="button">连接</button>
+              <button class="quiet" id="localBtn" type="button">本机</button>
+            </div>
+            <span class="hint" id="nodeHint"></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="gallery-pane" id="paneGallery" hidden>
+      <div class="card">
+        <div class="section-head">
+          <h2 class="section-title">画廊</h2>
+          <span class="hint" id="galleryCount">点击缩略图全屏查看、存相册或分享</span>
+        </div>
+        <div id="strip"></div>
+        <span class="hint" id="galleryEmpty">还没有历史图片</span>
+      </div>
+    </section>
+
+    <section class="perf-pane" id="panePerf" hidden>
+      <div class="perf-grid">
+        <div class="card">
+          <div class="section-head">
+            <h2 class="section-title">CPU 处理器</h2>
+            <span class="perf-big" id="perfCpuTotal">--%</span>
+          </div>
+          <canvas class="perf-chart" id="cpuChart" width="420" height="64"></canvas>
+          <div class="stat-list">
+            <div class="stat-item"><span class="stat-k">推理进程 CPU</span><span class="stat-v" id="perfCpuProc">0.0%</span></div>
+            <div class="stat-item"><span class="stat-k">采样源</span><span class="stat-v" id="perfCpuSrc">--</span></div>
+          </div>
+          <div class="core-grid" id="cpuCores"></div>
+        </div>
+
+        <div class="card">
+          <div class="section-head">
+            <h2 class="section-title" id="perfGpuTitle">GPU 图形处理器</h2>
+            <span class="perf-big" id="perfGpuTotal">--%</span>
+          </div>
+          <canvas class="perf-chart" id="gpuChart" width="420" height="64"></canvas>
+          <div class="stat-list">
+            <div class="stat-item"><span class="stat-k">当前频率 / 峰值</span><span class="stat-v" id="perfGpuFreq">--</span></div>
+            <div class="stat-item"><span class="stat-k">温度</span><span class="stat-v" id="perfGpuTemp">--</span></div>
+            <div class="stat-item"><span class="stat-k">当前后端</span><span class="stat-v" id="perfGpuBackend">--</span></div>
+            <div class="stat-item"><span class="stat-k">DiT 分片数</span><span class="stat-v" id="perfGpuSegs">0</span></div>
+          </div>
+          <span class="hint" id="perfGpuNote">通过 Qualcomm KGSL 实时读取 Adreno 负载与频率。</span>
+        </div>
+
+        <div class="card">
+          <div class="section-head">
+            <h2 class="section-title">内存压力（ARM 统一内存 UMA）</h2>
+            <span class="badge" id="perfMemBadge">正常</span>
+          </div>
+          <canvas class="perf-chart" id="memChart" width="420" height="64"></canvas>
+          <div class="stat-list">
+            <div class="stat-item"><span class="stat-k">实时可用 / 总量</span><span class="stat-v" id="perfMemAvail">--</span></div>
+            <div class="stat-item"><span class="stat-k">进程常驻 / 峰值 RSS</span><span class="stat-v" id="perfMemRss">--</span></div>
+            <div class="stat-item"><span class="stat-k">页缓存 / Swap 已用</span><span class="stat-v" id="perfMemCache">--</span></div>
+            <div class="stat-item"><span class="stat-k">PSI 压力（some / full）</span><span class="stat-v" id="perfMemPsi">--</span></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section-head">
+            <h2 class="section-title">NPU 神经处理单元</h2>
+            <span class="perf-big" id="perfNpuTotal">--</span>
+          </div>
+          <div class="stat-list">
+            <div class="stat-item"><span class="stat-k">当前频率 / 峰值</span><span class="stat-v" id="perfNpuFreq">--</span></div>
+            <div class="stat-item"><span class="stat-k">架构 / 骨架库</span><span class="stat-v" id="perfNpuArch">--</span></div>
+            <div class="stat-item"><span class="stat-k">整机功耗（电池）</span><span class="stat-v" id="perfNpuPower">--</span></div>
+            <div class="stat-item"><span class="stat-k">整机温度 / 热档</span><span class="stat-v" id="perfNpuTemp">--</span></div>
+            <div class="stat-item"><span class="stat-k">硬件状态</span><span class="stat-v" id="perfNpuState">--</span></div>
+          </div>
+          <span class="hint" id="perfNpuNote">读不到就显示 --，不编数字。</span>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="lightbox" id="lightbox" hidden>
+  <div class="lightbox-stage" id="lightboxStage">
+    <img id="lightboxImg" alt="放大预览">
+  </div>
+  <div class="lightbox-bar">
+    <span class="hint" id="lightboxName"></span>
     <div class="row">
-      <button class="quiet" id="toAlbum">存进相册</button>
-      <a class="save" id="save" download="at2i.png">保存图片</a>
+      <button class="quiet" id="lbAlbumBtn" type="button">存进相册</button>
+      <button class="quiet" id="lbShareBtn" type="button">分享</button>
+      <a class="save" id="lbSaveLink" download="at2i.png">保存图片</a>
+      <button class="quiet" id="lbCloseBtn" type="button">关闭</button>
     </div>
-  </section>
-  <section class="gallery">
-    <h2>最近几张</h2>
-    <div id="strip"></div>
-  </section>
-</main>
+  </div>
+</div>
+
 <script>
 const box = document.getElementById('prompt');
 const go = document.getElementById('go');
@@ -271,12 +889,86 @@ const again = document.getElementById('again');
 const status = document.getElementById('status');
 const shot = document.getElementById('shot');
 const idle = document.getElementById('idle');
+const shotActions = document.getElementById('shotActions');
 const save = document.getElementById('save');
 const album = document.getElementById('toAlbum');
+const shareBtn = document.getElementById('shareBtn');
 const strip = document.getElementById('strip');
+const galleryEmpty = document.getElementById('galleryEmpty');
 const where = document.getElementById('where');
+const specHint = document.getElementById('specHint');
 const meter = document.getElementById('meter');
 const bar = document.getElementById('bar');
+const meterStep = document.getElementById('meterStep');
+const meterEta = document.getElementById('meterEta');
+const meterMem = document.getElementById('meterMem');
+const cancelBtn = document.getElementById('cancelBtn');
+const stageBox = document.getElementById('stageBox');
+const stageFrame = document.getElementById('stageFrame');
+const ratioBox = document.getElementById('ratioBox');
+const ratioDims = document.getElementById('ratioDims');
+const ratioSub = document.getElementById('ratioSub');
+const paneCreate = document.getElementById('paneCreate');
+const paneGallery = document.getElementById('paneGallery');
+const panePerf = document.getElementById('panePerf');
+const vramHint = document.getElementById('vramHint');
+const perfCpuTotal = document.getElementById('perfCpuTotal');
+const cpuChart = document.getElementById('cpuChart');
+const perfCpuProc = document.getElementById('perfCpuProc');
+const perfCpuSrc = document.getElementById('perfCpuSrc');
+const cpuCores = document.getElementById('cpuCores');
+const perfGpuTitle = document.getElementById('perfGpuTitle');
+const perfGpuTotal = document.getElementById('perfGpuTotal');
+const gpuChart = document.getElementById('gpuChart');
+const perfGpuFreq = document.getElementById('perfGpuFreq');
+const perfGpuTemp = document.getElementById('perfGpuTemp');
+const perfGpuBackend = document.getElementById('perfGpuBackend');
+const perfGpuSegs = document.getElementById('perfGpuSegs');
+const perfGpuNote = document.getElementById('perfGpuNote');
+const perfMemBadge = document.getElementById('perfMemBadge');
+const memChart = document.getElementById('memChart');
+const perfMemAvail = document.getElementById('perfMemAvail');
+const perfMemRss = document.getElementById('perfMemRss');
+const perfMemCache = document.getElementById('perfMemCache');
+const perfMemPsi = document.getElementById('perfMemPsi');
+const perfNpuTotal = document.getElementById('perfNpuTotal');
+const perfNpuFreq = document.getElementById('perfNpuFreq');
+const perfNpuArch = document.getElementById('perfNpuArch');
+const perfNpuPower = document.getElementById('perfNpuPower');
+const perfNpuTemp = document.getElementById('perfNpuTemp');
+const perfNpuState = document.getElementById('perfNpuState');
+const perfNpuNote = document.getElementById('perfNpuNote');
+const setupCard = document.getElementById('setupCard');
+const setupTitle = document.getElementById('setupTitle');
+const prepareBtn = document.getElementById('prepareBtn');
+const dlMeter = document.getElementById('dlMeter');
+const dlBar = document.getElementById('dlBar');
+const dlText = document.getElementById('dlText');
+const vramGroup = document.getElementById('vramGroup');
+const backendHint = document.getElementById('backendHint');
+const accelHint = document.getElementById('accelHint');
+const modelStatus = document.getElementById('modelStatus');
+const nodeAddr = document.getElementById('nodeAddr');
+const nodeHint = document.getElementById('nodeHint');
+const discoverBtn = document.getElementById('discoverBtn');
+const connectBtn = document.getElementById('connectBtn');
+const localBtn = document.getElementById('localBtn');
+const recoveryCard = document.getElementById('recoveryCard');
+const recoveryTitle = document.getElementById('recoveryTitle');
+const recoveryDesc = document.getElementById('recoveryDesc');
+const recoverSafeBtn = document.getElementById('recoverSafeBtn');
+const dismissRecoveryBtn = document.getElementById('dismissRecoveryBtn');
+const lightbox = document.getElementById('lightbox');
+const lightboxStage = document.getElementById('lightboxStage');
+const lightboxImg = document.getElementById('lightboxImg');
+const lightboxName = document.getElementById('lightboxName');
+const lbAlbumBtn = document.getElementById('lbAlbumBtn');
+const lbShareBtn = document.getElementById('lbShareBtn');
+const lbSaveLink = document.getElementById('lbSaveLink');
+const lbCloseBtn = document.getElementById('lbCloseBtn');
+
+let currentState = { aspect: '16:9', tier: 'hd', stepCount: 4, width: 1024, height: 576, accel: 'taylorseer', eta_seconds: 0, last_job: null };
+let activeLightboxUrl = '';
 
 function token() { return localStorage.getItem('at2i-token') || ''; }
 
@@ -285,32 +977,479 @@ function say(text, bad) {
   status.className = bad ? 'error' : '';
 }
 
+function fmtDuration(totalSec) {
+  const s = Math.max(0, Math.round(totalSec || 0));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  if (m <= 0) { return rem + ' \u79d2'; }
+  return m + ' \u5206 ' + rem + ' \u79d2';
+}
+
+let currentTab = 'create';
+
+function switchTab(name) {
+  currentTab = name;
+  paneCreate.hidden = name !== 'create';
+  paneGallery.hidden = name !== 'gallery';
+  panePerf.hidden = name !== 'perf';
+  const tabs = document.querySelectorAll('nav.tabbar .tab');
+  for (const t of tabs) {
+    t.classList.toggle('active', t.getAttribute('data-tab') === name);
+  }
+  if (name === 'gallery') {
+    refreshStrip();
+  } else if (name === 'perf') {
+    pollTelemetry();
+    resetTelemetryTimer();
+  } else {
+    requestAnimationFrame(fitPreviewFrame);
+    resetTelemetryTimer();
+  }
+}
+
+function setActive(containerId, attr, value) {
+  const buttons = document.querySelectorAll('#' + containerId + ' .chip');
+  for (const btn of buttons) {
+    btn.classList.toggle('active', btn.getAttribute(attr) === String(value));
+  }
+}
+
+const BACKEND_HINTS = {
+  'hybrid': '异构加速：Oryon CPU 跑 Q4_K DiT（更快且稳）+ Adreno GPU 跑 FLUX.2 VAE 解码。',
+  'Vulkan0-sharded': '按层分片流式加载进 GPU 显存，兼顾速度与低内存安全。',
+  'Vulkan0': '全量权重驻留 GPU 显存，需设备空闲内存充裕。',
+  'cpu': '多核 CPU 同步渲染，GPU 异常时也会自动回退到此模式。'
+};
+
+const ACCEL_HINTS = {
+  'taylorseer': 'TaylorSeer 泰勒展开预测跳层（6 步起效），高步数可省约 50% DiT 计算且保持 CFG 3.0 清晰度。',
+  'easycache': 'EasyCache 跳过冗余 DiT 特征计算（6 步起效），兼顾画质与速度。',
+  'standard': '标准 CFG 3.0 双路引导，提示词还原度最高但耗时翻倍。',
+  'turbo': '极速单路 CFG 1.0（约 2 倍提速）；需配合 MOSS Turbo LoRA 避免画面偏雾。'
+};
+
+const TIER_PIXELS = {
+  'hd': 1048576,
+  'fhd': 2073600,
+  'qhd': 3686400
+};
+
+const TIER_LABELS = {
+  'hd': '1K 高清 · 1.05 MP',
+  'fhd': 'FHD 全高清 · 2.07 MP',
+  'qhd': '2K 超清 · 3.69 MP'
+};
+
+function computeDims(aspect, tier) {
+  const parts = String(aspect || '16:9').split(':');
+  const rw = parseInt(parts[0], 10) || 1;
+  const rh = parseInt(parts[1], 10) || 1;
+  const target = TIER_PIXELS[tier] || 2073600;
+  const w = Math.max(256, Math.min(2560, Math.round(Math.sqrt(target * rw / rh) / 64) * 64));
+  const h = Math.max(256, Math.min(2560, Math.round(Math.sqrt(target * rh / rw) / 64) * 64));
+  return { w: w, h: h };
+}
+
+function fitPreviewFrame() {
+  const dims = computeDims(currentState.aspect, currentState.tier);
+  const pad = 16;
+  const availW = Math.max(120, stageBox.clientWidth - pad);
+  const availH = Math.max(120, stageBox.clientHeight - pad);
+  const scale = Math.min(availW / dims.w, availH / dims.h);
+  const boxW = Math.max(64, Math.floor(dims.w * scale));
+  const boxH = Math.max(64, Math.floor(dims.h * scale));
+  stageFrame.style.width = boxW + 'px';
+  stageFrame.style.height = boxH + 'px';
+}
+
+function showRatioPreview(resetImage) {
+  const dims = computeDims(currentState.aspect, currentState.tier);
+  currentState.width = dims.w;
+  currentState.height = dims.h;
+  ratioBox.textContent = currentState.aspect;
+  const mp = ((dims.w * dims.h) / 1000000).toFixed(2);
+  ratioDims.textContent = dims.w + ' \u00d7 ' + dims.h + ' \u00b7 ' + mp + ' MP';
+  ratioSub.textContent = TIER_LABELS[currentState.tier] || TIER_LABELS['fhd'];
+  if (resetImage) {
+    shot.style.display = 'none';
+    idle.hidden = false;
+    shotActions.hidden = true;
+    stageFrame.classList.remove('has-image');
+  }
+  fitPreviewFrame();
+}
+
+let watcher = null;
+let clockTicker = null;
+let dlWatcher = null;
+let telemetryTimer = null;
+let reconnectTimer = null;
+let wasRunning = false;
+let inFlightGenerate = false;
+let idleStrikes = 0;
+let liveProgress = { running: false, done: 0, totalSteps: 1, elapsed: 0, eta: 0, stepAvg: 0, syncedAt: 0, memLine: '' };
+const histCpu = [];
+const histGpu = [];
+const histMem = [];
+
+function pushHist(arr, val) {
+  arr.push(Math.max(0, Math.min(100, Number(val) || 0)));
+  if (arr.length > 60) { arr.shift(); }
+}
+
+function drawSparkline(canvas, samples) {
+  if (!canvas || !canvas.getContext) { return; }
+  const ctx = canvas.getContext('2d');
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  const styles = getComputedStyle(document.documentElement);
+  const lineCol = styles.getPropertyValue('--action').trim();
+  const fillCol = styles.getPropertyValue('--surface-tint').trim();
+  const gridCol = styles.getPropertyValue('--border-subtle').trim();
+  ctx.strokeStyle = gridCol;
+  ctx.lineWidth = 1;
+  for (let g = 1; g < 4; g++) {
+    const gy = Math.round((h * g) / 4);
+    ctx.beginPath();
+    ctx.moveTo(0, gy);
+    ctx.lineTo(w, gy);
+    ctx.stroke();
+  }
+  if (!samples.length) { return; }
+  const stepX = w / 59;
+  const startIdx = Math.max(0, 60 - samples.length);
+  ctx.beginPath();
+  for (let i = 0; i < samples.length; i++) {
+    const x = (startIdx + i) * stepX;
+    const y = h - (samples[i] / 100) * (h - 4) - 2;
+    if (i === 0) { ctx.moveTo(x, y); } else { ctx.lineTo(x, y); }
+  }
+  ctx.strokeStyle = lineCol;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.lineTo(w, h);
+  ctx.lineTo(startIdx * stepX, h);
+  ctx.closePath();
+  ctx.fillStyle = fillCol;
+  ctx.globalAlpha = 0.45;
+  ctx.fill();
+  ctx.globalAlpha = 1;
+}
+
+function updateTopBar(freeMb, totalMb) {
+  const backendLabel = currentState.backend_label || currentState.backend || '';
+  const isMax = currentState.vram_mode === 'max';
+  const vramTag = currentState.backend === 'Vulkan0-sharded' && currentState.vram_gib
+    ? (isMax ? ' \u6700\u5927\u5316 ' + currentState.vram_gib + 'G' : ' ' + currentState.vram_gib + 'G')
+    : '';
+  const f = typeof freeMb === 'number' && freeMb > 0 ? freeMb : (currentState.free_mb || 0);
+  const t = typeof totalMb === 'number' && totalMb > 0 ? totalMb : (currentState.total_mb || 0);
+  let freeTag = '';
+  if (f > 0 && t > 0) {
+    freeTag = ' \u00b7 \u53ef\u7528 ' + (f / 1024).toFixed(2) + ' / ' + (t / 1024).toFixed(2) + ' GB';
+  } else if (f > 0) {
+    freeTag = ' \u00b7 \u53ef\u7528 ' + (f / 1024).toFixed(2) + ' GB';
+  }
+  where.textContent = backendLabel + vramTag + freeTag;
+}
+
+function renderProgressClock() {
+  if (!liveProgress.running) { return; }
+  const drift = liveProgress.syncedAt > 0 ? Math.max(0, Math.floor((Date.now() - liveProgress.syncedAt) / 1000)) : 0;
+  const shownElapsed = liveProgress.elapsed + drift;
+  const shownEta = liveProgress.eta > 0 ? Math.max(1, liveProgress.eta - drift) : 0;
+  const total = liveProgress.totalSteps || 1;
+  const done = liveProgress.done || 0;
+  meterStep.textContent = '\u7b2c ' + Math.min(done + 1, total) + '/' + total + ' \u6b65 \u00b7 \u5df2\u7528 ' + fmtDuration(shownElapsed)
+      + (liveProgress.stepAvg > 0 ? ' \u00b7 \u5747\u901f ' + liveProgress.stepAvg + 's/\u6b65' : '');
+  meterEta.textContent = shownEta > 0 ? '\u9884\u8ba1\u5269\u4f59 ' + fmtDuration(shownEta) : '\u5373\u5c06\u5b8c\u6210';
+  if (liveProgress.memLine) {
+    meterMem.textContent = liveProgress.memLine;
+  }
+  say('\u6b63\u5728\u6e32\u67d3\uff1a' + meterStep.textContent + '\uff0c' + meterEta.textContent);
+}
+
+function ensureProgressPolling(active) {
+  if (active && !watcher) {
+    watcher = setInterval(watchProgress, 1000);
+  } else if (!active && watcher) {
+    clearInterval(watcher);
+    watcher = null;
+  }
+  if (active && !clockTicker) {
+    clockTicker = setInterval(renderProgressClock, 1000);
+  } else if (!active && clockTicker) {
+    clearInterval(clockTicker);
+    clockTicker = null;
+  }
+}
+
+function resetTelemetryTimer() {
+  if (telemetryTimer) {
+    clearInterval(telemetryTimer);
+    telemetryTimer = null;
+  }
+  const intervalMs = currentTab === 'perf' ? 1000 : 2000;
+  telemetryTimer = setInterval(pollTelemetry, intervalMs);
+}
+
+const PRESSURE_LABELS = {
+  'normal': '\u6b63\u5e38',
+  'moderate': '\u4e2d\u7b49',
+  'high': '\u504f\u9ad8',
+  'danger': '\u5371\u9669'
+};
+
+async function pollTelemetry() {
+  if (document.hidden) { return; }
+  try {
+    const answer = await fetch('/telemetry', { headers: { 'Authorization': 'Bearer ' + token() } });
+    if (!answer.ok) { return; }
+    const d = await answer.json();
+    if (d.mem && d.mem.avail_mb > 0) {
+      currentState.free_mb = d.mem.avail_mb;
+      if (d.mem.total_mb > 0) { currentState.total_mb = d.mem.total_mb; }
+      updateTopBar(d.mem.avail_mb, d.mem.total_mb);
+    }
+    if (d.cpu) {
+      pushHist(histCpu, d.cpu.total_pct);
+      perfCpuTotal.textContent = d.cpu.total_pct + '%';
+      perfCpuProc.textContent = Number(d.cpu.proc_pct || 0).toFixed(1) + '%';
+      perfCpuSrc.textContent = d.cpu.source === 'proc_stat' ? '/proc/stat \u5b9e\u65f6\u65f6\u949f' : 'cpufreq \u9891\u7387\u5360\u6bd4';
+      const list = d.cpu.per_core || [];
+      let html = '';
+      for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        const mhz = c.cur_mhz > 0 ? c.cur_mhz + ' MHz' : '--';
+        html += '<div class="core-tile"><div class="core-head"><span>CPU ' + c.id + '</span><span>' + c.pct + '%</span></div>'
+            + '<div class="core-bar"><div class="core-fill" style="width:' + c.pct + '%"></div></div>'
+            + '<span class="hint">' + mhz + '</span></div>';
+      }
+      cpuCores.innerHTML = html;
+      if (currentTab === 'perf') { drawSparkline(cpuChart, histCpu); }
+    }
+    if (d.gpu) {
+      perfGpuTitle.textContent = 'GPU \u00b7 ' + (d.gpu.model || 'Adreno');
+      const phaseNames = {
+        'idle': '\u7a7a\u95f2',
+        'loading': '\u52a0\u8f7d\u5206\u7247',
+        'text_encode': '\u6587\u672c\u7f16\u7801 (CPU)',
+        'diffusion': 'Vulkan DiT \u6269\u6563',
+        'vae_decode': 'Vulkan VAE \u89e3\u7801'
+      };
+      const loadVal = Number(d.gpu.load_pct);
+      pushHist(histGpu, loadVal >= 0 ? loadVal : 0);
+      perfGpuTotal.textContent = loadVal >= 0 ? loadVal + '%' : '--';
+      perfGpuFreq.textContent = d.gpu.cur_mhz > 0
+        ? d.gpu.cur_mhz + (d.gpu.max_mhz > 0 ? ' / ' + d.gpu.max_mhz : '') + ' MHz'
+        : (phaseNames[d.gpu.phase] || '\u7a7a\u95f2');
+      perfGpuTemp.textContent = d.gpu.temp_c > 0 ? Number(d.gpu.temp_c).toFixed(1) + ' \u2103' : '--';
+      perfGpuBackend.textContent = d.gpu.backend || currentState.backend_label || '--';
+      perfGpuSegs.textContent = String(d.gpu.segments || 0);
+      perfGpuNote.textContent = d.gpu.source === 'kgsl'
+        ? 'Qualcomm KGSL \u5b9e\u65f6\u786c\u4ef6\u8ba1\u6570\u5668\u3002'
+        : (d.gpu.source === 'unavailable'
+          ? 'kgsl \u5bf9 app \u4e0d\u53ef\u8bfb\uff0c\u52a0\u8f7d\u7387\u663e\u793a --\u3002'
+          : 'Vulkan \u63a8\u7406\u6d3b\u8dc3\u5ea6\u8ffd\u8e2a\uff08\u5f53\u524d\u9636\u6bb5\uff1a' + (phaseNames[d.gpu.phase] || '\u7a7a\u95f2') + '\uff09\u3002');
+      if (currentTab === 'perf') { drawSparkline(gpuChart, histGpu); }
+    }
+    if (d.mem) {
+      pushHist(histMem, d.mem.used_pct);
+      const p = d.mem.pressure || 'normal';
+      perfMemBadge.textContent = (PRESSURE_LABELS[p] || '\u6b63\u5e38') + ' \u00b7 ' + d.mem.used_pct + '%';
+      perfMemBadge.className = 'badge' + (p === 'high' || p === 'danger' ? ' warn' : '');
+      perfMemAvail.textContent = (d.mem.avail_mb / 1024).toFixed(2) + ' / ' + (d.mem.total_mb / 1024).toFixed(2) + ' GB';
+      perfMemRss.textContent = (d.mem.rss_mb / 1024).toFixed(2) + ' / ' + (d.mem.peak_rss_mb / 1024).toFixed(2) + ' GB';
+      perfMemCache.textContent = (d.mem.cached_mb / 1024).toFixed(2) + ' / ' + (d.mem.swap_used_mb / 1024).toFixed(2) + ' GB';
+      perfMemPsi.textContent = Number(d.mem.psi_some || 0).toFixed(2) + ' / ' + Number(d.mem.psi_full || 0).toFixed(2);
+      if (currentTab === 'perf') { drawSparkline(memChart, histMem); }
+    }
+    if (d.npu) {
+      const npuLoad = Number(d.npu.load_pct);
+      perfNpuTotal.textContent = npuLoad >= 0 ? npuLoad + '%' : '--';
+      perfNpuFreq.textContent = d.npu.cur_mhz > 0
+        ? d.npu.cur_mhz + (d.npu.max_mhz > 0 ? ' / ' + d.npu.max_mhz : '') + ' MHz'
+        : '--';
+      perfNpuArch.textContent = (d.npu.arch || '--') + (d.npu.skel ? ' · ' + d.npu.skel : '');
+      perfNpuPower.textContent = d.battery && d.battery.power_mw > 0
+        ? (d.battery.power_mw / 1000).toFixed(2) + ' W · ' + d.battery.current_ma + ' mA'
+        : '--';
+      const heat = [];
+      if (d.battery && d.battery.temp_c > 0) { heat.push(Number(d.battery.temp_c).toFixed(1) + ' ℃ 电池'); }
+      if (d.thermal && d.thermal.status >= 0) { heat.push('热档 ' + d.thermal.status); }
+      perfNpuTemp.textContent = heat.length ? heat.join(' · ') : '--';
+      perfNpuState.textContent = d.npu.status || '--';
+      perfNpuNote.textContent = d.npu.source === 'devfreq'
+        ? '来自 devfreq 实时读数。'
+        : 'HTP 架构与骨架库取自厂商文件；SELinux 不许 app 读 devfreq/kgsl，负载与频率需 QNN 运行时自报。';
+    }
+  } catch (error) { }
+}
+
+function ensureDownloadPolling(active) {
+  if (active && !dlWatcher) {
+    dlWatcher = setInterval(fetchSettings, 2000);
+  } else if (!active && dlWatcher) {
+    clearInterval(dlWatcher);
+    dlWatcher = null;
+  }
+}
+
+function applySettings(data) {
+  if (!data) { return; }
+  currentState = Object.assign(currentState, data);
+  updateTopBar(data.free_mb, data.total_mb);
+  const etaTag = data.eta_seconds > 0 ? ' \u00b7 \u9884\u8ba1 ' + fmtDuration(data.eta_seconds) : '';
+  specHint.textContent = (data.quality_label || data.label || 'MOSS-Image') + etaTag;
+
+  if (data.backend) {
+    setActive('backendChips', 'data-backend', data.backend);
+    vramGroup.hidden = data.backend !== 'Vulkan0-sharded';
+    backendHint.textContent = BACKEND_HINTS[data.backend] || '';
+  }
+  if (data.accel) {
+    setActive('accelChips', 'data-accel', data.accel);
+    accelHint.textContent = ACCEL_HINTS[data.accel] || '';
+  }
+  if (data.aspect) { setActive('aspectChips', 'data-aspect', data.aspect); }
+  if (data.tier) { setActive('tierChips', 'data-tier', data.tier); }
+  if (data.steps) { setActive('stepChips', 'data-steps', data.steps); }
+  if (data.vram_mode || data.vram_gib) {
+    setActive('vramChips', 'data-vram', data.vram_mode || data.vram_gib);
+    if (data.vram_mode === 'max' && data.vram_gib) {
+      vramHint.textContent = '\u5f53\u524d\u6700\u5927\u5316\u9884\u7b97\uff1a' + data.vram_gib + ' GiB\uff08\u4fdd\u7559 1.0 GB \u5b89\u5168\u5185\u5b58\uff0c\u5176\u4f59\u5168\u90e8\u7528\u4e8e GPU \u5206\u7247\uff09\u3002';
+    } else {
+      vramHint.textContent = 'ARM \u82af\u7247\u4e3a\u7edf\u4e00\u5185\u5b58\u67b6\u6784\uff08CPU \u4e0e GPU \u5171\u4eab\u7269\u7406\u5185\u5b58\uff09\uff0c\u8fdb\u7a0b\u5e38\u9a7b RSS \u53cd\u6620\u5b9e\u9645\u5360\u7528\u3002';
+    }
+  }
+  showRatioPreview(false);
+
+  if (data.ready === true && !data.downloading) {
+    setupCard.hidden = true;
+    ensureDownloadPolling(false);
+    const loraNote = data.turbo_lora ? ' \u00b7 Turbo LoRA: ' + data.turbo_lora : '';
+    modelStatus.textContent = 'MOSS-Image \u5df2\u5c31\u7eea' + loraNote;
+  } else if (data.downloading === true) {
+    setupCard.hidden = false;
+    ensureDownloadPolling(true);
+    prepareBtn.disabled = true;
+    dlMeter.hidden = false;
+    dlBar.style.width = (data.download_percent || 0) + '%';
+    dlText.textContent = data.download_text || '\u6b63\u5728\u4e0b\u8f7d\u2026';
+    setupTitle.textContent = '\u6b63\u5728\u51c6\u5907\u6a21\u578b\uff08\u652f\u6301\u65ad\u70b9\u7eed\u4f20\uff09';
+    modelStatus.textContent = dlText.textContent;
+  } else if (data.ready === false) {
+    setupCard.hidden = false;
+    ensureDownloadPolling(false);
+    prepareBtn.disabled = false;
+    dlMeter.hidden = true;
+    const failed = data.download_text && data.download_text.indexOf('\u5931\u8d25') >= 0;
+    prepareBtn.textContent = failed ? '\u7ee7\u7eed / \u91cd\u8bd5\u4e0b\u8f7d' : '\u4e0b\u8f7d\u6a21\u578b';
+    dlText.textContent = failed ? data.download_text : (data.missing ? '\u7f3a\u5c11\uff1a' + data.missing : '');
+    setupTitle.textContent = '\u9996\u6b21\u4f7f\u7528\u9700\u51c6\u5907 MOSS-Image \u6a21\u578b\uff08\u7ea6 6.8 GB\uff09';
+    modelStatus.textContent = '\u6a21\u578b\u5c1a\u672a\u4e0b\u8f7d';
+  }
+
+  const job = data.last_job;
+  if (job && (job.status === 'interrupted' || job.status === 'oom_guard')) {
+    recoveryCard.hidden = false;
+    recoveryTitle.textContent = job.status === 'oom_guard'
+      ? '\u5df2\u89e6\u53d1\u9632\u5d29\u6e83\u5185\u5b58\u4fdd\u62a4'
+      : '\u68c0\u6d4b\u5230\u4e0a\u6b21\u6e32\u67d3\u610f\u5916\u4e2d\u65ad';
+    recoveryDesc.textContent = (job.note || '') + (job.prompt ? '\uff08\u63d0\u793a\u8bcd\uff1a' + job.prompt + '\uff09' : '');
+  } else {
+    recoveryCard.hidden = true;
+  }
+}
+
+async function fetchSettings() {
+  try {
+    const answer = await fetch('/settings', { headers: { 'Authorization': 'Bearer ' + token() } });
+    if (!answer.ok) { return; }
+    applySettings(await answer.json());
+  } catch (error) { }
+}
+
+async function postSettings(patch) {
+  try {
+    const answer = await fetch('/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token() },
+      body: JSON.stringify(patch)
+    });
+    if (answer.ok) {
+      applySettings(await answer.json());
+    }
+  } catch (error) { }
+}
+
+function startReconnect() {
+  if (reconnectTimer) { return; }
+  say('\u8fde\u63a5\u5df2\u4e2d\u65ad\uff08\u8bbe\u5907\u53ef\u80fd\u6b63\u5728\u91cd\u542f\u6216\u5207\u5165\u540e\u53f0\uff09\uff0c\u6b63\u5728\u81ea\u52a8\u91cd\u8fde\u2026', true);
+  reconnectTimer = setInterval(async function () {
+    try {
+      const res = await fetch('/health');
+      if (res.ok) {
+        clearInterval(reconnectTimer);
+        reconnectTimer = null;
+        say('\u5df2\u91cd\u65b0\u8fde\u4e0a\u8bbe\u5907');
+        fetchSettings();
+        refreshStrip();
+      }
+    } catch (e) { }
+  }, 3000);
+}
+
+async function fetchBase64(url) {
+  const res = await fetch(url, { headers: { 'Authorization': 'Bearer ' + token() } });
+  const blob = await res.blob();
+  return await new Promise(function (resolve) {
+    const reader = new FileReader();
+    reader.onloadend = function () {
+      const result = String(reader.result || '');
+      const idx = result.indexOf(',');
+      resolve(idx >= 0 ? result.slice(idx + 1) : '');
+    };
+    reader.readAsDataURL(blob);
+  });
+}
+
+function openLightbox(url, name) {
+  activeLightboxUrl = url;
+  lightboxImg.src = url;
+  lightboxName.textContent = name || '';
+  lbSaveLink.href = url;
+  lbSaveLink.download = name || 'at2i.png';
+  lbSaveLink.style.display = 'inline-block';
+  lightbox.hidden = false;
+}
+
+function closeLightbox() {
+  lightbox.hidden = true;
+  activeLightboxUrl = '';
+}
+
 async function refreshStrip() {
   try {
     const answer = await fetch('/gallery', { headers: { 'Authorization': 'Bearer ' + token() } });
     if (!answer.ok) { return; }
     const data = await answer.json();
+    const list = Array.isArray(data) ? data : (data.items || []);
     strip.innerHTML = '';
-    for (const item of data.items || []) {
+    galleryEmpty.hidden = list.length > 0;
+    for (const item of list) {
       const image = document.createElement('img');
-      image.src = '/gallery/' + item.name;
+      const url = '/gallery/' + item.name;
+      image.src = url;
       image.alt = item.prompt || item.name;
       image.title = item.prompt || item.name;
       image.addEventListener('click', function () {
-        shot.src = image.src;
-        shot.style.display = 'block';
-        idle.style.display = 'none';
+        openLightbox(url, item.name);
       });
       strip.appendChild(image);
     }
   } catch (error) { }
-}
-
-let watcher = null;
-
-function showSettings(data) {
-  if (!data) { return; }
-  where.textContent = location.host + ' \u00b7 ' + data.model + ' \u00b7 ' + data.label;
 }
 
 async function watchProgress() {
@@ -318,17 +1457,53 @@ async function watchProgress() {
     const answer = await fetch('/progress', { headers: { 'Authorization': 'Bearer ' + token() } });
     if (!answer.ok) { return; }
     const data = await answer.json();
-    showSettings(data);
+    applySettings(data);
     if (data.running) {
+      idleStrikes = 0;
+      wasRunning = true;
+      go.disabled = true;
+      again.disabled = true;
+      cancelBtn.hidden = false;
+      ensureProgressPolling(true);
       const done = data.done || 0;
       const total = data.steps || 1;
       const elapsed = data.elapsed || 0;
-      const minutes = Math.floor(elapsed / 60);
-      const seconds = elapsed % 60;
+      const eta = data.eta_seconds || 0;
       meter.hidden = false;
-      bar.style.width = Math.round(Math.min(done + 1, total) / total * 100) + '%';
-      say('\u51fa\u56fe\u4e2d\uff1a\u7b2c ' + Math.min(done + 1, total) + '/' + total
-          + ' \u6b65\uff0c\u5df2\u7528 ' + minutes + ' \u5206 ' + seconds + ' \u79d2');
+      const pct = Math.min(99, Math.round((done / total) * 100));
+      bar.style.width = Math.max(5, pct) + '%';
+      const rssTag = data.rss_mb > 0 ? '\u8fdb\u7a0b\u5e38\u9a7b ' + (data.rss_mb / 1024).toFixed(2) + ' GB' : '';
+      const peakTag = data.peak_rss_mb > 0 ? '\uff08\u5cf0\u503c ' + (data.peak_rss_mb / 1024).toFixed(2) + ' GB\uff09' : '';
+      const actTag = data.actual_backend ? ' \u00b7 ' + data.actual_backend : '';
+      const freeTag = data.free_mb > 0 ? ' \u00b7 \u7cfb\u7edf\u5269\u4f59 ' + (data.free_mb / 1024).toFixed(2) + ' GB' : '';
+      liveProgress.running = true;
+      liveProgress.done = done;
+      liveProgress.totalSteps = total;
+      liveProgress.elapsed = Math.max(elapsed, liveProgress.running ? liveProgress.elapsed : 0);
+      liveProgress.eta = eta;
+      liveProgress.stepAvg = data.step_avg_s || 0;
+      liveProgress.syncedAt = Date.now();
+      liveProgress.memLine = (rssTag + peakTag + actTag + freeTag).trim();
+      renderProgressClock();
+    } else if (wasRunning && !inFlightGenerate) {
+      idleStrikes++;
+      if (idleStrikes < 2) { return; }
+      idleStrikes = 0;
+      wasRunning = false;
+      liveProgress.running = false;
+      ensureProgressPolling(false);
+      go.disabled = false;
+      again.disabled = false;
+      cancelBtn.hidden = true;
+      cancelBtn.disabled = false;
+      meter.hidden = true;
+      refreshStrip();
+      fetchSettings();
+      if (data.last_job && data.last_job.status === 'cancelled') {
+        say('\u4efb\u52a1\u5df2\u624b\u52a8\u505c\u6b62');
+      } else if (data.last_job && data.last_job.status === 'done') {
+        say('\u540e\u53f0\u4efb\u52a1\u5df2\u5b8c\u6210\uff0c\u53ef\u5728\u753b\u5eca\u67e5\u770b\u6210\u56fe');
+      }
     }
   } catch (error) { }
 }
@@ -339,46 +1514,193 @@ async function run() {
   go.disabled = true;
   again.disabled = true;
   save.style.display = 'none';
-  shot.style.display = 'none';
-  idle.style.display = 'block';
+  showRatioPreview(true);
   meter.hidden = false;
-  bar.style.width = '0';
-  say('\u8bbe\u5907\u6b63\u5728\u51fa\u56fe\uff0c\u8fd9\u53f0\u673a\u5668\u5927\u7ea6\u8981\u4e00\u5206\u949f\u2026');
+  cancelBtn.hidden = false;
+  cancelBtn.disabled = false;
+  bar.style.width = '4%';
   const started = Date.now();
-  watcher = setInterval(watchProgress, 2000);
+  liveProgress = {
+    running: true,
+    done: 0,
+    totalSteps: currentState.steps || currentState.stepCount || 4,
+    elapsed: 0,
+    eta: currentState.eta_seconds || 0,
+    stepAvg: 0,
+    syncedAt: started,
+    memLine: ''
+  };
+  idleStrikes = 0;
+  inFlightGenerate = true;
+  wasRunning = true;
+  renderProgressClock();
+  ensureProgressPolling(true);
   try {
     const answer = await fetch('/v1/images/generations', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token() },
       body: JSON.stringify({ prompt: prompt, seed: Math.floor(Math.random() * 100000) })
     });
-    if (!answer.ok) { say('\u8bbe\u5907\u62d2\u7edd\u4e86\u8fd9\u6b21\u8bf7\u6c42\uff1a' + answer.status, true); return; }
+    if (!answer.ok) {
+      let detail = String(answer.status);
+      try {
+        const body = await answer.json();
+        if (body && body.error) { detail = body.error; }
+      } catch (e) { }
+      say('\u672c\u6b21\u51fa\u56fe\u672a\u6267\u884c\uff1a' + detail, true);
+      fetchSettings();
+      return;
+    }
     const data = await answer.json();
     const encoded = data.data && data.data[0] && data.data[0].b64_json;
     if (!encoded) { say('\u8bbe\u5907\u6ca1\u6709\u8fd4\u56de\u56fe\u7247', true); return; }
     shot.src = 'data:image/png;base64,' + encoded;
     shot.style.display = 'block';
-    idle.style.display = 'none';
+    idle.hidden = true;
+    shotActions.hidden = false;
+    stageFrame.classList.add('has-image');
     save.href = shot.src;
     save.style.display = 'inline-block';
     bar.style.width = '100%';
-    say('\u597d\u4e86\uff0c\u7528\u65f6 ' + Math.round((Date.now() - started) / 1000) + ' \u79d2');
+    meterStep.textContent = '\u5df2\u5b8c\u6210';
+    meterEta.textContent = '\u7528\u65f6 ' + fmtDuration((Date.now() - started) / 1000);
+    const extra = (data.backend ? ' \u00b7 ' + data.backend : '')
+        + (data.segments > 1 ? ' \u00b7 ' + data.segments + ' \u5206\u7247' : '')
+        + (data.peak_rss_mb > 0 ? ' \u00b7 \u5cf0\u503c ' + (data.peak_rss_mb / 1024).toFixed(2) + ' GB' : '');
+    say('\u597d\u4e86\uff0c\u7528\u65f6 ' + fmtDuration((Date.now() - started) / 1000) + extra);
     refreshStrip();
+    fetchSettings();
   } catch (error) {
-    say('\u8fde\u4e0d\u4e0a\u8bbe\u5907\uff1a' + error.message, true);
+    startReconnect();
   } finally {
+    inFlightGenerate = false;
+    wasRunning = false;
+    liveProgress.running = false;
+    idleStrikes = 0;
     go.disabled = false;
     again.disabled = false;
-    if (watcher) { clearInterval(watcher); watcher = null; }
-    setTimeout(function () { meter.hidden = true; }, 600);
+    cancelBtn.hidden = true;
+    cancelBtn.disabled = false;
+    ensureProgressPolling(false);
+    setTimeout(function () { meter.hidden = true; }, 1200);
   }
 }
 
+cancelBtn.addEventListener('click', async function () {
+  cancelBtn.disabled = true;
+  say('\u6b63\u5728\u505c\u6b62\u5f53\u524d\u6e32\u67d3\u4efb\u52a1\u2026');
+  try {
+    await fetch('/cancel', { method: 'POST', headers: { 'Authorization': 'Bearer ' + token() } });
+  } catch (e) { }
+});
+
+document.addEventListener('visibilitychange', function () {
+  if (!document.hidden) {
+    watchProgress();
+  }
+});
+
+document.querySelector('nav.tabbar').addEventListener('click', function (event) {
+  const btn = event.target.closest('.tab');
+  if (btn) { switchTab(btn.getAttribute('data-tab')); }
+});
+
+document.getElementById('aspectChips').addEventListener('click', function (event) {
+  const btn = event.target.closest('.chip');
+  if (!btn) { return; }
+  currentState.aspect = btn.getAttribute('data-aspect');
+  setActive('aspectChips', 'data-aspect', currentState.aspect);
+  showRatioPreview(true);
+  postSettings({ aspect: currentState.aspect });
+});
+
+document.getElementById('tierChips').addEventListener('click', function (event) {
+  const btn = event.target.closest('.chip');
+  if (!btn) { return; }
+  currentState.tier = btn.getAttribute('data-tier');
+  setActive('tierChips', 'data-tier', currentState.tier);
+  showRatioPreview(true);
+  postSettings({ tier: currentState.tier });
+});
+
+document.getElementById('stepChips').addEventListener('click', function (event) {
+  const btn = event.target.closest('.chip');
+  if (!btn) { return; }
+  const count = parseInt(btn.getAttribute('data-steps'), 10);
+  currentState.stepCount = count;
+  setActive('stepChips', 'data-steps', count);
+  postSettings({ steps: count });
+});
+
+document.getElementById('backendChips').addEventListener('click', function (event) {
+  const btn = event.target.closest('.chip');
+  if (btn) { postSettings({ backend: btn.getAttribute('data-backend') }); }
+});
+
+document.getElementById('vramChips').addEventListener('click', function (event) {
+  const btn = event.target.closest('.chip');
+  if (btn) { postSettings({ vram_gib: btn.getAttribute('data-vram') }); }
+});
+
+document.getElementById('accelChips').addEventListener('click', function (event) {
+  const btn = event.target.closest('.chip');
+  if (btn) { postSettings({ accel: btn.getAttribute('data-accel') }); }
+});
+
+prepareBtn.addEventListener('click', async function () {
+  prepareBtn.disabled = true;
+  if (window.android && window.android.prepare) {
+    window.android.prepare();
+  } else {
+    try { await fetch('/prepare', { method: 'POST' }); } catch (e) { }
+  }
+  ensureDownloadPolling(true);
+});
+
+recoverSafeBtn.addEventListener('click', async function () {
+  const job = currentState.last_job;
+  if (job && job.prompt) { box.value = job.prompt; }
+  await postSettings({ backend: 'Vulkan0-sharded', vram_gib: '1.5', tier: 'hd', accel: 'turbo' });
+  try { await fetch('/dismiss-job', { method: 'POST' }); } catch (e) { }
+  recoveryCard.hidden = true;
+  say('\u5df2\u5207\u81f3 1.5 GiB \u5206\u7247 + 1K \u9ad8\u6e05 + \u6781\u901f\u5355\u8def\u5e76\u6062\u590d\u63d0\u793a\u8bcd');
+});
+
+dismissRecoveryBtn.addEventListener('click', async function () {
+  recoveryCard.hidden = true;
+  try { await fetch('/dismiss-job', { method: 'POST' }); } catch (e) { }
+});
+
+discoverBtn.addEventListener('click', function () {
+  nodeHint.textContent = '\u6b63\u5728\u641c\u7d22\u5c40\u57df\u7f51\u8282\u70b9\u2026';
+  if (window.android && window.android.discover) {
+    window.android.discover();
+  }
+});
+
+connectBtn.addEventListener('click', function () {
+  const target = nodeAddr.value.trim();
+  if (window.android && window.android.connect) {
+    window.android.connect(target || 'local');
+  }
+});
+
+localBtn.addEventListener('click', function () {
+  nodeAddr.value = '';
+  if (window.android && window.android.connect) {
+    window.android.connect('local');
+  }
+});
+
 album.addEventListener('click', async function () {
-  if (!shot.src) { say('\u5148\u751f\u6210\u4e00\u5f20', true); return; }
+  const encoded = window.currentImage();
+  if (!encoded) { say('\u5148\u751f\u6210\u4e00\u5f20', true); return; }
+  if (window.android && window.android.save) {
+    window.android.save(encoded);
+    return;
+  }
   album.disabled = true;
   try {
-    const encoded = shot.src.split(',')[1];
     const answer = await fetch('/save', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token() },
@@ -391,6 +1713,47 @@ album.addEventListener('click', async function () {
   } finally {
     album.disabled = false;
   }
+});
+
+shareBtn.addEventListener('click', function () {
+  const encoded = window.currentImage();
+  if (!encoded) { say('\u5148\u751f\u6210\u4e00\u5f20', true); return; }
+  if (window.android && window.android.share) {
+    window.android.share(encoded);
+  } else {
+    say('\u5f53\u524d\u73af\u5883\u4e0d\u652f\u6301\u7cfb\u7edf\u5206\u4eab', true);
+  }
+});
+
+lbAlbumBtn.addEventListener('click', async function () {
+  if (!activeLightboxUrl) { return; }
+  try {
+    const encoded = await fetchBase64(activeLightboxUrl);
+    if (window.android && window.android.save && encoded) {
+      window.android.save(encoded);
+    } else if (encoded) {
+      await fetch('/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token() },
+        body: JSON.stringify({ b64: encoded, prompt: '' })
+      });
+    }
+  } catch (e) { }
+});
+
+lbShareBtn.addEventListener('click', async function () {
+  if (!activeLightboxUrl) { return; }
+  try {
+    const encoded = await fetchBase64(activeLightboxUrl);
+    if (window.android && window.android.share && encoded) {
+      window.android.share(encoded);
+    }
+  } catch (e) { }
+});
+
+lbCloseBtn.addEventListener('click', closeLightbox);
+lightboxStage.addEventListener('click', function (event) {
+  if (event.target === lightboxStage) { closeLightbox(); }
 });
 
 save.addEventListener('click', function (event) {
@@ -406,6 +1769,11 @@ box.addEventListener('keydown', function (event) {
   if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { run(); }
 });
 
+window.addEventListener('resize', fitPreviewFrame);
+if (typeof ResizeObserver !== 'undefined') {
+  new ResizeObserver(fitPreviewFrame).observe(stageBox);
+}
+
 const given = new URLSearchParams(location.search).get('token');
 if (given) { localStorage.setItem('at2i-token', given); }
 
@@ -420,14 +1788,21 @@ window.currentImage = function () {
   return shot.src.split(',')[1];
 };
 
-window.at2iSay = function (text) {
-  if (window.android && window.android.say) { window.android.say(text); }
+window.at2iFoundNode = function (addr) {
+  if (addr) {
+    nodeAddr.value = addr;
+    nodeHint.textContent = '\u627e\u5230\u8282\u70b9 ' + addr + '\uff0c\u70b9\u8fde\u63a5\u5373\u53ef\u5207\u6362';
+  } else {
+    nodeHint.textContent = '\u6ca1\u627e\u5230\u5c40\u57df\u7f51\u8282\u70b9\uff0c\u53ef\u7ee7\u7eed\u7528\u672c\u673a';
+  }
 };
 
-if (window.android && window.android.say) { window.android.say('\u5df2\u8fde\u63a5 ' + location.host); }
-where.textContent = location.host;
+showRatioPreview(true);
+fetchSettings();
 refreshStrip();
 watchProgress();
+pollTelemetry();
+resetTelemetryTimer();
 </script>
 </body>
 </html>

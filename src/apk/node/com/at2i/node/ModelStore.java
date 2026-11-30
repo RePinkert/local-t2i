@@ -4,11 +4,9 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.util.Log;
 
-import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -17,6 +15,18 @@ import java.security.MessageDigest;
 public class ModelStore {
 
     public static final String TAG = "at2i";
+
+    public static final String[] MODELS = {"moss"};
+
+    public static final String[] BACKENDS = {"Vulkan0-sharded", "hybrid", "Vulkan0", "cpu"};
+
+    public static final String[] ASPECTS = {"1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3"};
+
+    public static final String[] TIERS = {"hd", "fhd", "qhd"};
+
+    public static final String[] ACCELS = {"taylorseer", "easycache", "standard", "turbo"};
+
+    public static final int[] STEP_CHOICES = {4, 8, 16, 25};
 
     private final Context context;
 
@@ -40,62 +50,20 @@ public class ModelStore {
         return dir;
     }
 
+    public File loras() {
+        File dir = new File(models(), "loras");
+        if (!dir.isDirectory() && !dir.mkdirs()) {
+            Log.e(TAG, "could not make " + dir);
+        }
+        return dir;
+    }
+
     public File out() {
         File dir = new File(root(), "out");
         if (!dir.isDirectory() && !dir.mkdirs()) {
             Log.e(TAG, "could not make " + dir);
         }
         return dir;
-    }
-
-    public File openclVendors() {
-        File dir = new File(root(), "ocl");
-        if (!dir.isDirectory() && !dir.mkdirs()) {
-            Log.e(TAG, "could not make " + dir);
-        }
-        return dir;
-    }
-
-    public void ensureOpenclDriver() {
-        File target = new File(openclVendors(), "libOpenCL_adreno.so");
-        if (target.isFile()) {
-            return;
-        }
-        File source = new File("/vendor/lib64/libOpenCL_adreno.so");
-        if (!source.isFile()) {
-            Log.e(TAG, "the adreno opencl driver is not on this device");
-            return;
-        }
-        try {
-            java.io.InputStream input = new java.io.FileInputStream(source);
-            java.io.FileOutputStream output = new java.io.FileOutputStream(target);
-            byte[] buffer = new byte[65536];
-            int read;
-            while ((read = input.read(buffer)) > 0) {
-                output.write(buffer, 0, read);
-            }
-            output.close();
-            input.close();
-            target.setReadable(true, false);
-            Log.i(TAG, "the adreno opencl driver was copied to " + target);
-        } catch (Exception error) {
-            Log.e(TAG, "the adreno opencl driver could not be copied", error);
-        }
-    }
-
-    public void writeOpenclRegistry() {
-        try {
-            File file = new File(openclVendors(), "adreno.icd");
-            java.io.PrintWriter writer = new java.io.PrintWriter(file, "UTF-8");
-            writer.println("libOpenCL_adreno.so");
-            writer.close();
-            File absolute = new File(openclVendors(), "adreno-abs.icd");
-            java.io.PrintWriter second = new java.io.PrintWriter(absolute, "UTF-8");
-            second.println(new File(openclVendors(), "libOpenCL_adreno.so").getAbsolutePath());
-            second.close();
-        } catch (Exception error) {
-            Log.e(TAG, "the opencl registry could not be written", error);
-        }
     }
 
     public File binary() {
@@ -115,143 +83,325 @@ public class ModelStore {
         library.setReadable(true, false);
     }
 
-    public File checkpointQ8() {
-        return new File(models(), "v1-5-pruned_Q8_0.gguf");
-    }
-
-    public File checkpointQ4() {
-        return new File(models(), "stable-diffusion-v1-5-Q4_0.gguf");
-    }
-
-    public File checkpoint() {
-        if ("sd15q8".equals(model())) {
-            return checkpointQ8();
-        }
-        return checkpointQ4();
-    }
-
-    public static final String[] MODELS = {"moss", "sd15", "sd15q8"};
-
-    public static final String[] QUALITIES = {"quick", "good", "fine"};
-
-    public String quality() {
-        return getPreferences().getString("quality", "good");
-    }
-
-    public void setQuality(String quality) {
-        getPreferences().edit().putString("quality", quality).apply();
-    }
-
-    public String nextQuality() {
-        int at = 0;
-        for (int i = 0; i < QUALITIES.length; i++) {
-            if (QUALITIES[i].equals(quality())) {
-                at = i;
-            }
-        }
-        return QUALITIES[(at + 1) % QUALITIES.length];
-    }
-
-    public String qualityName() {
-        String model = model();
-        int steps = stepsFor(model);
-        int side = sideFor(model);
-        int seconds = secondsFor(model, steps, side);
-        String label = "quick".equals(quality()) ? "快" : ("good".equals(quality()) ? "好" : "精细");
-        if (seconds < 90) {
-            return label + "（" + side + " px，" + steps + " 步，约 " + seconds + " 秒）";
-        }
-        return label + "（" + side + " px，" + steps + " 步，约 " + ((seconds + 59) / 60) + " 分）";
-    }
-
-    private boolean quick() {
-        return "quick".equals(quality());
-    }
-
-    private boolean fine() {
-        return "fine".equals(quality());
-    }
-
-    public int secondsFor(String model, int steps, int side) {
-        if ("moss".equals(model)) {
-            if (fine()) {
-                return 1015;
-            }
-            return side >= 512 ? 592 : 175;
-        }
-        if (fine()) {
-            return 88;
-        }
-        return side >= 512 ? 41 : 7;
-    }
-
-    public int stepsFor(String model) {
-        if (fine()) {
-            return 25;
-        }
-        if ("moss".equals(model)) {
-            return 4;
-        }
-        return quick() ? 2 : 4;
-    }
-
-    public int sideFor(String model) {
-        if (fine()) {
-            return 256;
-        }
-        return quick() ? 256 : 512;
-    }
-
-    public String nextModel() {
-        int at = 0;
-        for (int i = 0; i < MODELS.length; i++) {
-            if (MODELS[i].equals(model())) {
-                at = i;
-            }
-        }
-        return MODELS[(at + 1) % MODELS.length];
-    }
-
-    public String modelName() {
-        if ("moss".equals(model())) {
-            return "MOSS";
-        }
-        if ("sd15q8".equals(model())) {
-            return "SD1.5-Q8";
-        }
-        return "SD1.5";
-    }
-
-    public File vae() {
-        return new File(models(), "diffusion_pytorch_model.safetensors");
-    }
-
     public String model() {
-        return getPreferences().getString("model", "moss");
+        return "moss";
     }
 
     public void setModel(String model) {
-        getPreferences().edit().putString("model", model).apply();
+        getPreferences().edit().putString("model", "moss").apply();
+    }
+
+    public String modelName() {
+        return "MOSS-Image";
+    }
+
+    public String aspect() {
+        String value = getPreferences().getString("aspect", "16:9");
+        for (int i = 0; i < ASPECTS.length; i++) {
+            if (ASPECTS[i].equals(value)) {
+                return value;
+            }
+        }
+        return "16:9";
+    }
+
+    public void setAspect(String value) {
+        for (int i = 0; i < ASPECTS.length; i++) {
+            if (ASPECTS[i].equals(value)) {
+                getPreferences().edit().putString("aspect", value).apply();
+                return;
+            }
+        }
+    }
+
+    public String tier() {
+        String value = getPreferences().getString("tier", "hd");
+        for (int i = 0; i < TIERS.length; i++) {
+            if (TIERS[i].equals(value)) {
+                return value;
+            }
+        }
+        return "hd";
+    }
+
+    public void setTier(String value) {
+        for (int i = 0; i < TIERS.length; i++) {
+            if (TIERS[i].equals(value)) {
+                getPreferences().edit().putString("tier", value).apply();
+                return;
+            }
+        }
+    }
+
+    public String tierLabel() {
+        String t = tier();
+        if ("hd".equals(t)) {
+            return "1K 高清";
+        }
+        if ("qhd".equals(t)) {
+            return "2K 超清";
+        }
+        return "FHD 全高清";
+    }
+
+    public long targetPixelsFor(String t) {
+        if ("hd".equals(t)) {
+            return 1048576L;
+        }
+        if ("qhd".equals(t)) {
+            return 3686400L;
+        }
+        return 2073600L;
+    }
+
+    private int[] ratioParts(String ratio) {
+        String[] parts = ratio.split(":");
+        if (parts.length == 2) {
+            try {
+                int rw = Integer.parseInt(parts[0]);
+                int rh = Integer.parseInt(parts[1]);
+                if (rw > 0 && rh > 0) {
+                    return new int[]{rw, rh};
+                }
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return new int[]{1, 1};
+    }
+
+    public int widthFor(String ratio, String t) {
+        int[] parts = ratioParts(ratio);
+        long pixels = targetPixelsFor(t);
+        double raw = Math.sqrt(pixels * ((double) parts[0] / (double) parts[1]));
+        int aligned = ((int) Math.round(raw / 64.0)) * 64;
+        return Math.max(256, Math.min(2560, aligned));
+    }
+
+    public int heightFor(String ratio, String t) {
+        int[] parts = ratioParts(ratio);
+        long pixels = targetPixelsFor(t);
+        double raw = Math.sqrt(pixels * ((double) parts[1] / (double) parts[0]));
+        int aligned = ((int) Math.round(raw / 64.0)) * 64;
+        return Math.max(256, Math.min(2560, aligned));
+    }
+
+    public int width() {
+        return widthFor(aspect(), tier());
+    }
+
+    public int height() {
+        return heightFor(aspect(), tier());
+    }
+
+    public int steps() {
+        int value = getPreferences().getInt("steps", 4);
+        if (value < 1 || value > 50) {
+            return 4;
+        }
+        return value;
+    }
+
+    public void setSteps(int value) {
+        if (value >= 1 && value <= 50) {
+            getPreferences().edit().putInt("steps", value).apply();
+        }
+    }
+
+    public String accel() {
+        String value = getPreferences().getString("accel", "taylorseer");
+        for (int i = 0; i < ACCELS.length; i++) {
+            if (ACCELS[i].equals(value)) {
+                return value;
+            }
+        }
+        return "taylorseer";
+    }
+
+    public void setAccel(String value) {
+        for (int i = 0; i < ACCELS.length; i++) {
+            if (ACCELS[i].equals(value)) {
+                getPreferences().edit().putString("accel", value).apply();
+                return;
+            }
+        }
+    }
+
+    public String accelLabel() {
+        String a = accel();
+        if ("taylorseer".equals(a)) {
+            return "TaylorSeer 预测加速";
+        }
+        if ("turbo".equals(a)) {
+            return "极速单路 (CFG 1.0)";
+        }
+        if ("standard".equals(a)) {
+            return "标准质量 (CFG 3.0)";
+        }
+        return "DiT 缓存加速 (EasyCache)";
+    }
+
+    public String qualityName() {
+        int w = width();
+        int h = height();
+        int s = steps();
+        return aspect() + " · " + w + "×" + h + " px · " + s + " 步";
+    }
+
+    public int secondsFor(String model, int stepCount, int w, int h) {
+        double pixelScale = Math.max(1.0, ((double) w * (double) h) / (512.0 * 512.0));
+        double perStep = ("hybrid".equals(backend()) || "cpu".equals(backend())) ? 155.0 : 182.0;
+        perStep *= Math.pow(pixelScale, 1.05);
+        String a = accel();
+        if ("turbo".equals(a)) {
+            perStep *= 0.50;
+        } else if ("taylorseer".equals(a) && stepCount >= 6) {
+            perStep *= 0.52;
+        } else if ("easycache".equals(a) && stepCount >= 6) {
+            perStep *= 0.65;
+        }
+        double overhead = 42.0 + 30.0 * Math.pow(pixelScale, 0.9);
+        return (int) Math.max(60.0, Math.min(28800.0, overhead + perStep * Math.max(1, stepCount)));
     }
 
     public String backend() {
-        return getPreferences().getString("backend", "cpu");
+        String value = getPreferences().getString("backend", "Vulkan0-sharded");
+        for (int i = 0; i < BACKENDS.length; i++) {
+            if (BACKENDS[i].equals(value)) {
+                return value;
+            }
+        }
+        return "Vulkan0-sharded";
     }
 
     public void setBackend(String backend) {
-        getPreferences().edit().putString("backend", backend).apply();
-    }
-
-    public static final String[] BACKENDS = {"cpu", "Vulkan0", "OpenCL0"};
-
-    public String nextBackend() {
-        int at = 0;
         for (int i = 0; i < BACKENDS.length; i++) {
-            if (BACKENDS[i].equals(backend())) {
-                at = i;
+            if (BACKENDS[i].equals(backend)) {
+                getPreferences().edit().putString("backend", backend).apply();
+                return;
             }
         }
-        return BACKENDS[(at + 1) % BACKENDS.length];
+    }
+
+    public String backendLabel() {
+        String value = backend();
+        if ("hybrid".equals(value)) {
+            return "混合加速 (CPU+GPU)";
+        }
+        if ("Vulkan0-sharded".equals(value)) {
+            return "GPU 分片";
+        }
+        if ("Vulkan0".equals(value)) {
+            return "GPU 全量";
+        }
+        return "CPU 多核";
+    }
+
+    public boolean isMaxVramMode() {
+        return "max".equals(getPreferences().getString("vram_gib", ""));
+    }
+
+    public String vramBudgetMode() {
+        String custom = getPreferences().getString("vram_gib", "");
+        if ("max".equals(custom) || "1.5".equals(custom) || "2.0".equals(custom) || "3.0".equals(custom)) {
+            return custom;
+        }
+        return custom.isEmpty() ? "max" : custom;
+    }
+
+    public String vramBudgetGib(long availableMb) {
+        String custom = getPreferences().getString("vram_gib", "");
+        double wanted;
+        if ("max".equals(custom) || custom.isEmpty()) {
+            if (availableMb > 0) {
+                wanted = Math.max(1.5, Math.min(12.0, (availableMb - 1024.0) / 1024.0));
+            } else {
+                wanted = 3.0;
+            }
+            return String.format(java.util.Locale.US, "%.1f", wanted);
+        }
+        try {
+            wanted = Double.parseDouble(custom);
+        } catch (NumberFormatException ignored) {
+            wanted = 2.0;
+        }
+        if (availableMb > 0 && availableMb < 3200 && wanted > 1.5) {
+            wanted = 1.5;
+        }
+        return String.format(java.util.Locale.US, "%.1f", wanted);
+    }
+
+    public void setVramBudgetGib(String gib) {
+        getPreferences().edit().putString("vram_gib", gib == null ? "" : gib.trim()).apply();
+    }
+
+    public void saveJob(String prompt, String aspect, String tier, int w, int h, int steps, int seed, String backend, String status, String note) {
+        getPreferences().edit()
+                .putString("job_prompt", prompt == null ? "" : prompt)
+                .putString("job_aspect", aspect == null ? "16:9" : aspect)
+                .putString("job_tier", tier == null ? "fhd" : tier)
+                .putInt("job_width", w)
+                .putInt("job_height", h)
+                .putInt("job_steps", steps)
+                .putInt("job_seed", seed)
+                .putString("job_backend", backend == null ? "Vulkan0-sharded" : backend)
+                .putString("job_status", status == null ? "idle" : status)
+                .putString("job_note", note == null ? "" : note)
+                .putLong("job_updated", System.currentTimeMillis())
+                .apply();
+    }
+
+    public void markRunningJobInterrupted() {
+        SharedPreferences prefs = getPreferences();
+        if ("running".equals(prefs.getString("job_status", ""))) {
+            prefs.edit()
+                    .putString("job_status", "interrupted")
+                    .putString("job_note", "上次渲染因进程中断或设备重启未完成，可一键降档重试")
+                    .putLong("job_updated", System.currentTimeMillis())
+                    .apply();
+        }
+    }
+
+    public void clearJobAlert() {
+        SharedPreferences prefs = getPreferences();
+        String status = prefs.getString("job_status", "");
+        if ("interrupted".equals(status) || "oom_guard".equals(status)) {
+            prefs.edit().putString("job_status", "dismissed").apply();
+        }
+    }
+
+    public String lastJobJson() {
+        SharedPreferences prefs = getPreferences();
+        String status = prefs.getString("job_status", "idle");
+        String prompt = prefs.getString("job_prompt", "");
+        String note = prefs.getString("job_note", "");
+        return "{\"status\":\"" + escapeJson(status) + "\""
+                + ",\"prompt\":\"" + escapeJson(prompt) + "\""
+                + ",\"aspect\":\"" + escapeJson(prefs.getString("job_aspect", aspect())) + "\""
+                + ",\"tier\":\"" + escapeJson(prefs.getString("job_tier", tier())) + "\""
+                + ",\"width\":" + prefs.getInt("job_width", width())
+                + ",\"height\":" + prefs.getInt("job_height", height())
+                + ",\"steps\":" + prefs.getInt("job_steps", steps())
+                + ",\"backend\":\"" + escapeJson(prefs.getString("job_backend", backend())) + "\""
+                + ",\"note\":\"" + escapeJson(note) + "\""
+                + "}";
+    }
+
+    private static String escapeJson(String text) {
+        if (text == null) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < text.length() && i < 500; i++) {
+            char c = text.charAt(i);
+            if (c == '"' || c == '\\') {
+                out.append('\\').append(c);
+            } else if (c == '\n' || c == '\r') {
+                out.append(' ');
+            } else if (c >= ' ') {
+                out.append(c);
+            }
+        }
+        return out.toString();
     }
 
     private SharedPreferences getPreferences() {
@@ -274,48 +424,41 @@ public class ModelStore {
         return new File(models(), "tokenizer.json");
     }
 
-    public File loraDir() {
-        return new File(root(), "loras");
-    }
-
-    public File lora() {
-        File dir = new File(models(), "loras");
-        if (!dir.isDirectory() && !dir.mkdirs()) {
-            Log.e(TAG, "could not make " + dir);
+    public String turboLoraName() {
+        File[] files = loras().listFiles();
+        if (files == null) {
+            return "";
         }
-        return new File(dir, "lcm-lora-sdv1-5.safetensors");
+        for (File f : files) {
+            if (f.isFile() && f.getName().endsWith(".safetensors")) {
+                String name = f.getName();
+                return name.substring(0, name.length() - ".safetensors".length());
+            }
+        }
+        return "";
     }
 
     public boolean ready() {
-        if ("moss".equals(model())) {
-            return mossReady() && binary().isFile();
-        }
-        return checkpoint().isFile() && vae().isFile() && binary().isFile();
+        return mossReady() && binary().isFile();
     }
 
     public boolean mossReady() {
-        return moss().isFile() && textEncoder().isFile() && mossVae().isFile();
+        return moss().isFile() && textEncoder().isFile() && mossVae().isFile() && mossTokenizer().isFile();
     }
 
     public String missing() {
         StringBuilder gaps = new StringBuilder();
-        if ("moss".equals(model())) {
-            if (!moss().isFile()) {
-                gaps.append(moss().getName()).append(' ');
-            }
-            if (!textEncoder().isFile()) {
-                gaps.append(textEncoder().getName()).append(' ');
-            }
-            if (!mossVae().isFile()) {
-                gaps.append(mossVae().getName()).append(' ');
-            }
-        } else {
-            if (!checkpoint().isFile()) {
-                gaps.append(checkpoint().getName()).append(' ');
-            }
-            if (!vae().isFile()) {
-                gaps.append(vae().getName()).append(' ');
-            }
+        if (!moss().isFile()) {
+            gaps.append(moss().getName()).append(' ');
+        }
+        if (!textEncoder().isFile()) {
+            gaps.append(textEncoder().getName()).append(' ');
+        }
+        if (!mossVae().isFile()) {
+            gaps.append(mossVae().getName()).append(' ');
+        }
+        if (!mossTokenizer().isFile()) {
+            gaps.append(mossTokenizer().getName()).append(' ');
         }
         if (!binary().isFile()) {
             gaps.append("the runtime ");
@@ -348,15 +491,22 @@ public class ModelStore {
             return;
         }
         File part = new File(target.getParentFile(), target.getName() + ".part");
+        long existing = part.isFile() ? part.length() : 0;
         HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
         connection.setConnectTimeout(30000);
         connection.setReadTimeout(60000);
         connection.setInstanceFollowRedirects(true);
-        long total = connection.getContentLengthLong();
+        if (existing > 0) {
+            connection.setRequestProperty("Range", "bytes=" + existing + "-");
+        }
+        int code = connection.getResponseCode();
+        boolean resumed = code == 206 && existing > 0;
+        long contentLength = connection.getContentLengthLong();
+        long total = contentLength > 0 ? (resumed ? existing + contentLength : contentLength) : -1;
+        long done = resumed ? existing : 0;
         InputStream input = connection.getInputStream();
-        OutputStream output = new FileOutputStream(part);
+        OutputStream output = new FileOutputStream(part, resumed);
         byte[] buffer = new byte[65536];
-        long done = 0;
         int read;
         while ((read = input.read(buffer)) > 0) {
             output.write(buffer, 0, read);

@@ -16,14 +16,17 @@ def main(argv):
     manifest = json.loads((ROOT / "models" / "models.manifest.json").read_text(encoding="utf-8"))
     entries = {entry["id"]: entry for entry in manifest["entries"]}
     lines = []
-    for entry_id, prefix in (("sd15-q4-0-gguf", "MODEL"), ("taesd", "VAE"), ("lcm-lora-sdv1-5", "LORA")):
+    for entry_id, prefix in (
+        ("moss-image-sft-q4-k-gguf", "MODEL"),
+        ("qwen3-5-9b-iq2-xxs-gguf", "LLM"),
+        ("flux2-vae-small", "VAE"),
+        ("moss-image-tokenizer", "TOKENIZER"),
+    ):
         entry = entries[entry_id]
         device_file = entry["device_file"]
         lines.append("%s_FILE=%s" % (prefix, device_file.split("/")[-1]))
         lines.append("%s_URL=%s" % (prefix, entry["url"]))
         lines.append("%s_SHA256=%s" % (prefix, entry["sha256"]))
-    lora = entries["lcm-lora-sdv1-5"]
-    lines.append("LORA_TAG_TEXT=%s" % lora["lora_tag"])
     (out / "weights.env").write_text("\n".join(lines) + "\n", encoding="utf-8")
     for name in ("standalone.sh", "serve.py"):
         shutil.copyfile(ROOT / "src" / "device" / name, out / name)

@@ -248,5 +248,17 @@ def test_the_vulkan_build_puts_the_spirv_headers_on_the_include_path():
     script = (ROOT / "scripts" / "build-android-vulkan.ps1").read_text(encoding="utf-8")
     assert "spirv-headers" in script
     assert "spirv.hpp" in script
-    assert 'Vulkan_INCLUDE_DIR' in script
-    assert ');$spirvInclude' in script
+    assert "Vulkan_INCLUDE_DIR" in script
+    assert ");$spirvInclude" in script
+
+
+def test_the_iq_xxs_dequant_shaders_pack_bytes_manually():
+    for name in ("dequant_iq2_xxs.comp", "dequant_iq3_xxs.comp"):
+        source = (SHADERS / name).read_text(encoding="utf-8")
+        assert "pack32(u8vec4(" not in source, name
+
+
+def test_the_qualcomm_runtime_chunks_large_matmuls_and_caps_submissions():
+    runtime = (SHADERS.parent / "ggml-vulkan.cpp").read_text(encoding="utf-8")
+    assert "qcom_chunk_flops" in runtime
+    assert "GGML_VK_MAX_FLOPS_PER_SUBMIT" in runtime
