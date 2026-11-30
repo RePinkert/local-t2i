@@ -646,19 +646,35 @@ SD1.5 512/4 直接跑（shell 与 run-as com.termux 都一样）：**第一步�
 | 权重 | CPU | Vulkan（dequant 路线） | 旧表（量化直通 LUT） |
 | --- | --- | --- | --- |
 | q4_0 | 54.5 ms（88.6 GF） | **35.3 ms（137.0 GF）✓** | 74.8 ms（65 GF）✗ |
-### 2026-11-30 收尾：清理产物 + 把死法定性
+### 2026-11-30 NPU 第一次提交的崩溃定位到函数，以及真正的墙
 
-清理前 `artifacts/` 约 **7.0 GB**，清理后 **708.8 MB**（释放 6.23 GB）。删掉的是三类：可重建的构建树（`android-build/arm64-v8a*` 三棵 CMake 树共 4.76 GB）、下载物（CI 产物 zip 与其解包、`sd-cli.full` 未 strip 副本、`ggml.zip`、`gguf-head*.bin`）、一次性日志与探针（`at2i-*.log`、`answer-*.json`、`ui*.xml`、`device-*.sh`、`npu-load-probe` 等）。保留的是管线真正依赖的东西：三个 runtime 二进制、`hexagon/` 载荷、`sd-src/`、keystore、adbkey、`spike/host/rehearsal/payload`、以及 `tmp/ts8b-*`（`bench-report.py` 靠它还原 `report/bench.json`）和全部历史 PNG。
+界面配置 FHD 1920×1088 / 25 步 / MOSS / HTP0。开 `GGML_HEXAGON_VERBOSE=1` 抓墓碑并用未 strip 的 `sd-cli` 符号化，崩溃栈落在一行里：
 
-诊断补齐：`/logs` 尾部从 3500 字符放宽到 12000，新增 `kill_reason` 与 `exit_code` 两个字段。
+```
+memcpy
+ggml_hexagon_tensor_repack      ggml/src/ggml-hexagon/ggml-hexagon.cpp:2426
+ggml_hexagon_graph_repack       ggml-hexagon.cpp:2438
+ggml_backend_hexagon_graph_optimize  ggml-hexagon.cpp:2691
+ggml_ext_optimize_native        ggml/src/ggml-ext.cpp:488
+ggml_ext_plan_create            ggml-ext.cpp:496
+ggml_backend_sched_split_graph_impl
+measure                         src/core/compute_workspace.cpp:248
+```
 
-真机复跑（FHD 1920×1088 / 25 步 / MOSS / HTP0）给出定性结论：
+signal 11 / SEGV_MAPERR / fault addr 0x80 / "Cause: null pointer dereference" —— **不是我们的补丁，是 ggml-hexagon 在"预留工作区、还没分配缓冲区"的阶段就去 reshape/repack 权重**，张量指针为空，memcpy 打在 +0x80。
 
-| 字段 | 值 | 含义 |
-| --- | --- | --- |
-| exit_code | **139** | **SIGSEGV（128+11）** |
-| kill_reason | 空 | **不是内存守卫杀的** |
-| peak_rss_mb | 1673 | 离 7 GB 上限很远 |
-| free_mb | 5833 | 系统内存充裕 |
+关掉运行时 repack（`GGML_HEXAGON_RT_REPACK=0`）后崩溃消失，露出真正的墙：
 
-所以上一轮列的三种死法里，**"内存守卫"与"CDSP 撑爆内存"都被排除**：进程是在第一次采样提交时**段错误**，位置在 `ggml_graph_cut` 计划执行之后、HTP 侧第一次 dispatch 之内。下一轮用 `GGML_HEXAGON_VERBOSE=1` + `logcat -b crash` 抓回溯，并用 `GGML_HEXAGON_OPBATCH` / `OPFUSION` 开关做二分（加载期报的 `n-ops 2048`、`vmem 3347161088` 是头号嫌疑）。
+```
+taged compute params (3173.97 MB, 378 tensors, 7 blocks) to HTP0, taking 3.44s
+[E] ggml-hex: HTP0 host buffer size 6423590400 exceeds max_vmem 3347161088
+[E] ggml_gallocr_reserve_n_impl: failed to allocate HTP0-HOST buffer of size 6854462208
+[E] ggml_backend_sched_alloc_splits: failed to reserve graph buffers
+[E] MOSS-Image segment 1/1 (graph) failed during workspace allocation
+```
+
+**FHD 下 HTP0 的 HOST 缓冲要 6.85 GB，而 DSP 只给 3.35 GB。** 而且 (`--backend` 日志）3.17 GB 的权重是被**staged 到 HTP0** 的，占掉了这个缓冲的一半——所以下一步的杠杆不是"缩小图"，而是**把参数挪回系统内存**（`--params-backend`），让 HTP 只放激活。粗略算术：6.42 − 3.17 ≈ 3.25 GB，正好在 3.35 GB 门槛的边缘。
+
+另外两条已排除：`GGML_HEXAGON_OPBATCH=0` 对预留尺寸**无影响**（同样 6.42 GB）；内存守卫与本机 OOM 都与本次无关（峰值 2.5 GB、剩余 6.5 GB）。
+
+开发期纪律：后端选 CPU/混合直接 400 拒绝，GPU/NPU 失败也不回退 CPU（`CPU_ALLOWED = false`），并加了 `hex_env` 请求字段用于不重编 APK 就能调 `GGML_HEXAGON_*` 开关。

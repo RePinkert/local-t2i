@@ -18,6 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class NodeServer {
 
     public static final String TAG = "at2i";
+    private static final boolean CPU_ALLOWED = false;
 
     public static final int DISCOVERY_PORT = 4711;
 
@@ -380,6 +381,12 @@ public class NodeServer {
         if (!backendAsked) {
             backend = store.backend();
         }
+        if (!CPU_ALLOWED && ("cpu".equals(backend) || "hybrid".equals(backend))) {
+            TinyHttp.Answer blocked = TinyHttp.Answer.json(
+                    "{\"error\":\"cpu is disabled: a cpu run costs hours, so it is treated as a failure\",\"backend\":\"" + escape(backend) + "\"}");
+            blocked.code = 400;
+            return blocked;
+        }
         if (!store.ready()) {
             TinyHttp.Answer waiting = TinyHttp.Answer.json(
                     "{\"error\":\"the model is not on the device yet\",\"missing\":\""
@@ -411,6 +418,7 @@ public class NodeServer {
             picture.delete();
         }
         boolean onNpu = "htp".equals(backend);
+        extraEnv = parseEnv(field(text, "hex_env"));
         List<String> command = new ArrayList<>();
         command.add((onNpu ? hexBinary() : store.binary()).getAbsolutePath());
         command.add("--mmap");
@@ -576,7 +584,7 @@ public class NodeServer {
                 Log.w(TAG, "the gpu produced numbers outside the sane range: " + unetPeak);
             }
             if (!picture.isFile() || noise) {
-                if (!"cpu".equals(backend) && !onNpu) {
+                if (!"cpu".equals(backend) && !onNpu && CPU_ALLOWED) {
                     lastGpuOutput = lastRuntimeOutput;
                     Log.w(TAG, noise ? "the gpu result looks like noise, falling back to the cpu"
                                      : "the gpu run produced no picture, falling back to the cpu");
@@ -632,7 +640,8 @@ public class NodeServer {
                     store.saveJob(prompt, store.aspect(), store.tier(), width, height, steps, seed, backend,
                             residencyKillKb > 0 ? "oom_guard" : "failed", "渲染未产出图片");
                     TinyHttp.Answer broken = TinyHttp.Answer.json(
-                            "{\"error\":\"the runtime produced no picture\",\"residency_kill_kb\":" + residencyKillKb + ",\"runtime\":\""
+                            "{\"error\":\"the runtime produced no picture\",\"cpu_allowed\":" + (CPU_ALLOWED ? "true" : "false")
+                                    + ",\"residency_kill_kb\":" + residencyKillKb + ",\"runtime\":\""
                                     + escape(lastRuntimeOutput) + "\"}");
                     broken.code = 500;
                     return broken;
@@ -702,6 +711,31 @@ public class NodeServer {
         }
     }
 
+    private static List<String[]> parseEnv(String text) {
+        List<String[]> out = new ArrayList<String[]>();
+        if (text == null || text.isEmpty()) {
+            return out;
+        }
+        String[] parts = text.split("[;,]");
+        for (int i = 0; i < parts.length && out.size() < 8; i++) {
+            String item = parts[i].trim();
+            int eq = item.indexOf('=');
+            if (eq <= 0 || eq == item.length() - 1) {
+                continue;
+            }
+            String key = item.substring(0, eq).trim();
+            String value = item.substring(eq + 1).trim();
+            if (!key.startsWith("GGML_")) {
+                continue;
+            }
+            if (!key.matches("[A-Z0-9_]+") || value.length() > 32) {
+                continue;
+            }
+            out.add(new String[]{key, value});
+        }
+        return out;
+    }
+
     private File hexBinary() {
         File library = new File(context.getApplicationInfo().nativeLibraryDir, "libat2ihex.so");
         if (library.isFile()) {
@@ -753,6 +787,9 @@ public class NodeServer {
         builder.redirectErrorStream(true);
         builder.directory(store.root());
         builder.environment().put("LD_LIBRARY_PATH", context.getApplicationInfo().nativeLibraryDir + ":/system/lib64");
+        for (int i = 0; i < extraEnv.size(); i++) {
+            builder.environment().put(extraEnv.get(i)[0], extraEnv.get(i)[1]);
+        }
         builder.environment().put("GGML_HEXAGON_ARCH", "v79");
         builder.environment().put("GGML_HEXAGON_LIBHTP_DIR", context.getApplicationInfo().nativeLibraryDir);
         if (!"cpu".equals(backend) && !"htp".equals(backend)) {
@@ -1084,6 +1121,7 @@ public class NodeServer {
     private static volatile long residencyKillKb = 0;
     private static volatile String killReason = "";
     private static volatile int lastExitCode = -999;
+    private static volatile List<String[]> extraEnv = new ArrayList<String[]>();
 
     private static volatile long peakRssKb = 0;
 

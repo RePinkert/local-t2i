@@ -414,3 +414,11 @@ def test_the_apk_carries_the_npu_stack_and_reports_its_backends():
     assert "fetch('/devices'" in page
     assert '"htp".equals(backend)' in server
     assert 'data-backend="htp"' in page
+
+def test_a_cpu_run_is_refused_and_never_used_as_a_fallback():
+    server = read("NodeServer.java")
+    agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    assert "CPU_ALLOWED = false" in server
+    assert "\"cpu is disabled" in server
+    assert '!"cpu".equals(backend) && !onNpu && CPU_ALLOWED' in server
+    assert "开发期禁止 CPU" in agents

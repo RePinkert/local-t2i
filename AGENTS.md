@@ -8,6 +8,11 @@
 - `termux-wake-lock` 只允许在 serving 态调用，且必须与 `termux-wake-unlock` 成对出现；停止路径必须收尾。
 - 设备端不探测 USB 状态。设置期隔离靠拓扑保证：setup 只绑回环，宿主经 `adb forward` 访问，且宿主侧拒绝含冒号的无线 serial（除非显式开逃生阀）。
 
+## 开发期禁止 CPU
+
+- 任何一次生成都不许落在 CPU 上：后端选 CPU/混合直接拒绝（400），GPU/NPU 失败也不许回退 CPU，回退分支被 `CPU_ALLOWED = false` 关死。
+- 理由不是洁癖：这台平板上 CPU 出 FHD 一张要按小时计，一次误回退就能吃掉整个迭代窗口。宁可直接失败。
+
 ## 采集与验收契约
 
 - 每条设备事实必须带采集域标记 `ctx`（`shell` 或 `app`），二者不可混用，由 doctor schema 校验。
