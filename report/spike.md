@@ -646,45 +646,51 @@ SD1.5 512/4 直接跑（shell 与 run-as com.termux 都一样）：**第一步�
 | 权重 | CPU | Vulkan（dequant 路线） | 旧表（量化直通 LUT） |
 | --- | --- | --- | --- |
 | q4_0 | 54.5 ms（88.6 GF） | **35.3 ms（137.0 GF）✓** | 74.8 ms（65 GF）✗ |
-## 2026-11-30 APK 之内：HTP0 在真 app 进程里注册成功
+## 2026-11-30 NPU 接进出图路径：会话打开、DiT 上 HTP0、采样起步后静默退出
 
-上一轮在 Termux 里能列出 HTP0，但会话打不开。这一轮把它搬进了 APK。
+### 这次按界面上的设置来测
 
-### 打包内容（`scripts\build-apk.ps1`）
+界面提供：比例 16:9 / 档位 1K·FHD·2K / 步数 4·8·16·25 / 后端 混合·GPU 分片·GPU 全量·CPU·**NPU（HTP0，本轮新增）**。测试用的是 **FHD（1920×1088）+ 25 步 + MOSS-Image + NPU**，即界面上能选的最重配置，没有用 256 px / 1 步那种小尺寸。
 
-`artifacts\hexagon\` 里的模块随 APK 进 `lib/arm64-v8a/`：
+### 三个必须先修的坑（都是器质性错误，不是调参）
 
-| 条目 | 来源 | 作用 |
+| 现象 | 根因 | 处理 |
 | --- | --- | --- |
-| libat2isd.so | 本地构建的 sd.cpp（Vulkan 一路） | 现有出图运行时 |
-| libat2ihex.so | CI 构建的 happyyzy sd.cpp（Hexagon 一路） | NPU 探针与后续 HTP 出图 |
-| libggml-htp-v73/v79.so | CI 构建的 HTP 骨架 | DSP 侧代码，必须对 fastrpc 守护进程可读 |
-| libcdsprpc.so / vendor.qti.hardware.dsp-V1-ndk.so / libvmmem.so | 设备 `/vendor/lib64` | fastrpc 客户端链路，app 命名空间拿不到厂商那份 |
+| `unknown argument: --tokenizer` | happyyzy fork 的 CLI 没有这个参数 | 换引擎 |
+| `get sd version from file failed: ''` → `new_sd_ctx_t failed` | **happyyzy fork 不认 MOSS-Image** | 改用 **leejet 上游**（CI 新增 `leejet` 构建路径），它能识别 MOSS |
+| `backend 'HTP0' was not found`、`libcdsprpc.so not found` | 出图路径的 `LD_LIBRARY_PATH` 只有 `/system/lib64` | 改成 `<nativeLibraryDir>:/system/lib64` |
 
-校验从「必须只有一份运行时」改成了「必须以 libat2isd.so 承载运行时、其余条目必须是白名单模块」，字节数比对保留。
+顺带确认：leejet 上游构建里 `--tokenizer` 是**必需**的（MOSS 缺 tokenizer.json 直接报错），所以上一版为绕开 happyyzy 而摘掉它的改动已回滚。
 
-### 真机结果（com.at2i.node，untrusted_app，无 root）
+### 真机实测（1920×1088 / 25 步 / MOSS Q4_K / HTP0）
 
 ```
-ggml-hex: Loading driver libcdsprpc.so
-ggml-hex: FASTRPC_GET_DOMAINS query failed (0x6c), using static CDSP domains
-ggml-hex: Hexagon Arch version v79
-ggml-hex: device 0: HTP0 (phys=0, virt=0, domain=cdsp:3)
-HTP0    Hexagon
-CPU     CPU
+ggml-hex: ... libggml-htp-v79.so?htp_iface_skel_handle_invoke&_modver=1.0&_dom=cdsp&_session=0 handle 0xb4000074723a08d0
+[I] ggml-hex: HTP0 op batching: n-bufs 64 n-tensors 8206 n-ops 2048 vmem 3347161088
+[I] ggml-hex: HTP0 power mode: burst
+[W] flash attention auto: HTP0 -> off (insufficient probe memory)
+[I] conv2d direct auto: HTP0 -> off (no implicit GEMM path)
+[I] Diffusion model weights: 3173.97 MiB
+[I] computing condition graph completed, taking 5359 ms
+[I] sampling started: method=euler, steps=25
+[I] EasyCache enabled - threshold: 0.250, start: 0.10, end: 0.95
+[V] MOSS-Image build cached graph cut plan done (taking 5 ms)
 ```
 
-两条新事实：
+**上一轮那个 0x72 的墙没了**：骨架从 APK 的 `lib/arm64-v8a` 被 DSP 侧成功加载，会话句柄拿到，5B DiT 全程布置在 HTP0 上，文本编码器在 CPU 上 5.4 秒算完，采样按 euler/25 步起跑。
 
-1. **`untrusted_app` 能开 `/dev/fastrpc-cdsp`**。上一轮 `runas_app` 的 EACCES 是那个域特有的，不是整机限制——这条把「NPU 在本机做不了」彻底作废。
-2. **`DSPRPC_GET_DSP_INFO` 在 app 域里成功了**（Termux 里它返回 114，只能靠 `GGML_HEXAGON_ARCH` 猜）。也就是说 **NPU 的真实架构版本可以从 app 里问出来**，面板不必再靠配置硬写。
+### 卡在哪：采样第一步之后进程静默退出
 
-### 新增接口与面板
+日志停在 "graph cut plan done"，之后没有任何输出，fastrpc 走了正常的 `fastrpc_apps_user_deinit`（说明是 SIGTERM/正常退出路径，不是被内核 OOM 杀）。手机没有重启，电池与热档正常。可疑点按优先级：
 
-- `GET /devices`：跑一次 `libat2ihex.so --list-devices`，返回原始输出，30 秒缓存。这是面板与自动化脚本都能用的 NPU 真值来源。
-- 性能面板 NPU 卡片新增「ggml 后端」一行，直接显示 `HTP0 · CPU`；读不到就显示 `--`。
-- 生成命令的进程环境已带上 `GGML_HEXAGON_ARCH=v79` 与 `GGML_HEXAGON_LIBHTP_DIR=<nativeLibraryDir>`。
+1. **节点的内存守卫**（`VmRSS` 超过 7 GB 即 `process.destroy()`）：MOSS 权重 3.17 GB + TE 权重 2.36 GB + HTP 侧 vmem 3.1 GB，很容易越过 7 GB。
+2. HTP 侧一次 dispatch 的缓冲（`vmem 3347161088`）在第一步就撑爆 CDSP 内存，fastrpc 返回错误后进程走退出路径。
+3. 图切分后的第一个 segment 里有 HTP 不支持的算子，报错被日志尾部截断。
 
-### 还没验证的那一步
+下一轮先做的事：把 `/logs` 的尾部从 3500 字符放大到整段，并在守卫触发时把 `rss/free` 写进 job note——现在这三种死法在日志里长得一模一样。
 
-`--list-devices` 只枚举设备，**不打开会话**。骨架能否被 DSP 加载（上一轮 0x72 的那一步），要在 HTP0 上真跑一次计算才知道。下一步：把 `HTP0` 接进生成路径，先 256 px / 1 步，看 `htp_iface_open` 是否通过。
+### 界面上能看到的改动
+
+- 后端芯片新增 **「NPU（HTP0）」**，与「混合加速 / GPU 分片 / GPU 全量 / CPU 多核」并列。
+- NPU 跑时不参与 GPU 回退（否则会静默换成 CPU 重跑几小时）。
+- 性能面板「ggml 后端」一行显示 `HTP0 · CPU`。

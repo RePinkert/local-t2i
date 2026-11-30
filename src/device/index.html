@@ -752,7 +752,8 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
               <button class="chip" data-backend="hybrid" type="button">混合加速（CPU+GPU）</button>
               <button class="chip" data-backend="Vulkan0-sharded" type="button">GPU 分片</button>
               <button class="chip" data-backend="Vulkan0" type="button">GPU 全量</button>
-              <button class="chip" data-backend="cpu" type="button">CPU 多核</button>
+              <button class="chip" data-backend="htp" type="button">NPU（HTP0）</button>
+<button class="chip" data-backend="cpu" type="button">CPU 多核</button>
             </div>
             <span class="hint" id="backendHint">按层分片流式加载进 GPU 显存，兼顾速度与低内存安全。</span>
           </div>
@@ -1020,6 +1021,7 @@ const BACKEND_HINTS = {
   'hybrid': '异构加速：Oryon CPU 跑 Q4_K DiT（更快且稳）+ Adreno GPU 跑 FLUX.2 VAE 解码。',
   'Vulkan0-sharded': '按层分片流式加载进 GPU 显存，兼顾速度与低内存安全。',
   'Vulkan0': '全量权重驻留 GPU 显存，需设备空闲内存充裕。',
+  'htp': 'Hexagon NPU 跑 DiT，文本编码与解码留在 CPU。',
   'cpu': '多核 CPU 同步渲染，GPU 异常时也会自动回退到此模式。'
 };
 

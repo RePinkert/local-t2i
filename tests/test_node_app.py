@@ -412,3 +412,5 @@ def test_the_apk_carries_the_npu_stack_and_reports_its_backends():
     assert "artifacts\\hexagon" in build
     assert 'id="perfNpuDevices"' in page
     assert "fetch('/devices'" in page
+    assert '"htp".equals(backend)' in server
+    assert 'data-backend="htp"' in page

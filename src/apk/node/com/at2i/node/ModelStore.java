@@ -18,7 +18,7 @@ public class ModelStore {
 
     public static final String[] MODELS = {"moss"};
 
-    public static final String[] BACKENDS = {"Vulkan0-sharded", "hybrid", "Vulkan0", "cpu"};
+    public static final String[] BACKENDS = {"Vulkan0-sharded", "hybrid", "Vulkan0", "htp", "cpu"};
 
     public static final String[] ASPECTS = {"1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3"};
 
@@ -284,6 +284,9 @@ public class ModelStore {
 
     public String backendLabel() {
         String value = backend();
+        if ("htp".equals(value)) {
+            return "NPU (HTP0)";
+        }
         if ("hybrid".equals(value)) {
             return "混合加速 (CPU+GPU)";
         }

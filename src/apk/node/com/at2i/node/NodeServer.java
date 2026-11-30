@@ -408,8 +408,9 @@ public class NodeServer {
         if (benchmark && picture.isFile()) {
             picture.delete();
         }
+        boolean onNpu = "htp".equals(backend);
         List<String> command = new ArrayList<>();
-        command.add(store.binary().getAbsolutePath());
+        command.add((onNpu ? hexBinary() : store.binary()).getAbsolutePath());
         command.add("--mmap");
         command.add("--diffusion-model");
         command.add(store.moss().getAbsolutePath());
@@ -485,7 +486,10 @@ public class NodeServer {
         command.add(prompt);
         command.add("--steps");
         command.add(String.valueOf(steps));
-        if ("cpu".equals(backend)) {
+        if (onNpu) {
+            command.add("--backend");
+            command.add("diffusion=HTP0,te=cpu,vae=cpu");
+        } else if ("cpu".equals(backend)) {
             command.add("--offload-to-cpu");
             command.add("--backend");
             command.add("cpu");
@@ -562,13 +566,13 @@ public class NodeServer {
                 return guarded;
             }
             boolean wrongNumbers = unetPeak > 0.0 && (unetPeak < 2.0 || unetPeak > 20.0);
-            boolean noise = picture.isFile() && !"cpu".equals(backend)
+            boolean noise = picture.isFile() && !"cpu".equals(backend) && !onNpu
                     && (PictureCheck.looksWrong(picture) || wrongNumbers);
             if (wrongNumbers) {
                 Log.w(TAG, "the gpu produced numbers outside the sane range: " + unetPeak);
             }
             if (!picture.isFile() || noise) {
-                if (!"cpu".equals(backend)) {
+                if (!"cpu".equals(backend) && !onNpu) {
                     lastGpuOutput = lastRuntimeOutput;
                     Log.w(TAG, noise ? "the gpu result looks like noise, falling back to the cpu"
                                      : "the gpu run produced no picture, falling back to the cpu");
@@ -744,10 +748,10 @@ public class NodeServer {
         ProcessBuilder builder = new ProcessBuilder(command);
         builder.redirectErrorStream(true);
         builder.directory(store.root());
-        builder.environment().put("LD_LIBRARY_PATH", "/system/lib64");
+        builder.environment().put("LD_LIBRARY_PATH", context.getApplicationInfo().nativeLibraryDir + ":/system/lib64");
         builder.environment().put("GGML_HEXAGON_ARCH", "v79");
         builder.environment().put("GGML_HEXAGON_LIBHTP_DIR", context.getApplicationInfo().nativeLibraryDir);
-        if (!"cpu".equals(backend)) {
+        if (!"cpu".equals(backend) && !"htp".equals(backend)) {
             if (!gpuFlags.contains("no_dequant")) {
                 builder.environment().put("GGML_VK_FORCE_DEQUANT_MMQ", "1");
                 if (gpuFlags.contains("dcache")) {
