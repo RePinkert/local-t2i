@@ -5,7 +5,7 @@
 工作目录：`X:\Trans-AM\Yet\local-t2i`（WSL 侧 `/home/xr3/sdcpp`、`sdcpp-old`、`hexagon-sdk`、`vk-sdk`）
 目标：MOSS-Image 1024×1024、16 步、端到端 ≤400 s、有效海边灯塔
 
-> **当前结论**：NPU（HTP0）路线已打通且出图正确。1024² **4 步 LoRA 155 s（画质与速度都达标）**、**16 步 cfg1 287 s（速度快但画质不合格）**、**16 步 cfg3 548 s（画质合格但超时 37%）**。**16 步 + 合格画质 + ≤400 s 三者尚未同时成立。**
+> **当前结论**：NPU（HTP0）路线已打通且出图正确。1024² **4 步 LoRA 155 s（画质与速度都达标）**、**16 步 cfg1 287 s（速度快但画质不合格）**、**16 步 cfg3 469~498 s（画质合格但超时 20%~25%）**。**16 步 + 合格画质 + ≤400 s 三者尚未同时成立。**
 
 ---
 
@@ -28,7 +28,7 @@
 ### A. 1024×1024 / 4 步 / 蒸馏 LoRA —— 155 s，推荐交付
 
 - 图像：`artifacts/htp_lora4_1024.png`（1024²，2,151,653 B，有效灯塔，NPU 生成）
-- 计时：`sampling completed, taking 61.12s` / `vae decode ... 87.41s` / 端到端 **155 s**（同配置重跑 142 s：59.87 + 76.86）
+- 计时：`sampling completed, taking 61.12s` / `vae decode ... 87.41s` / 端到端 **155 s**（同配置重跑 142 s：59.87 + 76.86；热机重跑 160 s：61.32 + 92.74）
 - **可复现**：同 seed 同 prompt 重跑，`MAE 0.0000 / PSNR ∞`，逐字节一致
 - OpenCL 同配置此前的数字是 314 s → **NPU 快 2 倍**
 
@@ -53,11 +53,13 @@ am kill-all
 - 计时：采样 190.24 s（11.9 s/步）、VAE 91.87 s、端到端 **287 s**
 - **画质：整体发红、颗粒感重**。cfg1 没有引导，SFT 模型不是这么用的。**这条只能算速度达标，不算质量达标。**
 
-### C. 1024×1024 / 16 步 / CFG 3 —— 548 s（画质合格，超时 37%）
+### C. 1024×1024 / 16 步 / CFG 3 —— 477 s（画质合格，超时 19%）
 
-- 图像：`artifacts/htp_1024_16step_cfg3.png`（1024²，2,803,301 B，有效灯塔，构图优于 cfg1）
-- 计时：采样 413.49 s（25.8 s/步）、VAE 98.08 s、端到端 **548 s**
-- cfg>1 在 sd.cpp 里就是 cond + uncond 两次前向，**任何 cfg 值代价都一样**，不存在「cfg 调小一点就省时」。
+- 图像：`artifacts/htp_1024_16step_cfg3_best.png`（1024²，2,803,406 B，有效灯塔，构图优于 cfg1）
+- 计时（`GGML_HEXAGON_POWER_MODE=6` + `--tensor-type-rules "^vae\.=f16"`）：采样 375.56 s（23.5 s/步）、VAE 94.23 s、端到端 **477 s**；多轮实测区间 469~498 s
+- **必须设 `GGML_HEXAGON_POWER_MODE=6`**：默认的 7(BURST) 在 6 分钟以上的负载里会热掉速，整段慢 70 s（548 s）
+- cfg>1 在 sd.cpp 里就是 cond + uncond 两次前向，**任何 cfg 值代价都一样**；MOSS 不支持部分 CFG 区间（只有 minit2i 有 `cfg_interval`）
+- 同配置重跑有 ±15% 的热漂移，比较两个配置必须交替跑
 
 ### D. 其他已验证基线
 
@@ -95,11 +97,16 @@ am kill-all
 
 ## 5. 踩坑清单（本轮新增）
 
-- **不要传 `--max-vram`**。显式给值（256² 上 2.4/2.8/3.0 都一样）会让每步重新流式加载权重，**第 3 步崩成纯白**；不传时自动 fit 反而正确。这个坑还没修完，见 §7。
+- **必须设 `GGML_HEXAGON_POWER_MODE=6`**（SUSTAINED_HIGH_PERFORMANCE）。默认 7(BURST) 在长跑里热掉速：16 步从 478 s 变成 548 s。
+- **不要传 `--max-vram`**。显式给值（256² 上 2.4/2.8/3.0 都一样）会让每步重新流式加载权重，**第 3 步崩成纯白**；不传时自动 fit 反而正确。
+- **不要改 `GGML_CPU_ARM_ARCH`**。按 armv8.2+fp16+dotprod 重编只让文本编码快 8.7%（≈0.3 s），却会改变同 seed 的出图（对旧产物 MAE 3.0）——为可复现性保持基线编译。
+- `--tensor-type-rules "^vae\.=f16"` 与 f32 VAE **逐像素一致**（MAE 0.0000），约快 5%，可以放心用。
 - `--diffusion-fa` 必须开：768² 上开 13.9 s/步、不开 27.5 s/步。
-- HTP 上 `GGML_HEXAGON_MM_SELECT=1`（关 HMX）慢 2 倍，`NHMX=0` 慢 2.4 倍，`FA_SELECT=1` 无变化——默认配置就是最优。
+- HTP 上 `GGML_HEXAGON_MM_SELECT=1` 慢 2 倍、`NHMX=0` 慢 2.4 倍、`FA_SELECT=1` 无变化、`FA_SPLIT=0` 更慢、`OPBATCH=4096` 更慢——默认配置就是最优。
 - `GGML_HEXAGON_RT_REPACK=0` 虽然能让分段路径数值正确，但慢 10 倍，不能拿来当解法。
+- VAE 上 NPU（`vae=HTP0 --vae-tiling`）能跑但慢一倍以上（512 块 152.8 s、256 块 244.3 s），NPU 没有可用 conv 路径。
 - 设备 adb：`tools\platform-tools\adb.exe`，序列号 `b0b9a45b`。**经 `adb shell` 传带空格/引号的 grep 模式会被拆坏，把脚本 push 上去再跑。**
+- 同配置重跑有 **±15% 的热漂移**，任何 A/B 都要交替跑、看多次。**WSL 里的 `$HOME` 有时会变成 `C:Users28174`，脚本里写死 `/home/xr3`。**
 
 ## 6. 本轮修掉的三个真 bug（`ggml-hexagon`）
 

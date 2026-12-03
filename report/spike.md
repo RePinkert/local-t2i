@@ -737,3 +737,82 @@ max_vmem 不是「内存不够」，是 **DSP 的 IOVA 窗口**：FastRPC 用一
 | `vae=Vulkan0` | — | 3 s 内崩溃 |
 
 结论：1024² 的 VAE 只能留在 CPU，92 s 是这台设备的硬成本。
+
+## 2026-12-03 第二轮：功耗档位是关键变量，16 步 548 s → 478 s
+
+### NPU 功耗档位：BURST 会热掉速，SUSTAINED 稳得住
+
+`GGML_HEXAGON_POWER_MODE`（0~7，默认 7=BURST）：
+
+| 档位 | 16 步 cfg3 采样 | 端到端 | 判读 |
+| --- | --- | --- | --- |
+| 7 BURST（默认） | 413.49 s（25.8 s/步） | 548 s | 前几步 20 s，后面热到 24.7 s/步 |
+| **6 SUSTAINED_HIGH_PERFORMANCE** | **378.25 s（23.6 s/步）** | **478 s** | 掉速更小 |
+
+6 分钟以上的连续 NPU 负载会把 BURST 档的稳态速度从 ~20 s/步拖到 ~24.7 s/步；SUSTAINED 档不追瞬时峰值，整段更快 **70 s（13%）**。
+
+### CPU 后端按 armv8.2+fp16+dotprod 重编
+
+原构建的 `GGML_CPU_ARM_ARCH` 是空的，即按 armv8-a 基线编译，没用上这颗 SoC 的 fp16 与 dotprod。改成 `-DGGML_CPU_ARM_ARCH="armv8.2-a+fp16+dotprod"` 后就地重配 `build/` 成功（新目录会因为 Hexagon SDK 的 `PREBUILT_LIB_DIR` 为空而配置失败，必须复用已有构建目录）。
+
+同热态的 A/B（各跑一次、中间冷却 2 min）：
+
+| 二进制 | 文本编码 | VAE 解码 |
+| --- | --- | --- |
+| 基线 armv8-a | 3698 ms | 79.42 s |
+| armv8.2+fp16+dotprod | **3375 ms（−8.7%）** | 80.26 s（持平） |
+
+**VAE 不受益**：把它换成 q8_0 权重只快 3%，换 f16 只快约 5% —— 说明 VAE 的瓶颈不是矩阵乘，而是 im2col 与逐元素访存。
+
+### VAE 上 NPU：能跑，但慢一倍以上
+
+`--backend vae=HTP0 --vae-tiling`（1024² f32 要 5 GB，分块才塞得进 3.13 GiB）：
+
+| 配置 | VAE 解码 |
+| --- | --- |
+| CPU（基线） | 93.9 s |
+| HTP0，tile 512 | 152.8 s |
+| HTP0，tile 256 | 244.3 s |
+
+NPU 上没有可用的 conv 路径（日志：`conv2d direct auto: HTP0 -> off (no implicit GEMM path)`），分块又把开销放大。**VAE 继续留在 CPU。**
+
+### 主机侧已经查不出油水了
+
+给 `graph_compute` 加了计时器：
+
+| 项 | 实测 |
+| --- | --- |
+| 权重 repack | 0.1 ms |
+| 融合标记 | 0.3~0.6 ms |
+| kparams 求解（3323 节点） | 1.0~1.3 ms |
+| enqueue（首步 2390 节点 / 后续） | 48.8 ms / 1.2 ms |
+
+**计划与提交合计不到 3 ms**，不是瓶颈。节点缓存虽然因为 `graph->uid` 每步都变而从不命中，但重规划只要 2 ms，所以之前怀疑的"缓存失效"并不成立。
+
+单步 12 s 的构成因此是：DSP 侧算子 9.98 s + **DSP 侧算子间隙 1.9 s** + 主机 < 0.1 s。
+
+### 其它排除项
+
+- **MOSS 不支持部分 CFG 区间**（只有 minit2i 有 `cfg_interval`），所以「前几步不用 CFG」这条路不存在。
+- `--batched-cfg` 默认已开。
+- `GGML_HEXAGON_FA_SPLIT=0` 更慢（92.25 s vs 89.34 s）。
+- `--cache-mode easycache` 在 1024² 不省（94.48 s vs 89.34 s），阈值不触发。
+
+### 当前最好结果与差距
+
+**1024²、16 步、cfg3、NPU、SUSTAINED 档：477 s**（采样 375.56 s + VAE 94.23 s + 其他 6 s），产物 `artifacts/htp_1024_16step_cfg3_best.png`；同配置多轮实测 469~498 s。
+
+距 400 s 还差 77 s，按算子账只能从这三处出：逐元素（109 s/32 次前向）、DSP 算子间隙（61 s）、FA（83 s）。**这三项都要写 DSP kernel（原生 RoPE kernel、广播 affine 融合、HMX 版 FA），不是调参能到的。**
+
+### 本轮试过但无效的（省得重复）
+
+| 尝试 | 结果 |
+| --- | --- |
+| `GGML_HEXAGON_OPBATCH=4096/8192` | 更慢（47.2 s vs 44.7 s @512²/8 步），把交接里的「批量放大减少 flush」证伪 |
+| `GGML_HEXAGON_FA_SPLIT=0` | 92.25 s vs 89.34 s，更慢 |
+| `--cache-mode easycache` 1024² | 94.48 s vs 89.34 s，阈值不触发、只剩开销 |
+| VAE `q8_0` 权重 | 只快 3% → 说明 VAE 不卡在矩阵乘 |
+| VAE `f16` 权重 | 快约 5%，**且与 f32 逐像素一致**（保留） |
+| VAE 上 NPU（tile 512/256） | 152.8 s / 244.3 s，NPU 无可用 conv 路径 |
+| CPU 后端 armv8.2+fp16+dotprod | 文本编码 −8.7%，VAE 持平，但**改变同 seed 出图（对旧产物 MAE 3.0）** → 为可复现性回退 |
+| 节点缓存失效分析 | 缓存确实从不命中（uid 每步都变），但重规划只要 2 ms，不是瓶颈 |
