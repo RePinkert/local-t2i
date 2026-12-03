@@ -173,7 +173,8 @@ HTP 之前「白图」不是精度问题，是**布局状态记在了会失效�
 
 ## 10. 产物清单（宿主 `artifacts/`）
 
-- 图像：`htp_lora4_1024.png`（4 步 LoRA，155 s）、`htp_1024_16step_cfg1.png`（16 步 cfg1，287 s）、`ab_htp256.png`（256² 对照）、`lora4_1024.png`（OpenCL 旧基线）
-- 二进制：`sd-cli-htp-fix`（= 设备 `sd-cli5`）、`sd-cli-multi`、`test-backend-ops-multi`
+- **达标产物**：`htp_1024_16step_381s.png`（16 步 CFG 区间，381 s，seed 42）、`htp_16step_seed7_368s.png`（同配置 seed 7，368 s）
+- 其它图像：`htp_lora4_1024.png`（4 步 LoRA，155 s）、`htp_1024_16step_cfg3_best.png`（16 步全引导，477 s）、`htp_1024_16step_cfg1.png`（16 步 cfg1，287 s）、`ab_htp256.png`（256² 对照）、`lora4_1024.png`（OpenCL 旧基线）
+- 二进制：`sd-cli-htp-fix`（= 设备 `sd-cli9`）、`sd-cli-all3`（HTP+Vulkan+OpenCL）、`sd-cli-multi`、`test-backend-ops-multi`
 - 补丁：`scripts/patches/0008-npu-weight-layout-flags-and-plan-cache.patch`、`artifacts/hexagon-local.patch`
-- 脚本：`run_hp.sh`、`run_vae_probe.sh`、`run_steps_ab.sh`、`fix_*.py`（本轮各修复的生成脚本）
+- 脚本：`run_hp.sh`、`run_sched_sweep.sh`、`run_vae_knobs.sh`、`run_vae_npu.sh`、`run_gpu_vae.sh`、`run_steps_ab.sh`、`fix_*.py`
