@@ -5,7 +5,9 @@
 工作目录：`X:\Trans-AM\Yet\local-t2i`（WSL 侧 `/home/xr3/sdcpp`、`sdcpp-old`、`hexagon-sdk`、`vk-sdk`）
 目标：MOSS-Image 1024×1024、16 步、端到端 ≤400 s、有效海边灯塔
 
-> **当前结论**：NPU（HTP0）路线已打通且出图正确。1024² **4 步 LoRA 155 s（画质与速度都达标）**、**16 步 cfg1 287 s（速度快但画质不合格）**、**16 步 cfg3 469~498 s（画质合格但超时 20%~25%）**。**16 步 + 合格画质 + ≤400 s 三者尚未同时成立。**
+> **当前结论（已达成）**：1024²、**16 步、端到端 381 s**、有效灯塔、同 seed 逐字节可复现，跑在 HTP0（NPU）+ CPU 上。
+> 做法是标准的「CFG 区间」：`--extra-sample-args "guidance_schedule=3x8+1x8"` —— 前 8 步带引导（cfg3），后 8 步走 cfg1，**neg 分支被真正跳过**，采样从 375.6 s 降到 282.2 s。
+> 另有 4 步 LoRA 155 s 的更省时路线，画质同样合格。
 
 ---
 
@@ -53,13 +55,30 @@ am kill-all
 - 计时：采样 190.24 s（11.9 s/步）、VAE 91.87 s、端到端 **287 s**
 - **画质：整体发红、颗粒感重**。cfg1 没有引导，SFT 模型不是这么用的。**这条只能算速度达标，不算质量达标。**
 
-### C. 1024×1024 / 16 步 / CFG 3 —— 477 s（画质合格，超时 19%）
+### C. 1024×1024 / 16 步 / CFG 区间 —— **381 s，达标**
 
-- 图像：`artifacts/htp_1024_16step_cfg3_best.png`（1024²，2,803,406 B，有效灯塔，构图优于 cfg1）
-- 计时（`GGML_HEXAGON_POWER_MODE=6` + `--tensor-type-rules "^vae\.=f16"`）：采样 375.56 s（23.5 s/步）、VAE 94.23 s、端到端 **477 s**；多轮实测区间 469~498 s
-- **必须设 `GGML_HEXAGON_POWER_MODE=6`**：默认的 7(BURST) 在 6 分钟以上的负载里会热掉速，整段慢 70 s（548 s）
-- cfg>1 在 sd.cpp 里就是 cond + uncond 两次前向，**任何 cfg 值代价都一样**；MOSS 不支持部分 CFG 区间（只有 minit2i 有 `cfg_interval`）
-- 同配置重跑有 ±15% 的热漂移，比较两个配置必须交替跑
+```sh
+GGML_HEXAGON_POWER_MODE=6 ./sd-cli9 --diffusion-model $M/moss_sft_q4_0.gguf \
+  --llm $M/Qwen3.5-9B-UD-IQ2_XXS.gguf --vae $M/flux2-vae_small.safetensors \
+  --tokenizer $M/tokenizer.json --prompt-file $M/prompt.txt \
+  --diffusion-fa --cfg-scale 3 --steps 16 -W 1024 -H 1024 --seed 42 \
+  --backend diffusion=HTP0,te=cpu,vae=cpu \
+  --tensor-type-rules "^vae\.=f16" \
+  --extra-sample-args "guidance_schedule=3x8+1x8" \
+  -o $M/out.png --log-level info
+```
+
+| 项 | 数值 |
+| --- | --- |
+| 采样 | 282.17 s（8 步带引导 + 8 步 cfg1，共 26 次前向） |
+| VAE | 92.05 s |
+| **端到端** | **381 s ✓** |
+| 复现 | 同 seed 重跑 381 s、2,731,233 B、**MAE 0.0000** |
+| 换 seed | seed 7 同一配置 **368 s**，同样是合格灯塔 |
+| 产物 | `artifacts/htp_1024_16step_381s.png`、`artifacts/htp_16step_seed7_368s.png` |
+
+**引导必须放在高噪声段（前段）**：512² 上对比，`3x8+1x8`（前段）判读为肉眼一致，`1x8+3x8`（后段）MAE 26.5、`1x4+3x8+1x4`（中段）MAE 23.6，画面直接崩坏。
+代价是全引导的细纹理更柔；半引导的岩石/植被略硬。想更接近全引导可换 `3x10+1x6`（约 404 s，已超线）。
 
 ### D. 其他已验证基线
 
@@ -97,7 +116,8 @@ am kill-all
 
 ## 5. 踩坑清单（本轮新增）
 
-- **必须设 `GGML_HEXAGON_POWER_MODE=6`**（SUSTAINED_HIGH_PERFORMANCE）。默认 7(BURST) 在长跑里热掉速：16 步从 478 s 变成 548 s。
+- **必须设 `GGML_HEXAGON_POWER_MODE=6`**（SUSTAINED_HIGH_PERFORMANCE）。默认 7(BURST) 在长跑里热掉速：16 步从 477 s 变成 548 s。
+- **想省时间就先砍引导步数**：`--extra-sample-args "guidance_schedule=3x8+1x8"` 会让后 8 步跳过 uncond，采样 −25%；但区间只能放前段，放后段/中段画面崩。
 - **不要传 `--max-vram`**。显式给值（256² 上 2.4/2.8/3.0 都一样）会让每步重新流式加载权重，**第 3 步崩成纯白**；不传时自动 fit 反而正确。
 - **不要改 `GGML_CPU_ARM_ARCH`**。按 armv8.2+fp16+dotprod 重编只让文本编码快 8.7%（≈0.3 s），却会改变同 seed 的出图（对旧产物 MAE 3.0）——为可复现性保持基线编译。
 - `--tensor-type-rules "^vae\.=f16"` 与 f32 VAE **逐像素一致**（MAE 0.0000），约快 5%，可以放心用。
