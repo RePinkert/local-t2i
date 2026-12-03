@@ -28,7 +28,8 @@
 ### A. 1024×1024 / 4 步 / 蒸馏 LoRA —— 155 s，推荐交付
 
 - 图像：`artifacts/htp_lora4_1024.png`（1024²，2,151,653 B，有效灯塔，NPU 生成）
-- 计时：`sampling completed, taking 61.12s` / `vae decode ... 87.41s` / 端到端 **155 s**
+- 计时：`sampling completed, taking 61.12s` / `vae decode ... 87.41s` / 端到端 **155 s**（同配置重跑 142 s：59.87 + 76.86）
+- **可复现**：同 seed 同 prompt 重跑，`MAE 0.0000 / PSNR ∞`，逐字节一致
 - OpenCL 同配置此前的数字是 314 s → **NPU 快 2 倍**
 
 ```sh
