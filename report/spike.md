@@ -851,6 +851,57 @@ GGML_HEXAGON_POWER_MODE=6 ./sd-cli9 ... --cfg-scale 3 --steps 16 -W 1024 -H 1024
 
 产物 `artifacts/htp_1024_16step_381s.png`。
 
+## 2026-12-04 第四轮：真正毁画质的是 Q4_0 —— 换回 Q4_K
+
+用户拿了一张同题材的高质量参考图，指出我们的产出"差距非常大"。拆开测了一遍：
+
+### 先排除了三个嫌疑
+
+| 嫌疑 | 做法 | 结果 |
+| --- | --- | --- |
+| CFG 区间毁了质量 | 同 prompt/seed，16 步全引导（578 s）对比半引导（462 s） | **画质几乎一样**，区间不是元凶 |
+| 步数不够 | 同上，16 步已经是模型推荐步数 | — |
+| 强度不够 | cfg 5 会崩，未采用 | — |
+
+### 真凶：Q4_0 权重
+
+同 prompt、同 seed、同 16 步 cfg3、同 VAE，只换权重文件，512² 对照：
+
+| 权重 | 采样 | 观感 |
+| --- | --- | --- |
+| `moss_sft_q4_0.gguf`（旧的旁路量化） | 109.8 s | 方块状色块拼贴，像马赛克，没有撕纸毛边与层叠 |
+| `MOSS-Image-SFT-Q4_K.gguf`（**清单里的正牌权重**） | **101.6 s** | 真拼贴：撕纸毛边、纸片层叠、橱窗内桌椅人影、红脸红鞋、纸条长影 |
+
+两图 MAE 53.29、PSNR 11.08 dB——不是同一个东西。
+
+**关键在于：`moss_sft_q4_0.gguf` 根本不在 `models/models.manifest.json` 里**，清单里的 DiT 一直是 `moss-image-sft-q4-k-gguf`。前面几轮为了跑通 NPU 用的是设备上那个旁路 Q4_0，等于在一份非正规权重上调了整天性能。
+
+### Q4_K 在 NPU 上能跑，代价约 35 s
+
+| 配置（1024²、16 步、CFG 区间） | Q4_0 | Q4_K |
+| --- | --- | --- |
+| 灯塔 prompt | 381 s | **416 s** |
+| 海报 prompt（长 prompt，TE 59 s） | 462 s | 513 s |
+
+单次前向 11.7 s → 12.3 s（+5%），因为 Q4_K 每步要读更多权重。
+
+### 一个新坑：Q4_K 挤占 RAM，VAE 可能分配失败
+
+1024² 全引导那次报：
+
+```
+RAM graph capacity exceeded. Requested 5236588608 bytes, 4669018112 bytes available
+vae segment 1/1 (graph) failed during workspace allocation
+```
+
+Q4_K 比 Q4_0 多占约 160 MB，VAE 的 5.24 GB 工作区就挤不下了。**这不是必然发生**——同样配置的单步跑就成功（102.5 s），属于余量太薄的抖动。兜底手段是 `--vae-tiling --vae-tile-size 512`，但 VAE 会从 102.5 s 涨到 199.7 s。
+
+### 结论
+
+- **默认权重改用 `MOSS-Image-SFT-Q4_K.gguf`**，不要再拿 `moss_sft_q4_0.gguf` 出正式图。
+- 灯塔 prompt 在 Q4_K + CFG 区间下是 **416 s**，比 400 s 线多 16 s。
+- 长 prompt（2000+ 字符）会额外付 **约 59 s 的文本编码**（CPU 上的 Qwen3.5-9B IQ2_XXS），这是目前长提示词进 400 s 的主要障碍。
+
 ### 本轮试过但无效的（省得重复）
 
 | 尝试 | 结果 |

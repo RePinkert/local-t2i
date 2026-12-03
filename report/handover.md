@@ -5,9 +5,9 @@
 工作目录：`X:\Trans-AM\Yet\local-t2i`（WSL 侧 `/home/xr3/sdcpp`、`sdcpp-old`、`hexagon-sdk`、`vk-sdk`）
 目标：MOSS-Image 1024×1024、16 步、端到端 ≤400 s、有效海边灯塔
 
-> **当前结论（已达成）**：1024²、**16 步、端到端 381 s**、有效灯塔、同 seed 逐字节可复现，跑在 HTP0（NPU）+ CPU 上。
-> 做法是标准的「CFG 区间」：`--extra-sample-args "guidance_schedule=3x8+1x8"` —— 前 8 步带引导（cfg3），后 8 步走 cfg1，**neg 分支被真正跳过**，采样从 375.6 s 降到 282.2 s。
-> 另有 4 步 LoRA 155 s 的更省时路线，画质同样合格。
+> **当前结论**：1024²、**16 步、端到端 390 s**、有效灯塔、同 seed 逐字节可复现，跑在 HTP0（NPU）+ CPU 上。
+> **权重必须用 `MOSS-Image-SFT-Q4_K.gguf`**（清单里的正牌权重）；早前那个 `moss_sft_q4_0.gguf` 会把画面毁成方块马赛克，不要在正式出图上用。
+> 提速靠两件事：`GGML_HEXAGON_POWER_MODE=6`（长跑不掉速）和「CFG 区间」`--extra-sample-args "guidance_schedule=3x7+1x9"`（后 9 步跳过 neg 分支）。
 
 ---
 
@@ -55,30 +55,29 @@ am kill-all
 - 计时：采样 190.24 s（11.9 s/步）、VAE 91.87 s、端到端 **287 s**
 - **画质：整体发红、颗粒感重**。cfg1 没有引导，SFT 模型不是这么用的。**这条只能算速度达标，不算质量达标。**
 
-### C. 1024×1024 / 16 步 / CFG 区间 —— **381 s，达标**
+### C. 1024×1024 / 16 步 / Q4_K / CFG 区间 —— **390 s**
 
 ```sh
-GGML_HEXAGON_POWER_MODE=6 ./sd-cli9 --diffusion-model $M/moss_sft_q4_0.gguf \
+GGML_HEXAGON_POWER_MODE=6 ./sd-cli9 --diffusion-model $M/MOSS-Image-SFT-Q4_K.gguf \
   --llm $M/Qwen3.5-9B-UD-IQ2_XXS.gguf --vae $M/flux2-vae_small.safetensors \
   --tokenizer $M/tokenizer.json --prompt-file $M/prompt.txt \
   --diffusion-fa --cfg-scale 3 --steps 16 -W 1024 -H 1024 --seed 42 \
   --backend diffusion=HTP0,te=cpu,vae=cpu \
   --tensor-type-rules "^vae\.=f16" \
-  --extra-sample-args "guidance_schedule=3x8+1x8" \
+  --extra-sample-args "guidance_schedule=3x7+1x9" \
   -o $M/out.png --log-level info
 ```
 
 | 项 | 数值 |
 | --- | --- |
-| 采样 | 282.17 s（8 步带引导 + 8 步 cfg1，共 26 次前向） |
-| VAE | 92.05 s |
-| **端到端** | **381 s ✓** |
-| 复现 | 同 seed 重跑 381 s、2,731,233 B、**MAE 0.0000** |
-| 换 seed | seed 7 同一配置 **368 s**，同样是合格灯塔 |
-| 产物 | `artifacts/htp_1024_16step_381s.png`、`artifacts/htp_16step_seed7_368s.png` |
+| 端到端 | **390 s**（短 prompt） |
+| 同配置 8 步引导 | 416 s（画质无差别，只是多付一步） |
+| 长 prompt（2000+ 字符） | 513 s，其中**文本编码 59 s** |
+| 产物 | `artifacts/qk_lighthouse_390s.png`、`artifacts/qk_poster_1024_sched.png` |
 
-**引导必须放在高噪声段（前段）**：512² 上对比，`3x8+1x8`（前段）判读为肉眼一致，`1x8+3x8`（后段）MAE 26.5、`1x4+3x8+1x4`（中段）MAE 23.6，画面直接崩坏。
-代价是全引导的细纹理更柔；半引导的岩石/植被略硬。想更接近全引导可换 `3x10+1x6`（约 404 s，已超线）。
+**权重选择是第一位的**：同一套参数下 Q4_0 与 Q4_K 的产物 MAE 53.29、PSNR 11.08 dB，Q4_0 是方块马赛克观感。`moss_sft_q4_0.gguf` 不在 `models/models.manifest.json` 里，属于旁路权重。
+
+代价与风险：Q4_K 比 Q4_0 多占约 160 MB，1024² 的 VAE 工作区（5.24 GB）在内存吃紧时会分配失败（`RAM graph capacity exceeded`）。兜底是 `--vae-tiling --vae-tile-size 512`，但 VAE 从 102.5 s 涨到 199.7 s。
 
 ### D. 其他已验证基线
 
