@@ -1,0 +1,151 @@
+# MOSS-Image 在小米平板（SM8750P / Adreno 830 / HTP v79）— 交接
+
+日期：2026-12-03（本轮结束）
+设备：小米平板 `b0b9a45b`（SM8750P，Adreno 830，Hexagon HTP v79，免 root）
+工作目录：`X:\Trans-AM\Yet\local-t2i`（WSL 侧 `/home/xr3/sdcpp`、`sdcpp-old`、`hexagon-sdk`、`vk-sdk`）
+目标：MOSS-Image 1024×1024、16 步、端到端 ≤400 s、有效海边灯塔
+
+> **当前结论**：NPU（HTP0）路线已打通且出图正确。1024² **4 步 LoRA 155 s（画质与速度都达标）**、**16 步 cfg1 287 s（速度快但画质不合格）**、**16 步 cfg3 548 s（画质合格但超时 37%）**。**16 步 + 合格画质 + ≤400 s 三者尚未同时成立。**
+
+---
+
+## 1. 三块算力的实测排序（先看这张表再选路线）
+
+`test-backend-ops perf -o MUL_MAT`，形状 m=4096 n=512 k=14336（每次 60.13 GFLOP）：
+
+| 后端 | q4_0 | f16 | q4_K | q2_K |
+| --- | --- | --- | --- | --- |
+| HTP0（NPU） | **10.33 TF** | 7.94 TF | 未测 | 未测 |
+| GPUOpenCL（Adreno） | 2.19 TF | 719 GF | 1.63 TF | 2.06 TF |
+| Vulkan0（Adreno） | 110 GF | 138 GF | 112 GF | 109 GF |
+
+- **NPU 是唯一的高性能路径**，比 OpenCL 快 4.7 倍、比 Vulkan 快 94 倍。
+- Vulkan 在这台驱动上不但慢，此前记录的 `vkCreateComputePipelines` 失败问题也仍在（本轮 `vae=Vulkan0` 3 秒内崩溃）。**不要再投入 Vulkan 性能工作。**
+- OpenCL 可作为「NPU 放不下的东西」的备选，但 VAE 实测也不适合它（见 §4）。
+
+## 2. 现在有什么（可直接验收）
+
+### A. 1024×1024 / 4 步 / 蒸馏 LoRA —— 155 s，推荐交付
+
+- 图像：`artifacts/htp_lora4_1024.png`（1024²，2,151,653 B，有效灯塔，NPU 生成）
+- 计时：`sampling completed, taking 61.12s` / `vae decode ... 87.41s` / 端到端 **155 s**
+- OpenCL 同配置此前的数字是 314 s → **NPU 快 2 倍**
+
+```sh
+cd /data/local/tmp/sdhx && export LD_LIBRARY_PATH=.
+M=/data/local/tmp/bench/moss
+printf 'a lighthouse on a rocky coast at dusk <lora:moss_sft_4step_rank_64_lora:1>\n' > $M/lora_prompt.txt
+am kill-all
+./sd-cli5 --diffusion-model $M/moss_sft_q4_0.gguf --llm $M/Qwen3.5-9B-UD-IQ2_XXS.gguf \
+  --vae $M/flux2-vae_small.safetensors --tokenizer $M/tokenizer.json \
+  --prompt-file $M/lora_prompt.txt --lora-model-dir $M/lora \
+  --diffusion-fa --cfg-scale 1 --steps 4 -W 1024 -H 1024 --seed 42 \
+  --backend diffusion=HTP0,te=cpu,vae=cpu \
+  -o $M/lora4.png --log-level info
+```
+
+**注意：不要加 `--max-vram`。** 见 §5。
+
+### B. 1024×1024 / 16 步 / 基础模型 —— 287 s（cfg1，画质不合格）
+
+- 图像：`artifacts/htp_1024_16step_cfg1.png`（1024²，2,830,958 B）
+- 计时：采样 190.24 s（11.9 s/步）、VAE 91.87 s、端到端 **287 s**
+- **画质：整体发红、颗粒感重**。cfg1 没有引导，SFT 模型不是这么用的。**这条只能算速度达标，不算质量达标。**
+
+### C. 1024×1024 / 16 步 / CFG 3 —— 548 s（画质合格，超时 37%）
+
+- 图像：`artifacts/htp_1024_16step_cfg3.png`（1024²，2,803,301 B，有效灯塔，构图优于 cfg1）
+- 计时：采样 413.49 s（25.8 s/步）、VAE 98.08 s、端到端 **548 s**
+- cfg>1 在 sd.cpp 里就是 cond + uncond 两次前向，**任何 cfg 值代价都一样**，不存在「cfg 调小一点就省时」。
+
+### D. 其他已验证基线
+
+| 配置 | 采样 | 端到端 | 说明 |
+| --- | --- | --- | --- |
+| 256² / 4 步 LoRA | 7.4 s | 16 s | `artifacts/ab_htp256.png`，与不分段参考**逐像素一致**（MAE 0.0000） |
+| 512² / 1 步 / cfg3 | 18.6 s | 40 s | |
+| 768² / 4 步 LoRA | 54.5 s | 103 s | |
+| 1024² / 1 步 / cfg1 + FA | 20.7 s | 118 s | |
+
+## 3. 单步 11.9 s 的时间账（下一轮的最大杠杆）
+
+1024²、FA 开、`GGML_HEXAGON_PROFILE=1`，一步之内 NPU 侧算子累计 11.9 s，与墙钟几乎相等（主机侧没有空转）：
+
+| 项 | 时间 | 占比 |
+| --- | --- | --- |
+| 逐元素（MUL 565、SCALE 176、ADD 346、CONT 262、TANH 88、SIGMOID+MUL 44、RMS_NORM+MUL 177） | 5.36 s | **45%** |
+| MUL_MAT（169 次） | 3.92 s | 33% |
+| FLASH_ATTN_EXT（44 次） | 2.61 s | 22% |
+
+3072×4096 的激活每个算子都要全量读写一遍，一千七百多次算子就是百 GB 级带宽。**要进 400 s（cfg3），单次前向得从 11.9 s 压到 9.6 s 以下**，最直接的路径就是砍逐元素算子的数量与访存。
+
+## 4. VAE：92 s 是硬成本
+
+| 尝试 | 1024² 解码 | 结果 |
+| --- | --- | --- |
+| CPU 默认线程 | **91.9 s** | 基线 |
+| CPU `-t 4` | 122.8 s | 更慢 |
+| CPU `-t 8` | 91.8 s | 持平 |
+| CPU `--vae-tiling --vae-tile-size 512` | 190.3 s | 更慢 |
+| `vae=GPUOpenCL` | 160.3 s | 更慢**且失败**（`vae decode compute failed`） |
+| `vae=Vulkan0` | — | 3 s 内崩溃 |
+
+结论：1024² 的 VAE 留在 CPU。
+
+## 5. 踩坑清单（本轮新增）
+
+- **不要传 `--max-vram`**。显式给值（256² 上 2.4/2.8/3.0 都一样）会让每步重新流式加载权重，**第 3 步崩成纯白**；不传时自动 fit 反而正确。这个坑还没修完，见 §7。
+- `--diffusion-fa` 必须开：768² 上开 13.9 s/步、不开 27.5 s/步。
+- HTP 上 `GGML_HEXAGON_MM_SELECT=1`（关 HMX）慢 2 倍，`NHMX=0` 慢 2.4 倍，`FA_SELECT=1` 无变化——默认配置就是最优。
+- `GGML_HEXAGON_RT_REPACK=0` 虽然能让分段路径数值正确，但慢 10 倍，不能拿来当解法。
+- 设备 adb：`tools\platform-tools\adb.exe`，序列号 `b0b9a45b`。**经 `adb shell` 传带空格/引号的 grep 模式会被拆坏，把脚本 push 上去再跑。**
+
+## 6. 本轮修掉的三个真 bug（`ggml-hexagon`）
+
+HTP 之前「白图」不是精度问题，是**布局状态记在了会失效的键上**：
+
+1. **重新上传的权重不再重打包**：`set_tensor` 只在满长写入时重打包，权重被重新流式加载后旧 `TILED` 标记仍在，repack 早退，NPU 把裸字节当 tile 读。
+2. **标记表以 `ggml_tensor*` 为键**：sd.cpp 会为同一份字节另建 tensor 对象，标记随之丢失 → 同一步内重打包两次。改为 **(数据地址, 张量名)** 双键。
+3. **节点计划缓存跨步复用**：`graph->uid` 命中就复用 `cached_nodes`，分段加载换地址后计划里的指针全指向旧内存。加了**权重代次（epoch）**作废机制。
+
+补丁：`scripts/patches/0008-npu-weight-layout-flags-and-plan-cache.patch`（从 `~/sdcpp/ggml` 工作树导出）。
+
+## 7. 下一步（按价值排序）
+
+1. **砍逐元素算子（45% 的单步时间）**——唯一能在 cfg3 下进 400 s 的现实路径。
+   - 入口：`ggml/src/ggml-hexagon/htp-fusion.cpp`、`htp-kparams.cpp`；
+   - 方向：把 `MUL`+`ADD` 合进 `SCALE` 的 affine 形式、消掉 `CONT`、让 norm 与 modulation 合并；
+   - 目标：单步 11.9 s → ≤9.6 s。
+2. **修 `--max-vram` 下的多步崩坏**——现在只能靠自动 fit，一旦要换更大模型就会被卡住。
+3. **cfg1 画质**：试 `--flow-shift`、负向提示词、或直接改用 8 步 LoRA（8×11.9+92 ≈ 187 s，质量/时间折中）。
+4. **不要再投入**：Vulkan（慢 94 倍且会崩）、VAE 上 GPU、VAE 分块、更小量化（Q2_K 质量地板以下）。
+
+## 8. 设备与二进制
+
+```
+/data/local/tmp/sdhx/sd-cli5        # HTP 版（本轮修复后，最终用它）
+/data/local/tmp/sdhx/sd-cli4        # HTP 版（修复前，白图）
+/data/local/tmp/sdhx-old/sd-cli-newocl  # OpenCL 版（314 s 那条）
+/data/local/tmp/bench/moss/         # Q4_0/Q4_K/Q2_K/Q8_0 权重、LoRA、VAE、tokenizer
+/data/local/tmp/bench/run_hp.sh     # 通用跑分脚本：run_hp.sh TAG SIZE STEPS CFG [extra]
+/data/local/tmp/bench/run_lora4.sh  # 4 步 LoRA（OpenCL 版）
+```
+
+构建：`artifacts/build_htp_sdcli.sh`（HTP，只重链 sd-cli）、`artifacts/build_multi.sh`（Vulkan+OpenCL+测试）、`artifacts/build_new_ocl.sh`（OpenCL）。
+**WSL 里的 `$HOME` 可能被 Windows 侧覆盖成 `C:Users28174`，脚本里一律用 `/home/xr3` 写死。**
+
+## 9. 源码树状态（都未提交）
+
+- **`~/sdcpp`（新树，本轮全部结果都用它）**：sd.cpp `f93d45b`，ggml `a30080c`。
+  - `build/`：HTP 版（`-DGGML_HEXAGON=ON`），产物 `build/bin/sd-cli`（设备 `sd-cli5`）。
+  - `build-ocl/`：OpenCL 版；`build-vk/`：Vulkan 版（仅供对照，不要用于正式运行）。
+  - `build-multi/`：Vulkan + OpenCL + ggml 测试（`test-backend-ops`），用来做逐算子对照。
+  - 本地改动集中在 `ggml/src/ggml-hexagon/`（本轮三个修复 + 早前的 repack guard、flags side table、matmul-ops 调优），已导出为补丁。
+- **`~/sdcpp-old`**：sd.cpp `1204a2d` + happyyzy/ggml `f0ac7d87`，MOSS 移植与 HTP 正确性验证的旧址。其中的 MOSS 是「零 PE/零 context」占位，**图像无意义**；有效图像全部来自新树。保留只为对照。
+
+## 10. 产物清单（宿主 `artifacts/`）
+
+- 图像：`htp_lora4_1024.png`（4 步 LoRA，155 s）、`htp_1024_16step_cfg1.png`（16 步 cfg1，287 s）、`ab_htp256.png`（256² 对照）、`lora4_1024.png`（OpenCL 旧基线）
+- 二进制：`sd-cli-htp-fix`（= 设备 `sd-cli5`）、`sd-cli-multi`、`test-backend-ops-multi`
+- 补丁：`scripts/patches/0008-npu-weight-layout-flags-and-plan-cache.patch`、`artifacts/hexagon-local.patch`
+- 脚本：`run_hp.sh`、`run_vae_probe.sh`、`run_steps_ab.sh`、`fix_*.py`（本轮各修复的生成脚本）
