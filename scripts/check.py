@@ -861,6 +861,12 @@ INSTRUCTION_BUDGETS = {
 }
 INSTRUCTION_FILES = set(INSTRUCTION_BUDGETS)
 DOC_BUDGET_BYTES = INSTRUCTION_BUDGETS["agents.md"]
+REPORT_BUDGET_BYTES = 65536
+REPORT_DIR = "report/"
+
+
+def report_markdown(rel, name):
+    return rel.startswith(REPORT_DIR) and name.lower().endswith(".md")
 
 HYGIENE_PATTERNS = (
     ("checkmark marker", re.compile(r"[✓✗]")),
@@ -873,16 +879,18 @@ def run_budget_check(root, patterns):
     checked = 0
     for full, rel in collect_files(root):
         key = full.name.lower()
-        if "/" in rel or key not in INSTRUCTION_BUDGETS:
-            continue
-        if matches_any(rel, patterns):
+        limit = None
+        if report_markdown(rel, full.name):
+            limit = REPORT_BUDGET_BYTES
+        elif "/" not in rel and key in INSTRUCTION_BUDGETS and not matches_any(rel, patterns):
+            limit = INSTRUCTION_BUDGETS[key]
+        if limit is None:
             continue
         try:
             size = len(read_text(full).encode("utf-8"))
         except OSError:
             continue
         checked += 1
-        limit = INSTRUCTION_BUDGETS[key]
         if size > limit:
             bad += 1
             over = size - limit
@@ -890,10 +898,10 @@ def run_budget_check(root, patterns):
     if bad:
         print()
         print(
-            f"BUDGET FAILED: {bad} instruction file(s) too large; keep portable rules, move logs to a report"
+            f"BUDGET FAILED: {bad} file(s) too large; split a log by era instead of letting it grow"
         )
         return 1
-    print(f"BUDGET OK: {checked} instruction file(s) fit in budget")
+    print(f"BUDGET OK: {checked} file(s) fit in budget")
     return 0
 
 
@@ -901,9 +909,10 @@ def run_hygiene_check(root, patterns):
     bad = 0
     checked = 0
     for full, rel in collect_files(root):
-        if "/" in rel or full.name.lower() not in INSTRUCTION_FILES:
-            continue
-        if matches_any(rel, patterns):
+        keep = report_markdown(rel, full.name) or (
+            "/" not in rel and full.name.lower() in INSTRUCTION_FILES and not matches_any(rel, patterns)
+        )
+        if not keep:
             continue
         try:
             text = read_text(full)
@@ -925,10 +934,10 @@ def run_hygiene_check(root, patterns):
     if bad:
         print()
         print(
-            f"HYGIENE FAILED: {bad} instruction file(s) carry non-portable markers or local paths"
+            f"HYGIENE FAILED: {bad} file(s) carry non-portable markers or local paths"
         )
         return 1
-    print(f"HYGIENE OK: {checked} instruction file(s) clean")
+    print(f"HYGIENE OK: {checked} markdown file(s) clean")
     return 0
 
 

@@ -11,6 +11,19 @@
 
 ---
 
+## 0. 文档分工与约束
+
+| 文件 | 内容 | 约束 |
+| --- | --- | --- |
+| `report/handover.md` | 本文件：可照抄的运行命令、踩坑、当前结论 | 单个文件 ≤64 KiB |
+| `report/spike.md` | NPU 时期（2026-12-03 起）的实测记录 | 同上 |
+| `report/spike-gpu-era.md` | GPU / Vulkan 时期的完整实测，归档不再增补 | 同上 |
+| `report/pipeline.md` | 一次生成从请求到落盘的逐段耗时 | 同上 |
+
+`scripts/check.py` 对 `report/*.md` 同样执行字数预算与卫生规则（禁止勾叉标记、禁止写死的本机路径）；日志再长就按时代另起一个文件，不要把一个文件堆成杂物间。
+
+---
+
 ## 1. 三块算力的实测排序（先看这张表再选路线）
 
 `test-backend-ops perf -o MUL_MAT`，形状 m=4096 n=512 k=14336（每次 60.13 GFLOP）：
@@ -164,7 +177,6 @@ HTP 之前「白图」不是精度问题，是**布局状态记在了会失效�
 ## 9. 源码树状态（都未提交）
 
 ### 测试门禁现状（2026-12-04 收尾）
-
 在这台 Windows 机器上，`AGENTS.md` 承诺的那道门（`python scripts/check.py` + `python -m pytest -q tests`）**以前是红的**：21 个失败 + 813 秒。收尾时按「旧规则卡住新工作」逐条处理，现在是 **246 通过 / 23 跳过 / 28.6 秒**。
 
 | 文件 | 原状 | 处理 |
@@ -187,7 +199,6 @@ HTP 之前「白图」不是精度问题，是**布局状态记在了会失效�
 - **`~/sdcpp-old`**：sd.cpp `1204a2d` + happyyzy/ggml `f0ac7d87`，MOSS 移植与 HTP 正确性验证的旧址。其中的 MOSS 是「零 PE/零 context」占位，**图像无意义**；有效图像全部来自新树。保留只为对照。
 
 ## 10. 产物清单（宿主 `artifacts/`）
-
 - **达标产物**：`htp_1024_16step_381s.png`（16 步 CFG 区间，381 s，seed 42）、`htp_16step_seed7_368s.png`（同配置 seed 7，368 s）
 - 其它图像：`htp_lora4_1024.png`（4 步 LoRA，155 s）、`htp_1024_16step_cfg3_best.png`（16 步全引导，477 s）、`htp_1024_16step_cfg1.png`（16 步 cfg1，287 s）、`ab_htp256.png`（256² 对照）、`lora4_1024.png`（OpenCL 旧基线）
 - 二进制：`sd-cli-htp-fix`（= 设备 `sd-cli9`）、`sd-cli-all3`（HTP+Vulkan+OpenCL）、`sd-cli-multi`、`test-backend-ops-multi`
