@@ -38,4 +38,5 @@
 ## 校验与提交
 
 - 静态检查：`python scripts/check.py`；单元测试：`python -m pytest -q tests`（全离线）；`hooks/pre-commit` 两条都跑。
+- 克隆后执行一次 `git config core.hooksPath hooks`，否则这道门不生效。在 Windows 上它会走 git-bash，命令是 `python`，与 PowerShell 里跑同一套用例结果一致。
 - 提交信息遵循根级 `../AGENTS.md`（Conventional Commits v1.0.0）。
