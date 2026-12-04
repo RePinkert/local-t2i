@@ -153,6 +153,20 @@ NPU 比 OpenCL 快 4.7 倍、比 Vulkan 快 94 倍。Vulkan 在这台驱动上�
 
 入口：`ggml/src/ggml-hexagon/htp-fusion.cpp`、`htp-kparams.cpp`。现有框架已支持同算子链融合（`fuse_binary_nx`），缺的是广播（逐通道 scale/shift）这一档。
 
+### 7.5 实验支线：QNN 能不能顶替 DiT 的执行层
+
+**为什么值得赌。** 单步 45% 花在 1750 个逐元素算子上，这是 ggml「一算子一次调度一次全量读写」的必然结果；编译型运行时的图融合正好解这件事。另一头，矩阵乘 10.33 TF 只是**我们 kernel 的**峰值——骁龙 8 Elite 标称 NPU 约 45 TOPS INT8，折算 fp16 有 20 TF 量级，可能还藏着一倍余量。
+
+**边界：换后端，不换框架。** 保留 sd.cpp 的模型解析、VAE、文本编码、采样器与 CFG 调度，只把 42 层 DiT 的执行换成 QNN 编译产物。整个 DiT 必须可编译——**任何算子回落到 CPU 都不算数**，那既不满足「不许回退 CPU」的红线，也会因为图被打断而更慢。
+
+**判据：单层 ≥ 1.6 倍才继续。** 打点方式是把一层 transformer block（attention + FFN + 调制）导成 ONNX → QNN context binary，在设备上测同形状吞吐。基准值就在手边：一次前向 12.3 s 除以 42 层，**单层约 293 ms**。
+
+**如果成立**，按 2 倍估：单次前向 12.3 → 8 s，16 步 cfg3 约 256 s + VAE 92 + 文本 59 ≈ 407 s；再叠加 7.2 的文本编码上 NPU，约 350 s。
+
+**历史包袱已过期**：`spike-gpu-era.md` 里这条被标为「不可执行」，理由是「需要 Linux x86_64 主机 + QAIRT/QNN SDK，本机是 Windows 且无 WSL」。现在有 WSL Ubuntu 24.04，且已经在上面构建过 NPU 二进制。
+
+**失败就关掉**，把实测数字写进 `report/spike.md`——它至少能回答「ggml 离硬件天花板还有多远」。这条支线**不许拖慢主线**（文本编码上 NPU 与 APK）。
+
 ## 8. 源码树与构建
 
 - `~/sdcpp`（唯一有效树）：`build/` 是 HTP 版，`build-ocl/` OpenCL，`build-vk/` Vulkan（仅对照），`build-multi/` 三后端 + `test-backend-ops`。
