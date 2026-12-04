@@ -8,16 +8,16 @@ def read(name):
     return (NODE / "com" / "at2i" / "node" / name).read_text(encoding="utf-8")
 
 
-def test_the_cpu_fallback_strips_every_gpu_only_flag():
+def test_the_lora_retry_stays_on_npu_and_never_falls_back_to_cpu():
     server = read("NodeServer.java")
-    fallback = server[server.index("falling back to the cpu"):]
-    for flag in ("--params-backend", "--max-vram", "--disable-prefetch", "--conv-direct", "--flash-attn", "--lora-apply-mode", "--type"):
-        assert '"%s".equals(item)' % flag in fallback, flag
+    assert "retrying on npu without lora" in server
+    assert "falling back to the cpu" not in server
+    assert "--max-vram" not in server
 
 
-def test_the_gpu_result_passes_three_guards_before_it_is_served():
+def test_the_picture_guard_checks_noise_and_color_diversity():
     server = read("NodeServer.java")
-    assert "unetPeak < 2.0 || unetPeak > 20.0" in server
+    assert "PictureCheck.looksWrong" in server
     check = read("PictureCheck.java")
     assert "small / full < 0.6" in check
     assert "seen.size() < 2000" in check

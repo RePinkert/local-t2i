@@ -63,8 +63,9 @@ def test_sd15_is_completely_removed_from_app_and_manifest():
 def test_the_node_runs_moss_with_the_prompt_it_was_given():
     server = read("NodeServer.java")
     assert 'command.add("-p")' in server
-    assert "command.add(prompt);" in server
+    assert "command.add(effectivePrompt);" in server
     assert "--backend" in server
+    assert "diffusion=HTP0,te=HTP0,vae=cpu" in server
     assert "store.backend()" in server
     assert '"--diffusion-model"' in server
     assert '"--llm"' in server
@@ -108,16 +109,21 @@ def test_the_hard_timeout_covers_the_longest_advertised_run():
     assert "public int secondsFor(" in store
 
 
-def test_sharded_gpu_loading_is_default_and_uses_disk_params_with_vram_budget():
+def test_npu_is_default_and_never_uses_max_vram_or_vulkan_sharding():
     store = read("ModelStore.java")
     server = read("NodeServer.java")
-    assert '"Vulkan0-sharded"' in store
-    assert 'getString("backend", "Vulkan0-sharded")' in store
-    assert '"--params-backend"' in server
-    assert '"diffusion=disk,te="' in server
-    assert '"--max-vram"' in server
-    assert '"Vulkan0=" + store.vramBudgetGib(availableMb)' in server
-    assert '"--disable-prefetch"' in server
+    page = (ROOT / "src" / "device" / "index.html").read_text(encoding="utf-8")
+    assert 'getString("backend", "htp")' in store
+    assert "Vulkan0-sharded" not in store
+    assert "--max-vram" not in server
+    assert "--lora-apply-mode" not in server
+    assert "diffusion=HTP0,te=HTP0,vae=cpu" in server
+    assert "off,diffusion=on" in server
+    assert "^vae\\\\.=f16" in server
+    assert "guidance_schedule=" in server
+    assert "分片显存预算" not in page
+    assert "vramGroup" not in page
+    assert "Vulkan0-sharded" not in page
 
 
 def test_the_node_says_what_it_is_downloading_in_readable_chinese():
@@ -128,7 +134,7 @@ def test_the_node_says_what_it_is_downloading_in_readable_chinese():
 
 
 def test_the_node_apk_avoids_what_android_cannot_compile():
-    for name in ("MainActivity.java", "NodeServer.java", "NodeService.java", "ModelStore.java", "TinyHttp.java", "SystemTelemetry.java"):
+    for name in ("MainActivity.java", "NodeServer.java", "NodeService.java", "ModelStore.java", "TinyHttp.java", "SystemTelemetry.java", "LoraCheck.java", "NpuPlan.java"):
         text = read(name)
         assert "->" not in text, name
         assert ".resolve(" not in text, name
@@ -192,8 +198,7 @@ def test_the_app_exposes_aspect_ratio_fhd_budget_and_settings():
     assert '"/logs"' in server
     assert '\\"rss_mb\\"' in server
     assert '"--vae-tiling"' in server
-    assert '"--cache-mode"' in server
-    assert '"easycache"' in server
+    assert '"--extra-sample-args"' in server
     assert '"-t"' in server
     assert '\\"eta_seconds\\"' in server
     assert "[hidden] { display: none !important; }" in page
@@ -212,16 +217,27 @@ def test_the_app_exposes_aspect_ratio_fhd_budget_and_settings():
     assert "data-tier=\"draft\"" not in page
     assert "data-tier=\"preview\"" not in page
     assert "settingsPanel" in page
-    assert "Vulkan0-sharded" in page
+    assert 'data-backend="htp"' in page
+    assert "loraChips" in page
     assert "startReconnect" in page
     assert "recoveryCard" in page
 
 
-def test_the_node_falls_back_to_the_cpu_when_the_gpu_gives_nothing():
+def test_lora_is_validated_priced_retried_without_lora_and_reported():
     server = read("NodeServer.java")
-    assert "looksWrong" in server
-    assert "falling back to the cpu" in server
-    assert "PictureCheck" in server
+    store = read("ModelStore.java")
+    plan = read("NpuPlan.java")
+    page = (ROOT / "src" / "device" / "index.html").read_text(encoding="utf-8")
+    assert "LoraCheck.check" in store
+    assert "lora_rejected" in server
+    assert "retrying on npu without lora" in server
+    assert "lora_dropped" in server
+    assert "lora_notice" in server
+    assert "PictureCheck.looksWrong" in server
+    assert "3.35" in plan
+    assert "+3.35" in page or "3.35" in page
+    assert "lora_dropped" in page
+    assert "lora_notice" in page
 
 
 def test_the_noise_check_compares_the_picture_with_its_own_blocks():
@@ -245,14 +261,10 @@ def test_the_node_reports_the_progress_of_a_run():
     assert "running" in server
 
 
-def test_the_gpu_path_enables_fast_dequant_route_for_moss():
+def test_the_node_rejects_vulkan_and_uses_npu_for_text_encoder():
     server = read("NodeServer.java")
-    assert "GGML_VK_FORCE_DEQUANT_MMQ" in server
-    assert "GGML_IM2COL_F32" in server
-    assert "GGML_VK_NO_F16ACC" in server
-    patch = (ROOT / "scripts" / "patches" / "0001-vulkan-quantized-matmul-on-this-gpu.patch").read_bytes()
-    assert b'getenv("GGML_VK_FORCE_DEQUANT_MMQ")' in patch
-    assert b"qx_needs_dequant = mmp_map == nullptr || x_non_contig || (force_dequant && ggml_is_quantized(src0->type))" in patch
+    assert "vulkan is disabled" in server
+    assert "diffusion=HTP0,te=HTP0,vae=cpu" in server
 
 
 def test_the_node_says_which_model_file_is_missing():
@@ -317,11 +329,11 @@ def test_the_node_memory_maps_the_model_weights():
     assert '"--mmap"' in server
 
 
-def test_the_node_picks_the_text_encoder_backend_by_free_memory():
+def test_the_node_runs_text_encoder_on_npu_without_disk_sharding():
     server = read("NodeServer.java")
-    assert 'if ("Vulkan0".equals(teDev) && availableMb < 7500)' in server
-    assert '"te=disk"' in server
-    assert '",te=" + teDev + ",vae=" + vaeDev' in server
+    assert "diffusion=HTP0,te=HTP0,vae=cpu" in server
+    assert "--params-backend" not in server
+    assert "--max-vram" not in server
 
 
 def test_the_node_watches_the_runtime_memory_and_persists_jobs():
@@ -330,7 +342,7 @@ def test_the_node_watches_the_runtime_memory_and_persists_jobs():
     assert "processRssKb" in server
     assert "VmRSS:" in server
     assert "destroyForcibly" in server
-    assert "1500L * 1024" in server
+    assert "1000L * 1024" in server
     assert "7000L * 1024" in server
     assert "residency_kill_kb" in server
     assert "saveJob(" in server
@@ -366,23 +378,18 @@ def test_the_quality_label_names_the_ratio_dimensions_and_steps():
     assert "步" in store
 
 
-def test_telemetry_panel_max_vram_and_one_second_timer():
+def test_telemetry_panel_and_one_second_timer():
     telemetry = read("SystemTelemetry.java")
     server = read("NodeServer.java")
-    store = read("ModelStore.java")
     page = (ROOT / "src" / "device" / "index.html").read_text(encoding="utf-8")
     assert "/proc/meminfo" in telemetry
     assert "/sys/class/kgsl/kgsl-3d0" in telemetry
     assert "/proc/pressure/memory" in telemetry
     assert '"/telemetry"' in server
-    assert "isMaxVramMode" in store
-    assert "availableMb - 1024.0" in store
-    assert 'data-vram="max"' in page
     assert 'id="panePerf"' in page
     assert "setInterval(watchProgress, 1000)" in page
     assert "setInterval(renderProgressClock, 1000)" in page
     assert "inFlightGenerate" in page
-    assert "GGML_VK_DEQUANT_CACHE_MB" in server
     assert "bench-tmp.png" in server
 
 def test_the_telemetry_reports_only_what_it_can_measure():
@@ -412,7 +419,7 @@ def test_the_apk_carries_the_npu_stack_and_reports_its_backends():
     assert "artifacts\\hexagon" in build
     assert 'id="perfNpuDevices"' in page
     assert "fetch('/devices'" in page
-    assert '"htp".equals(backend)' in server
+    assert "buildNpuCommand" in server
     assert 'data-backend="htp"' in page
 
 def test_a_cpu_run_is_refused_and_never_used_as_a_fallback():
@@ -420,5 +427,5 @@ def test_a_cpu_run_is_refused_and_never_used_as_a_fallback():
     agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     assert "CPU_ALLOWED = false" in server
     assert "\"cpu is disabled" in server
-    assert '!"cpu".equals(backend) && !onNpu && CPU_ALLOWED' in server
+    assert "falling back to the cpu" not in server
     assert "开发期禁止 CPU" in agents

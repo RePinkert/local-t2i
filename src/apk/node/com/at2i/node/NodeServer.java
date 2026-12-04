@@ -208,13 +208,16 @@ public class NodeServer {
         if (steps > 0) {
             store.setSteps(steps);
         }
-        String vram = field(text, "vram_gib");
-        if (!vram.isEmpty()) {
-            store.setVramBudgetGib(vram);
-        }
         String accel = field(text, "accel");
         if (!accel.isEmpty()) {
             store.setAccel(accel);
+        }
+        if (text.contains("\"lora\"")) {
+            store.setLora(field(text, "lora"));
+        }
+        double strength = decimal(text, "lora_strength", -1.0);
+        if (strength > 0.0) {
+            store.setLoraStrength(strength);
         }
         return TinyHttp.Answer.json(settingsJson());
     }
@@ -222,7 +225,11 @@ public class NodeServer {
     private String settingsJson() {
         long freeMb = memAvailableMb();
         long totalMb = memTotalMb();
-        int estSec = store.secondsFor(store.model(), store.steps(), store.width(), store.height());
+        int steps = store.steps();
+        int w = store.width();
+        int h = store.height();
+        int estSec = store.secondsFor(store.model(), steps, w, h);
+        int loraExtraSec = NpuPlan.loraSeconds(steps, w, h);
         return "{\"model\":\"" + store.model() + "\""
                 + ",\"model_name\":\"" + store.modelName() + "\""
                 + ",\"backend\":\"" + store.backend() + "\""
@@ -232,21 +239,23 @@ public class NodeServer {
                 + ",\"tier_label\":\"" + escape(store.tierLabel()) + "\""
                 + ",\"accel\":\"" + store.accel() + "\""
                 + ",\"accel_label\":\"" + escape(store.accelLabel()) + "\""
-                + ",\"turbo_lora\":\"" + escape(store.turboLoraName()) + "\""
-                + ",\"width\":" + store.width()
-                + ",\"height\":" + store.height()
-                + ",\"steps\":" + store.steps()
+                + ",\"lora\":\"" + escape(store.lora()) + "\""
+                + ",\"lora_strength\":" + String.format(java.util.Locale.US, "%.2f", store.loraStrength())
+                + ",\"lora_step_s\":" + String.format(java.util.Locale.US, "%.2f", NpuPlan.LORA_SECONDS_PER_STEP_1K)
+                + ",\"lora_extra_s\":" + loraExtraSec
+                + ",\"loras\":" + store.loraListJson()
+                + ",\"width\":" + w
+                + ",\"height\":" + h
+                + ",\"steps\":" + steps
                 + ",\"eta_seconds\":" + estSec
                 + ",\"quality_label\":\"" + escape(store.qualityName()) + "\""
-                + ",\"vram_mode\":\"" + escape(store.vramBudgetMode()) + "\""
-                + ",\"vram_gib\":\"" + escape(store.vramBudgetGib(freeMb)) + "\""
                 + ",\"ready\":" + (store.ready() ? "true" : "false")
                 + ",\"missing\":\"" + escape(store.missing()) + "\""
                 + ",\"free_mb\":" + freeMb
                 + ",\"total_mb\":" + totalMb
                 + ",\"downloading\":" + (NodeService.downloading ? "true" : "false")
-                + ",\"download_text\":\"" + escape(NodeService.downloadText)
-                + "\",\"download_percent\":" + NodeService.downloadPercent
+                + ",\"download_text\":\"" + escape(NodeService.downloadText) + "\""
+                + ",\"download_percent\":" + NodeService.downloadPercent
                 + ",\"last_job\":" + store.lastJobJson()
                 + "}";
     }
@@ -259,13 +268,16 @@ public class NodeServer {
         long elapsed = startedAt > 0 ? Math.max(0L, (now - startedAt) / 1000L) : 0L;
         long phaseElapsed = phaseStartedAt > 0 ? Math.max(0L, (now - phaseStartedAt) / 1000L) : elapsed;
         long estTotal = store.secondsFor(store.model(), steps, w, h);
+        double vaeEst = NpuPlan.VAE_SECONDS_1K * Math.pow((double) w * (double) h / 1048576.0, 1.2)
+                * (NpuPlan.needsTiling(w, h) ? NpuPlan.VAE_TILED_FACTOR : 1.0);
         long etaRemaining;
         if (unetDone >= 1 && unetDone < steps && avgStepSec > 0.0) {
             double sinceLast = Math.max(0.0, (now - lastStepAt) / 1000.0);
-            double remaining = (steps - unetDone) * avgStepSec - sinceLast + 6.0;
+            double remaining = (steps - unetDone) * avgStepSec - sinceLast + vaeEst;
             etaRemaining = Math.max(2L, Math.round(remaining));
         } else if (unetDone >= steps && running) {
-            etaRemaining = 6L;
+            double sinceLast = lastStepAt > 0 ? Math.max(0.0, (now - lastStepAt) / 1000.0) : 0.0;
+            etaRemaining = Math.max(5L, Math.round(vaeEst - sinceLast));
         } else {
             etaRemaining = Math.max(5L, estTotal - phaseElapsed);
         }
@@ -277,9 +289,12 @@ public class NodeServer {
                 + ",\"aspect\":\"" + store.aspect() + "\""
                 + ",\"tier\":\"" + store.tier() + "\""
                 + ",\"accel\":\"" + store.accel() + "\""
+                + ",\"lora\":\"" + escape(store.lora()) + "\""
+                + ",\"lora_strength\":" + String.format(java.util.Locale.US, "%.2f", store.loraStrength())
+                + ",\"lora_dropped\":" + (loraDropped ? "true" : "false")
+                + ",\"lora_notice\":\"" + escape(loraNotice) + "\""
                 + ",\"label\":\"" + escape(store.qualityName()) + "\""
-                + ",\"vram_mode\":\"" + escape(store.vramBudgetMode()) + "\""
-                + ",\"vram_gib\":\"" + escape(store.vramBudgetGib(freeMb)) + "\""
+                + ",\"phase\":\"" + escape(activePhase) + "\""
                 + ",\"steps\":" + steps
                 + ",\"width\":" + w
                 + ",\"height\":" + h
@@ -372,6 +387,18 @@ public class NodeServer {
         }
         String chosen = store.model();
         String backend = field(text, "backend");
+        if (!CPU_ALLOWED && ("cpu".equals(backend) || "hybrid".equals(backend))) {
+            TinyHttp.Answer blocked = TinyHttp.Answer.json(
+                    "{\"error\":\"cpu is disabled: a cpu run costs hours, so it is treated as a failure\",\"backend\":\"" + escape(backend) + "\"}");
+            blocked.code = 400;
+            return blocked;
+        }
+        if ("Vulkan0".equals(backend) || "Vulkan0-sharded".equals(backend)) {
+            TinyHttp.Answer blocked = TinyHttp.Answer.json(
+                    "{\"error\":\"vulkan is disabled on this device: use hexagon npu (htp)\",\"backend\":\"" + escape(backend) + "\"}");
+            blocked.code = 400;
+            return blocked;
+        }
         boolean backendAsked = false;
         for (int i = 0; i < ModelStore.BACKENDS.length; i++) {
             if (ModelStore.BACKENDS[i].equals(backend)) {
@@ -381,12 +408,6 @@ public class NodeServer {
         if (!backendAsked) {
             backend = store.backend();
         }
-        if (!CPU_ALLOWED && ("cpu".equals(backend) || "hybrid".equals(backend))) {
-            TinyHttp.Answer blocked = TinyHttp.Answer.json(
-                    "{\"error\":\"cpu is disabled: a cpu run costs hours, so it is treated as a failure\",\"backend\":\"" + escape(backend) + "\"}");
-            blocked.code = 400;
-            return blocked;
-        }
         if (!store.ready()) {
             TinyHttp.Answer waiting = TinyHttp.Answer.json(
                     "{\"error\":\"the model is not on the device yet\",\"missing\":\""
@@ -394,8 +415,7 @@ public class NodeServer {
             waiting.code = 503;
             return waiting;
         }
-        boolean sharded = "Vulkan0-sharded".equals(backend);
-        long needMb = sharded ? 1800 : 2500;
+        long needMb = 2500;
         long availableMb = memAvailableMb();
         if (availableMb >= 0 && availableMb < needMb) {
             TinyHttp.Answer low = TinyHttp.Answer.json(
@@ -411,134 +431,37 @@ public class NodeServer {
         if (prompt.isEmpty()) {
             prompt = "a lovely cat";
         }
+        String accel = field(text, "accel");
+        if (accel.isEmpty()) {
+            accel = store.accel();
+        }
+        String loraName = text.contains("\"lora\"") ? ModelStore.stripSafetensors(field(text, "lora").trim()) : store.lora();
+        double loraStrength = decimal(text, "lora_strength", store.loraStrength());
+        if (loraStrength < 0.1 || loraStrength > 1.5) {
+            loraStrength = 1.0;
+        }
+        if (!loraName.isEmpty()) {
+            File loraFile = store.loraFile(loraName);
+            LoraCheck.Verdict verdict = store.checkLora(loraFile);
+            if (!verdict.ok) {
+                TinyHttp.Answer badLora = TinyHttp.Answer.json(
+                        "{\"error\":\"" + escape(verdict.reason) + "\",\"lora\":\"" + escape(loraName) + "\",\"lora_rejected\":true}");
+                badLora.code = 400;
+                return badLora;
+            }
+        }
         String stamp = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss").format(new java.util.Date());
         boolean benchmark = text.contains("\"benchmark\":true") || text.contains("\"benchmark\": true");
         File picture = benchmark ? new File(store.root(), "bench-tmp.png") : new File(store.out(), "at2i-" + stamp + ".png");
         if (benchmark && picture.isFile()) {
             picture.delete();
         }
-        boolean onNpu = "htp".equals(backend);
         extraEnv = parseEnv(field(text, "hex_env"));
-        List<String> command = new ArrayList<>();
-        command.add((onNpu ? hexBinary() : store.binary()).getAbsolutePath());
-        command.add("--mmap");
-        command.add("--diffusion-model");
-        command.add(store.moss().getAbsolutePath());
-        command.add("--llm");
-        command.add(store.textEncoder().getAbsolutePath());
-        command.add("--vae");
-        command.add(store.mossVae().getAbsolutePath());
-        if (store.mossTokenizer().isFile()) {
-            command.add("--tokenizer");
-            command.add(store.mossTokenizer().getAbsolutePath());
-        }
-        String accel = field(text, "accel");
-        if (accel.isEmpty()) {
-            accel = store.accel();
-        }
-        int cores = Math.max(4, Math.min(6, Runtime.getRuntime().availableProcessors()));
-        command.add("-t");
-        command.add(String.valueOf(cores));
-        if ("turbo".equals(accel)) {
-            command.add("--cfg-scale");
-            command.add("1.0");
-            if (steps >= 6) {
-                command.add("--cache-mode");
-                command.add("easycache");
-                if (steps >= 10) {
-                    command.add("--cache-option");
-                    command.add("threshold=0.25,start=0.10,end=0.95");
-                }
-            }
-            String loraName = store.turboLoraName();
-            if (!loraName.isEmpty()) {
-                command.add("--lora-model-dir");
-                command.add(store.loras().getAbsolutePath());
-                prompt = prompt + " <lora:" + loraName + ":1>";
-            }
-        } else {
-            command.add("--cfg-scale");
-            command.add("3.0");
-            if ("taylorseer".equals(accel) && steps >= 6) {
-                command.add("--cache-mode");
-                command.add("taylorseer");
-                command.add("--cache-option");
-                command.add("Fn=2,Bn=1,threshold=0.25,warmup=2");
-            } else if ("easycache".equals(accel) && steps >= 6) {
-                command.add("--cache-mode");
-                command.add("easycache");
-                command.add("--cache-option");
-                command.add("threshold=0.25,start=0.15,end=0.95");
-            }
-        }
-        if (steps <= 8) {
-            command.add("--flow-shift");
-            command.add("3.0");
-        }
-        String gpuFlags = field(text, "gpu_flags");
-        boolean useFlashAttn = gpuFlags.contains("fa");
-        String vaeDev = gpuFlags.contains("vae_cpu") ? "cpu" : "Vulkan0";
-        String teDev = gpuFlags.contains("te_gpu") ? "Vulkan0" : "cpu";
-        if ((long) width * (long) height >= 512L * 512L) {
-            command.add("--vae-tiling");
-            if (!"cpu".equals(backend) && "Vulkan0".equals(vaeDev)) {
-                command.add("--vae-tile-size");
-                command.add("256");
-                command.add("--vae-tile-overlap");
-                command.add("0.125");
-            }
-        }
-        command.add("-H");
-        command.add(String.valueOf(height));
-        command.add("-W");
-        command.add(String.valueOf(width));
-        command.add("-p");
-        command.add(prompt);
-        command.add("--steps");
-        command.add(String.valueOf(steps));
-        if (onNpu) {
-            command.add("--backend");
-            command.add("diffusion=HTP0,te=cpu,vae=cpu");
-        } else if ("cpu".equals(backend)) {
-            command.add("--offload-to-cpu");
-            command.add("--backend");
-            command.add("cpu");
-        } else if ("hybrid".equals(backend)) {
-            command.add("--offload-to-cpu");
-            command.add("--backend");
-            command.add("diffusion=cpu,te=cpu,vae=" + vaeDev);
-        } else if (sharded) {
-            command.add("--flash-attn");
-            command.add(useFlashAttn ? "on" : "off");
-            command.add("--backend");
-            command.add("diffusion=Vulkan0,te=" + teDev + ",vae=" + vaeDev);
-            command.add("--params-backend");
-            command.add("diffusion=disk,te=" + ("Vulkan0".equals(teDev) ? "disk" : "cpu") + ",vae=cpu");
-            command.add("--max-vram");
-            command.add("Vulkan0=" + store.vramBudgetGib(availableMb));
-            long prefetchFloor = store.isMaxVramMode() ? 2500L : 4500L;
-            if (availableMb > 0 && availableMb < prefetchFloor) {
-                command.add("--disable-prefetch");
-            }
-        } else {
-            command.add("--flash-attn");
-            command.add(useFlashAttn ? "on" : "off");
-            command.add("--backend");
-            command.add("diffusion=" + backend + ",te=" + teDev + ",vae=" + vaeDev);
-            if ("Vulkan0".equals(teDev) && availableMb < 7500) {
-                command.add("--params-backend");
-                command.add("te=disk");
-            }
-        }
-        command.add("-s");
-        command.add(String.valueOf(seed));
-        command.add("-o");
-        command.add(picture.getAbsolutePath());
-        command.add("-v");
-        long budgetSeconds = 1800 + 2L * store.secondsFor(chosen, steps, width, height);
+        List<String> command = buildNpuCommand(prompt, width, height, steps, seed, accel, loraName, loraStrength, availableMb, picture);
+        long budgetSeconds = 1800 + 2L * store.secondsFor(accel, steps, width, height, prompt.length(), !loraName.isEmpty());
         long totalMb = memTotalMb();
-        long capKb = (store.isMaxVramMode() && totalMb > 2048) ? Math.max(7000L, totalMb - 1024L) * 1024 : 7000L * 1024;
-        long freeFloorKb = store.isMaxVramMode() ? 900L * 1024 : 1500L * 1024;
+        long capKb = totalMb > 2048 ? Math.max(7000L, totalMb - 1024L) * 1024 : 7000L * 1024;
+        long freeFloorKb = 1000L * 1024;
         residencyKillKb = 0;
         killReason = "";
         lastExitCode = -999;
@@ -546,9 +469,11 @@ public class NodeServer {
         peakRssKb = 0;
         segmentsUsed = 0;
         fellBackToCpu = false;
+        loraDropped = false;
+        loraNotice = "";
         cancelRequested = false;
         lastGpuOutput = "";
-        actualBackend = backend;
+        actualBackend = "htp";
         unetPeak = 0.0;
         unetDone = 0;
         firstStepAt = 0;
@@ -562,7 +487,7 @@ public class NodeServer {
         running = true;
         store.saveJob(prompt, store.aspect(), store.tier(), width, height, steps, seed, backend, "running", "");
         try {
-            run(command, backend, gpuFlags, budgetSeconds, capKb, freeFloorKb);
+            run(command, backend, "", budgetSeconds, capKb, freeFloorKb);
             if (cancelRequested) {
                 store.saveJob(prompt, store.aspect(), store.tier(), width, height, steps, seed, backend, "cancelled", "已由用户手动停止");
                 TinyHttp.Answer stopped = TinyHttp.Answer.json("{\"error\":\"generation cancelled by user\",\"cancelled\":true}");
@@ -571,89 +496,67 @@ public class NodeServer {
             }
             if (residencyKillKb > 0) {
                 store.saveJob(prompt, store.aspect(), store.tier(), width, height, steps, seed, backend,
-                        "oom_guard", "已触发防崩溃内存保护，建议降低分片显存预算或像素规模后重试");
+                        "oom_guard", "已触发防崩溃内存保护，建议关闭后台应用或降低分辨率（1K 高清）后重试");
                 TinyHttp.Answer guarded = TinyHttp.Answer.json(
                         "{\"error\":\"memory guard stopped the runtime to prevent reboot\",\"residency_kill_kb\":" + residencyKillKb + "}");
                 guarded.code = 503;
                 return guarded;
             }
-            boolean wrongNumbers = unetPeak > 0.0 && (unetPeak < 2.0 || unetPeak > 20.0);
-            boolean noise = picture.isFile() && !"cpu".equals(backend) && !onNpu
-                    && (PictureCheck.looksWrong(picture) || wrongNumbers);
-            if (wrongNumbers) {
-                Log.w(TAG, "the gpu produced numbers outside the sane range: " + unetPeak);
-            }
-            if (!picture.isFile() || noise) {
-                if (!"cpu".equals(backend) && !onNpu && CPU_ALLOWED) {
-                    lastGpuOutput = lastRuntimeOutput;
-                    Log.w(TAG, noise ? "the gpu result looks like noise, falling back to the cpu"
-                                     : "the gpu run produced no picture, falling back to the cpu");
-                    List<String> fallback = new ArrayList<>();
-                    boolean hasOffload = false;
-                    int at = 0;
-                    while (at < command.size()) {
-                        String item = command.get(at);
-                        if ("--backend".equals(item)) {
-                            fallback.add(item);
-                            fallback.add("cpu");
-                            at += 2;
-                            continue;
-                        }
-                        if ("--params-backend".equals(item) || "--max-vram".equals(item)) {
-                            at += 2;
-                            continue;
-                        }
-                        if ("--disable-prefetch".equals(item)) {
-                            at += 1;
-                            continue;
-                        }
-                        if ("--conv-direct".equals(item) || "--flash-attn".equals(item)
-                                || "--lora-apply-mode".equals(item) || "--type".equals(item)) {
-                            at += 2;
-                            continue;
-                        }
-                        if ("--offload-to-cpu".equals(item)) {
-                            hasOffload = true;
-                        }
-                        fallback.add(item);
-                        at += 1;
-                    }
-                    if (!hasOffload) {
-                        fallback.add("--offload-to-cpu");
-                    }
-                    unetDone = 0;
-                    firstStepAt = 0;
-                    lastStepAt = 0;
-                    avgStepSec = 0.0;
-                    fellBackToCpu = true;
-                    actualBackend = "cpu (fallback)";
-                    phaseStartedAt = System.currentTimeMillis();
-                    run(fallback, "cpu", "", budgetSeconds, capKb, freeFloorKb);
-                    if (cancelRequested) {
-                        store.saveJob(prompt, store.aspect(), store.tier(), width, height, steps, seed, "cpu", "cancelled", "已由用户手动停止");
-                        TinyHttp.Answer stopped = TinyHttp.Answer.json("{\"error\":\"generation cancelled by user\",\"cancelled\":true}");
-                        stopped.code = 499;
-                        return stopped;
-                    }
+            boolean badPicture = !picture.isFile() || PictureCheck.looksWrong(picture);
+            if (badPicture && !loraName.isEmpty()) {
+                if (picture.isFile()) {
+                    picture.delete();
                 }
-                if (!picture.isFile()) {
+                lastGpuOutput = lastRuntimeOutput;
+                Log.w(TAG, "the npu run with lora failed, retrying on npu without lora");
+                List<String> retryCommand = buildNpuCommand(prompt, width, height, steps, seed, accel, "", 1.0, memAvailableMb(), picture);
+                unetDone = 0;
+                unetPeak = 0.0;
+                firstStepAt = 0;
+                lastStepAt = 0;
+                avgStepSec = 0.0;
+                loraDropped = true;
+                loraNotice = "LoRA 运行失败，已去掉 LoRA 在 NPU 上重试完成，本次成图未使用 LoRA";
+                phaseStartedAt = System.currentTimeMillis();
+                run(retryCommand, backend, "", budgetSeconds, capKb, freeFloorKb);
+                if (cancelRequested) {
+                    store.saveJob(prompt, store.aspect(), store.tier(), width, height, steps, seed, backend, "cancelled", "已由用户手动停止");
+                    TinyHttp.Answer stopped = TinyHttp.Answer.json("{\"error\":\"generation cancelled by user\",\"cancelled\":true}");
+                    stopped.code = 499;
+                    return stopped;
+                }
+                if (residencyKillKb > 0) {
                     store.saveJob(prompt, store.aspect(), store.tier(), width, height, steps, seed, backend,
-                            residencyKillKb > 0 ? "oom_guard" : "failed", "渲染未产出图片");
-                    TinyHttp.Answer broken = TinyHttp.Answer.json(
-                            "{\"error\":\"the runtime produced no picture\",\"cpu_allowed\":" + (CPU_ALLOWED ? "true" : "false")
-                                    + ",\"residency_kill_kb\":" + residencyKillKb + ",\"runtime\":\""
-                                    + escape(lastRuntimeOutput) + "\"}");
-                    broken.code = 500;
-                    return broken;
+                            "oom_guard", "已触发防崩溃内存保护，建议关闭后台应用或降低分辨率（1K 高清）后重试");
+                    TinyHttp.Answer guarded = TinyHttp.Answer.json(
+                            "{\"error\":\"memory guard stopped the runtime to prevent reboot\",\"residency_kill_kb\":" + residencyKillKb + "}");
+                    guarded.code = 503;
+                    return guarded;
                 }
+                badPicture = !picture.isFile() || PictureCheck.looksWrong(picture);
             }
-            store.saveJob(prompt, store.aspect(), store.tier(), width, height, steps, seed, backend, "done", "");
+            if (badPicture) {
+                store.saveJob(prompt, store.aspect(), store.tier(), width, height, steps, seed, backend,
+                        residencyKillKb > 0 ? "oom_guard" : "failed", "NPU 渲染未产出有效图片");
+                TinyHttp.Answer broken = TinyHttp.Answer.json(
+                        "{\"error\":\"npu runtime produced no valid picture\",\"cpu_allowed\":" + (CPU_ALLOWED ? "true" : "false")
+                                + ",\"lora_dropped\":" + (loraDropped ? "true" : "false")
+                                + ",\"residency_kill_kb\":" + residencyKillKb + ",\"runtime\":\""
+                                + escape(lastRuntimeOutput) + "\"}");
+                broken.code = 500;
+                return broken;
+            }
+            store.saveJob(prompt, store.aspect(), store.tier(), width, height, steps, seed, backend, "done", loraNotice);
             if (!benchmark) {
                 saveToAlbum(picture);
             }
             String encoded = base64(picture);
+            String usedLora = loraDropped ? "" : loraName;
             return TinyHttp.Answer.json("{\"created\":0,\"backend\":\"" + escape(actualBackend)
-                    + "\",\"fell_back\":" + (fellBackToCpu ? "true" : "false")
+                    + "\",\"fell_back\":false"
+                    + ",\"lora\":\"" + escape(usedLora) + "\""
+                    + ",\"lora_dropped\":" + (loraDropped ? "true" : "false")
+                    + ",\"lora_notice\":\"" + escape(loraNotice) + "\""
                     + ",\"segments\":" + segmentsUsed
                     + ",\"peak_rss_mb\":" + (peakRssKb / 1024)
                     + ",\"width\":" + width + ",\"height\":" + height
@@ -664,6 +567,76 @@ public class NodeServer {
             phaseStartedAt = 0;
             activePhase = "idle";
         }
+    }
+
+    private List<String> buildNpuCommand(
+            String prompt, int width, int height, int steps, int seed,
+            String accel, String loraName, double loraStrength, long availableMb, File picture) {
+        List<String> command = new ArrayList<String>();
+        command.add(hexBinary().getAbsolutePath());
+        command.add("--mmap");
+        command.add("--diffusion-model");
+        command.add(store.moss().getAbsolutePath());
+        command.add("--llm");
+        command.add(store.textEncoder().getAbsolutePath());
+        command.add("--vae");
+        command.add(store.mossVae().getAbsolutePath());
+        if (store.mossTokenizer().isFile()) {
+            command.add("--tokenizer");
+            command.add(store.mossTokenizer().getAbsolutePath());
+        }
+        int cores = Math.max(4, Math.min(8, Runtime.getRuntime().availableProcessors()));
+        command.add("-t");
+        command.add(String.valueOf(cores));
+        command.add("--backend");
+        command.add("diffusion=HTP0,te=HTP0,vae=cpu");
+        command.add("--flash-attn");
+        command.add("off,diffusion=on");
+        command.add("--tensor-type-rules");
+        command.add("^vae\\.=f16");
+        if ("turbo".equals(accel)) {
+            command.add("--cfg-scale");
+            command.add("1.0");
+        } else {
+            command.add("--cfg-scale");
+            command.add("3.0");
+            String schedule = NpuPlan.guidanceSchedule(accel, steps);
+            if (!schedule.isEmpty()) {
+                command.add("--extra-sample-args");
+                command.add("guidance_schedule=" + schedule);
+            }
+        }
+        if (steps <= 8) {
+            command.add("--flow-shift");
+            command.add("3.0");
+        }
+        if (NpuPlan.needsTiling(width, height) || (availableMb > 0 && availableMb < 5500)) {
+            command.add("--vae-tiling");
+            command.add("--vae-tile-size");
+            command.add("512");
+        }
+        String effectivePrompt = prompt;
+        if (loraName != null && !loraName.isEmpty()) {
+            command.add("--lora-model-dir");
+            command.add(store.loras().getAbsolutePath());
+            effectivePrompt = prompt + " <lora:" + loraName + ":"
+                    + String.format(java.util.Locale.US, "%.2f", loraStrength) + ">";
+        }
+        command.add("-H");
+        command.add(String.valueOf(height));
+        command.add("-W");
+        command.add(String.valueOf(width));
+        command.add("-p");
+        command.add(effectivePrompt);
+        command.add("--steps");
+        command.add(String.valueOf(steps));
+        command.add("-s");
+        command.add(String.valueOf(seed));
+        command.add("-o");
+        command.add(picture.getAbsolutePath());
+        command.add("--log-level");
+        command.add("info");
+        return command;
     }
 
     private TinyHttp.Answer save(TinyHttp.Request incoming) throws Exception {
@@ -792,63 +765,6 @@ public class NodeServer {
         }
         builder.environment().put("GGML_HEXAGON_ARCH", "v79");
         builder.environment().put("GGML_HEXAGON_LIBHTP_DIR", context.getApplicationInfo().nativeLibraryDir);
-        if (!"cpu".equals(backend) && !"htp".equals(backend)) {
-            if (!gpuFlags.contains("no_dequant")) {
-                builder.environment().put("GGML_VK_FORCE_DEQUANT_MMQ", "1");
-                if (gpuFlags.contains("dcache")) {
-                    long avail = memAvailableMb();
-                    if (avail >= 5000) {
-                        builder.environment().put("GGML_VK_DEQUANT_CACHE_MB", "1024");
-                    } else if (avail >= 3500) {
-                        builder.environment().put("GGML_VK_DEQUANT_CACHE_MB", "512");
-                    }
-                }
-            }
-            if (!gpuFlags.contains("no_im2col_f32")) {
-                builder.environment().put("GGML_IM2COL_F32", "1");
-            }
-            if (!gpuFlags.contains("no_f16_b")) {
-                builder.environment().put("GGML_VK_ADRENO_F16_B", "1");
-            }
-            if (gpuFlags.contains("large_tile")) {
-                builder.environment().put("GGML_VK_ADRENO_LARGE_TILE", "1");
-            }
-            if (gpuFlags.contains("split_submit")) {
-                builder.environment().put("GGML_VK_MAX_NODES_PER_SUBMIT", "4");
-            } else if (!gpuFlags.contains("no_split_submit")) {
-                builder.environment().put("GGML_VK_MAX_NODES_PER_SUBMIT", "8");
-            }
-            if (!gpuFlags.contains("no_serialize")) {
-                builder.environment().put("GGML_VK_SERIALIZE_SUBMISSIONS", "1");
-            }
-            if (gpuFlags.contains("op_timing")) {
-                builder.environment().put("GGML_VK_OP_TIMING", "1");
-            }
-            if (gpuFlags.contains("perf_log")) {
-                builder.environment().put("GGML_VK_PERF_LOGGER", "1");
-            }
-            if (gpuFlags.contains("no_coopmat")) {
-                builder.environment().put("GGML_VK_DISABLE_COOPMAT", "1");
-            }
-            if (gpuFlags.contains("no_fusion")) {
-                builder.environment().put("GGML_VK_DISABLE_FUSION", "1");
-            }
-            if (gpuFlags.contains("prefer_host")) {
-                builder.environment().put("GGML_VK_PREFER_HOST_MEMORY", "1");
-            }
-            if (gpuFlags.contains("reuse_buf")) {
-                builder.environment().put("GGML_VK_REUSE_BUFFERS", "1");
-            }
-            if (gpuFlags.contains("no_split_k")) {
-                builder.environment().put("GGML_VK_DISABLE_SPLIT_K", "1");
-            }
-            if (gpuFlags.contains("sd_no_f16")) {
-                builder.environment().put("SD_NO_F16", "1");
-            }
-            if (gpuFlags.contains("no_f16acc")) {
-                builder.environment().put("GGML_VK_NO_F16ACC", "1");
-            }
-        }
         activePhase = "loading";
         Log.i(TAG, "starting the runtime: " + command);
         Process process = builder.start();
@@ -908,16 +824,17 @@ public class NodeServer {
                     vkDiag.append(line).append('\n');
                 }
             }
-            if (line.contains("get_learned_condition")) {
+            if (line.contains("get_learned_condition") || line.contains("computing condition graph")) {
                 activePhase = "text_encode";
-            } else if (line.contains("decoding 1 latents") || line.contains("VAE decode")) {
+            } else if (line.contains("decoding 1 latents") || line.contains("VAE decode") || line.contains("vae decode graph")) {
                 activePhase = "vae_decode";
-            } else if (line.contains("MOSS-Image using") || line.contains("unet out:") || line.contains("sampling")) {
+            } else if (line.contains("MOSS-Image using") || line.contains("unet out:") || line.contains("sampling started") || line.contains("sampling")) {
                 activePhase = "diffusion";
             } else if (line.contains("loading tensors")) {
                 activePhase = "loading";
             }
             unetPeak = Math.max(unetPeak, unetPeakIn(line));
+            int progressed = stepProgressIn(line, activeSteps);
             if (line.contains("unet out:")) {
                 long now = System.currentTimeMillis();
                 unetDone++;
@@ -929,6 +846,18 @@ public class NodeServer {
                 } else {
                     lastStepAt = now;
                     avgStepSec = Math.max(1.0, ((now - firstStepAt) / 1000.0) / (unetDone - 1));
+                }
+            } else if (progressed > unetDone) {
+                long now = System.currentTimeMillis();
+                unetDone = progressed;
+                long baseStart = phaseStartedAt > 0 ? phaseStartedAt : startedAt;
+                if (firstStepAt == 0) {
+                    firstStepAt = now;
+                    lastStepAt = now;
+                    avgStepSec = Math.max(1.0, (now - baseStart) / 1000.0 / Math.max(1, unetDone));
+                } else {
+                    lastStepAt = now;
+                    avgStepSec = Math.max(1.0, ((now - firstStepAt) / 1000.0) / Math.max(1, unetDone - 1));
                 }
             }
             int segs = segmentsIn(line);
@@ -1129,9 +1058,38 @@ public class NodeServer {
 
     private static volatile boolean fellBackToCpu = false;
 
+    private static volatile boolean loraDropped = false;
+
+    private static volatile String loraNotice = "";
+
     private static volatile String actualBackend = "";
 
     private static volatile String activePhase = "idle";
+
+    private static int stepProgressIn(String line, int totalSteps) {
+        if (totalSteps <= 0 || !line.contains("s/it")) {
+            return 0;
+        }
+        String suffix = "/" + totalSteps;
+        int slash = line.indexOf(suffix);
+        if (slash <= 0) {
+            return 0;
+        }
+        int start = slash - 1;
+        while (start >= 0 && Character.isDigit(line.charAt(start))) {
+            start--;
+        }
+        start++;
+        if (start >= slash) {
+            return 0;
+        }
+        try {
+            int step = Integer.parseInt(line.substring(start, slash));
+            return step > 0 && step <= totalSteps ? step : 0;
+        } catch (NumberFormatException error) {
+            return 0;
+        }
+    }
 
     private static int segmentsIn(String line) {
         int usingAt = line.indexOf(" using ");
@@ -1221,6 +1179,34 @@ public class NodeServer {
         }
         try {
             return Integer.parseInt(text.substring(start, end));
+        } catch (NumberFormatException error) {
+            return fallback;
+        }
+    }
+
+    private static double decimal(String text, String name, double fallback) {
+        String needle = "\"" + name + "\"";
+        int at = text.indexOf(needle);
+        if (at < 0) {
+            return fallback;
+        }
+        int colon = text.indexOf(':', at + needle.length());
+        if (colon < 0) {
+            return fallback;
+        }
+        int start = colon + 1;
+        while (start < text.length() && (Character.isWhitespace(text.charAt(start)) || text.charAt(start) == '"')) {
+            start++;
+        }
+        int end = start;
+        while (end < text.length() && (Character.isDigit(text.charAt(end)) || text.charAt(end) == '.' || text.charAt(end) == '-')) {
+            end++;
+        }
+        if (end == start) {
+            return fallback;
+        }
+        try {
+            return Double.parseDouble(text.substring(start, end));
         } catch (NumberFormatException error) {
             return fallback;
         }

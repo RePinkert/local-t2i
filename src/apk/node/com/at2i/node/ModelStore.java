@@ -18,15 +18,17 @@ public class ModelStore {
 
     public static final String[] MODELS = {"moss"};
 
-    public static final String[] BACKENDS = {"Vulkan0-sharded", "hybrid", "Vulkan0", "htp", "cpu"};
+    public static final String[] BACKENDS = {"htp"};
 
     public static final String[] ASPECTS = {"1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3"};
 
     public static final String[] TIERS = {"hd", "fhd", "qhd"};
 
-    public static final String[] ACCELS = {"taylorseer", "easycache", "standard", "turbo"};
+    public static final String[] ACCELS = {"guided", "full", "turbo"};
 
     public static final int[] STEP_CHOICES = {4, 8, 16, 25};
+
+    private static final java.util.Map<String, LoraCheck.Verdict> LORA_CACHE = new java.util.HashMap<String, LoraCheck.Verdict>();
 
     private final Context context;
 
@@ -54,6 +56,26 @@ public class ModelStore {
         File dir = new File(models(), "loras");
         if (!dir.isDirectory() && !dir.mkdirs()) {
             Log.e(TAG, "could not make " + dir);
+        }
+        return dir;
+    }
+
+    public File externalModels() {
+        File dir = context.getExternalFilesDir("models");
+        if (dir != null && !dir.isDirectory()) {
+            dir.mkdirs();
+        }
+        return dir;
+    }
+
+    public File externalLoras() {
+        File ext = externalModels();
+        if (ext == null) {
+            return null;
+        }
+        File dir = new File(ext, "loras");
+        if (!dir.isDirectory()) {
+            dir.mkdirs();
         }
         return dir;
     }
@@ -96,13 +118,13 @@ public class ModelStore {
     }
 
     public String aspect() {
-        String value = getPreferences().getString("aspect", "16:9");
+        String value = getPreferences().getString("aspect", "1:1");
         for (int i = 0; i < ASPECTS.length; i++) {
             if (ASPECTS[i].equals(value)) {
                 return value;
             }
         }
-        return "16:9";
+        return "1:1";
     }
 
     public void setAspect(String value) {
@@ -194,9 +216,9 @@ public class ModelStore {
     }
 
     public int steps() {
-        int value = getPreferences().getInt("steps", 4);
+        int value = getPreferences().getInt("steps", 16);
         if (value < 1 || value > 50) {
-            return 4;
+            return 16;
         }
         return value;
     }
@@ -208,13 +230,13 @@ public class ModelStore {
     }
 
     public String accel() {
-        String value = getPreferences().getString("accel", "taylorseer");
+        String value = getPreferences().getString("accel", "guided");
         for (int i = 0; i < ACCELS.length; i++) {
             if (ACCELS[i].equals(value)) {
                 return value;
             }
         }
-        return "taylorseer";
+        return "guided";
     }
 
     public void setAccel(String value) {
@@ -228,16 +250,13 @@ public class ModelStore {
 
     public String accelLabel() {
         String a = accel();
-        if ("taylorseer".equals(a)) {
-            return "TaylorSeer 预测加速";
+        if ("full".equals(a)) {
+            return "全程引导 (CFG 3.0)";
         }
         if ("turbo".equals(a)) {
             return "极速单路 (CFG 1.0)";
         }
-        if ("standard".equals(a)) {
-            return "标准质量 (CFG 3.0)";
-        }
-        return "DiT 缓存加速 (EasyCache)";
+        return "引导区间 (CFG 3→1)";
     }
 
     public String qualityName() {
@@ -248,29 +267,21 @@ public class ModelStore {
     }
 
     public int secondsFor(String model, int stepCount, int w, int h) {
-        double pixelScale = Math.max(1.0, ((double) w * (double) h) / (512.0 * 512.0));
-        double perStep = ("hybrid".equals(backend()) || "cpu".equals(backend())) ? 155.0 : 182.0;
-        perStep *= Math.pow(pixelScale, 1.05);
-        String a = accel();
-        if ("turbo".equals(a)) {
-            perStep *= 0.50;
-        } else if ("taylorseer".equals(a) && stepCount >= 6) {
-            perStep *= 0.52;
-        } else if ("easycache".equals(a) && stepCount >= 6) {
-            perStep *= 0.65;
-        }
-        double overhead = 42.0 + 30.0 * Math.pow(pixelScale, 0.9);
-        return (int) Math.max(60.0, Math.min(28800.0, overhead + perStep * Math.max(1, stepCount)));
+        return NpuPlan.seconds(accel(), stepCount, w, h, 80, !lora().isEmpty());
+    }
+
+    public int secondsFor(String accelMode, int stepCount, int w, int h, int promptChars, boolean hasLora) {
+        return NpuPlan.seconds(accelMode, stepCount, w, h, promptChars, hasLora);
     }
 
     public String backend() {
-        String value = getPreferences().getString("backend", "Vulkan0-sharded");
+        String value = getPreferences().getString("backend", "htp");
         for (int i = 0; i < BACKENDS.length; i++) {
             if (BACKENDS[i].equals(value)) {
                 return value;
             }
         }
-        return "Vulkan0-sharded";
+        return "htp";
     }
 
     public void setBackend(String backend) {
@@ -283,70 +294,171 @@ public class ModelStore {
     }
 
     public String backendLabel() {
-        String value = backend();
-        if ("htp".equals(value)) {
-            return "NPU (HTP0)";
-        }
-        if ("hybrid".equals(value)) {
-            return "混合加速 (CPU+GPU)";
-        }
-        if ("Vulkan0-sharded".equals(value)) {
-            return "GPU 分片";
-        }
-        if ("Vulkan0".equals(value)) {
-            return "GPU 全量";
-        }
-        return "CPU 多核";
+        return "Hexagon NPU (HTP0)";
     }
 
-    public boolean isMaxVramMode() {
-        return "max".equals(getPreferences().getString("vram_gib", ""));
-    }
-
-    public String vramBudgetMode() {
-        String custom = getPreferences().getString("vram_gib", "");
-        if ("max".equals(custom) || "1.5".equals(custom) || "2.0".equals(custom) || "3.0".equals(custom)) {
-            return custom;
+    public String lora() {
+        String name = getPreferences().getString("lora", "");
+        if (name == null || name.isEmpty()) {
+            return "";
         }
-        return custom.isEmpty() ? "max" : custom;
+        File file = loraFile(name);
+        if (file == null || !file.isFile()) {
+            return "";
+        }
+        return name;
     }
 
-    public String vramBudgetGib(long availableMb) {
-        String custom = getPreferences().getString("vram_gib", "");
-        double wanted;
-        if ("max".equals(custom) || custom.isEmpty()) {
-            if (availableMb > 0) {
-                wanted = Math.max(1.5, Math.min(12.0, (availableMb - 1024.0) / 1024.0));
-            } else {
-                wanted = 3.0;
+    public void setLora(String name) {
+        if (name == null || name.trim().isEmpty()) {
+            getPreferences().edit().putString("lora", "").apply();
+            return;
+        }
+        String clean = stripSafetensors(name.trim());
+        File file = loraFile(clean);
+        if (file != null && file.isFile()) {
+            getPreferences().edit().putString("lora", clean).apply();
+        }
+    }
+
+    public double loraStrength() {
+        float value = getPreferences().getFloat("lora_strength", 1.0f);
+        if (value < 0.1f || value > 1.5f) {
+            return 1.0;
+        }
+        return Math.round(value * 100.0) / 100.0;
+    }
+
+    public void setLoraStrength(double strength) {
+        double clamped = Math.max(0.1, Math.min(1.5, strength));
+        getPreferences().edit().putFloat("lora_strength", (float) clamped).apply();
+    }
+
+    public File loraFile(String name) {
+        if (name == null || name.isEmpty()) {
+            return null;
+        }
+        String clean = stripSafetensors(name.trim());
+        if (clean.isEmpty() || clean.contains("/") || clean.contains("\\") || clean.contains("..")) {
+            return null;
+        }
+        return new File(loras(), clean + ".safetensors");
+    }
+
+    public static String stripSafetensors(String name) {
+        if (name.endsWith(".safetensors")) {
+            return name.substring(0, name.length() - ".safetensors".length());
+        }
+        return name;
+    }
+
+    public LoraCheck.Verdict checkLora(File lora) {
+        if (lora == null || !lora.isFile()) {
+            return new LoraCheck.Verdict(false, "找不到指定的 LoRA 文件", 0, 0);
+        }
+        File base = moss();
+        if (!base.isFile()) {
+            return new LoraCheck.Verdict(false, "底座权重尚未就绪，无法校验 LoRA", 0, 0);
+        }
+        String key = lora.getAbsolutePath() + ":" + lora.length() + ":" + lora.lastModified()
+                + ":" + base.length() + ":" + base.lastModified();
+        synchronized (LORA_CACHE) {
+            LoraCheck.Verdict cached = LORA_CACHE.get(key);
+            if (cached != null) {
+                return cached;
             }
-            return String.format(java.util.Locale.US, "%.1f", wanted);
         }
-        try {
-            wanted = Double.parseDouble(custom);
-        } catch (NumberFormatException ignored) {
-            wanted = 2.0;
+        LoraCheck.Verdict verdict = LoraCheck.check(lora, base);
+        synchronized (LORA_CACHE) {
+            LORA_CACHE.put(key, verdict);
         }
-        if (availableMb > 0 && availableMb < 3200 && wanted > 1.5) {
-            wanted = 1.5;
-        }
-        return String.format(java.util.Locale.US, "%.1f", wanted);
+        return verdict;
     }
 
-    public void setVramBudgetGib(String gib) {
-        getPreferences().edit().putString("vram_gib", gib == null ? "" : gib.trim()).apply();
+    public void syncExternalLoras() {
+        File ext = externalLoras();
+        if (ext == null || !ext.isDirectory()) {
+            return;
+        }
+        File[] files = ext.listFiles();
+        if (files == null) {
+            return;
+        }
+        for (int i = 0; i < files.length; i++) {
+            File src = files[i];
+            if (!src.isFile() || !src.getName().endsWith(".safetensors")) {
+                continue;
+            }
+            File dst = new File(loras(), src.getName());
+            if (dst.isFile() && dst.length() == src.length()) {
+                continue;
+            }
+            try {
+                copyFile(src, dst);
+            } catch (Exception error) {
+                Log.w(TAG, "could not import lora " + src.getName(), error);
+            }
+        }
+    }
+
+    private static void copyFile(File src, File dst) throws Exception {
+        File tmp = new File(dst.getParentFile(), dst.getName() + ".part");
+        InputStream in = new java.io.FileInputStream(src);
+        OutputStream out = new FileOutputStream(tmp);
+        byte[] buf = new byte[65536];
+        int read;
+        while ((read = in.read(buf)) > 0) {
+            out.write(buf, 0, read);
+        }
+        out.close();
+        in.close();
+        if (dst.isFile()) {
+            dst.delete();
+        }
+        tmp.renameTo(dst);
+    }
+
+    public String loraListJson() {
+        syncExternalLoras();
+        StringBuilder out = new StringBuilder("[");
+        File[] files = loras().listFiles();
+        if (files != null) {
+            java.util.Arrays.sort(files);
+            int count = 0;
+            for (int i = 0; i < files.length; i++) {
+                File f = files[i];
+                if (!f.isFile() || !f.getName().endsWith(".safetensors")) {
+                    continue;
+                }
+                String name = stripSafetensors(f.getName());
+                LoraCheck.Verdict v = checkLora(f);
+                long sizeMb = Math.max(1L, Math.round(f.length() / (1024.0 * 1024.0)));
+                if (count > 0) {
+                    out.append(',');
+                }
+                out.append("{\"name\":\"").append(escapeJson(name)).append("\"")
+                        .append(",\"size_mb\":").append(sizeMb)
+                        .append(",\"ok\":").append(v.ok ? "true" : "false")
+                        .append(",\"reason\":\"").append(escapeJson(v.reason)).append("\"")
+                        .append(",\"modules\":").append(v.modules)
+                        .append(",\"rank\":").append(v.rank)
+                        .append('}');
+                count++;
+            }
+        }
+        return out.append(']').toString();
     }
 
     public void saveJob(String prompt, String aspect, String tier, int w, int h, int steps, int seed, String backend, String status, String note) {
         getPreferences().edit()
                 .putString("job_prompt", prompt == null ? "" : prompt)
-                .putString("job_aspect", aspect == null ? "16:9" : aspect)
-                .putString("job_tier", tier == null ? "fhd" : tier)
+                .putString("job_aspect", aspect == null ? "1:1" : aspect)
+                .putString("job_tier", tier == null ? "hd" : tier)
                 .putInt("job_width", w)
                 .putInt("job_height", h)
                 .putInt("job_steps", steps)
                 .putInt("job_seed", seed)
-                .putString("job_backend", backend == null ? "Vulkan0-sharded" : backend)
+                .putString("job_backend", backend == null ? "htp" : backend)
                 .putString("job_status", status == null ? "idle" : status)
                 .putString("job_note", note == null ? "" : note)
                 .putLong("job_updated", System.currentTimeMillis())
@@ -358,7 +470,7 @@ public class ModelStore {
         if ("running".equals(prefs.getString("job_status", ""))) {
             prefs.edit()
                     .putString("job_status", "interrupted")
-                    .putString("job_note", "上次渲染因进程中断或设备重启未完成，可一键降档重试")
+                    .putString("job_note", "上次渲染因进程中断或设备重启未完成，可一键切回 1K 引导区间重试")
                     .putLong("job_updated", System.currentTimeMillis())
                     .apply();
         }
@@ -492,6 +604,19 @@ public class ModelStore {
         if (target.isFile() && target.length() > 0 && sha256 != null && sha256(target, sha256)) {
             progress.done(target.getName());
             return;
+        }
+        File extDir = externalModels();
+        if (extDir != null) {
+            File local = new File(extDir, target.getName());
+            if (local.isFile() && local.length() > 0) {
+                if (sha256 != null && !sha256(local, sha256)) {
+                    throw new IllegalStateException("checksum mismatch for " + target.getName());
+                }
+                progress.running(target.getName(), 0, local.length());
+                copyFile(local, target);
+                progress.done(target.getName());
+                return;
+            }
         }
         File part = new File(target.getParentFile(), target.getName() + ".part");
         long existing = part.isFile() ? part.length() : 0;
