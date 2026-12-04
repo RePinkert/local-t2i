@@ -234,6 +234,7 @@ public class NodeServer {
                 + ",\"model_name\":\"" + store.modelName() + "\""
                 + ",\"backend\":\"" + store.backend() + "\""
                 + ",\"backend_label\":\"" + escape(store.backendLabel()) + "\""
+                + ",\"qnn_vae\":" + (store.hasQnnVae() ? "true" : "false")
                 + ",\"aspect\":\"" + store.aspect() + "\""
                 + ",\"tier\":\"" + store.tier() + "\""
                 + ",\"tier_label\":\"" + escape(store.tierLabel()) + "\""
@@ -452,12 +453,19 @@ public class NodeServer {
         }
         String stamp = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss").format(new java.util.Date());
         boolean benchmark = text.contains("\"benchmark\":true") || text.contains("\"benchmark\": true");
+        boolean wantB64 = text.contains("\"b64_json\"") || text.contains("\"include_b64\":true") || text.contains("\"include_b64\": true");
+        boolean useQnnVae = store.hasQnnVae();
         File picture = benchmark ? new File(store.root(), "bench-tmp.png") : new File(store.out(), "at2i-" + stamp + ".png");
         if (benchmark && picture.isFile()) {
             picture.delete();
         }
+        File latentFile = new File(store.root(), "tmp-latent-" + stamp + ".bin");
         extraEnv = parseEnv(field(text, "hex_env"));
-        List<String> command = buildNpuCommand(prompt, width, height, steps, seed, accel, loraName, loraStrength, availableMb, picture);
+        if (useQnnVae) {
+            extraEnv.add(new String[]{"AT2I_DUMP_LATENT", latentFile.getAbsolutePath()});
+            extraEnv.add(new String[]{"AT2I_SKIP_VAE", "1"});
+        }
+        List<String> command = buildNpuCommand(prompt, width, height, steps, seed, accel, loraName, loraStrength, availableMb, picture, useQnnVae);
         long budgetSeconds = 1800 + 2L * store.secondsFor(accel, steps, width, height, prompt.length(), !loraName.isEmpty());
         long totalMb = memTotalMb();
         long capKb = totalMb > 2048 ? Math.max(7000L, totalMb - 1024L) * 1024 : 7000L * 1024;
@@ -502,14 +510,22 @@ public class NodeServer {
                 guarded.code = 503;
                 return guarded;
             }
-            boolean badPicture = !picture.isFile() || PictureCheck.looksWrong(picture);
+            boolean badPicture;
+            if (useQnnVae) {
+                badPicture = !runQnnVae(latentFile, picture);
+            } else {
+                badPicture = !picture.isFile() || PictureCheck.looksWrong(picture);
+            }
             if (badPicture && !loraName.isEmpty()) {
                 if (picture.isFile()) {
                     picture.delete();
                 }
+                if (latentFile.isFile()) {
+                    latentFile.delete();
+                }
                 lastGpuOutput = lastRuntimeOutput;
                 Log.w(TAG, "the npu run with lora failed, retrying on npu without lora");
-                List<String> retryCommand = buildNpuCommand(prompt, width, height, steps, seed, accel, "", 1.0, memAvailableMb(), picture);
+                List<String> retryCommand = buildNpuCommand(prompt, width, height, steps, seed, accel, "", 1.0, memAvailableMb(), picture, useQnnVae);
                 unetDone = 0;
                 unetPeak = 0.0;
                 firstStepAt = 0;
@@ -533,7 +549,11 @@ public class NodeServer {
                     guarded.code = 503;
                     return guarded;
                 }
-                badPicture = !picture.isFile() || PictureCheck.looksWrong(picture);
+                if (useQnnVae) {
+                    badPicture = !runQnnVae(latentFile, picture);
+                } else {
+                    badPicture = !picture.isFile() || PictureCheck.looksWrong(picture);
+                }
             }
             if (badPicture) {
                 store.saveJob(prompt, store.aspect(), store.tier(), width, height, steps, seed, backend,
@@ -548,20 +568,31 @@ public class NodeServer {
             }
             store.saveJob(prompt, store.aspect(), store.tier(), width, height, steps, seed, backend, "done", loraNotice);
             if (!benchmark) {
-                saveToAlbum(picture);
+                saveToAlbumAsync(picture);
             }
-            String encoded = base64(picture);
+            String imageUrl = "/gallery/" + picture.getName();
+            StringBuilder item = new StringBuilder("{\"url\":\"").append(escape(imageUrl)).append("\"");
+            if (wantB64) {
+                item.append(",\"b64_json\":\"").append(base64(picture)).append("\"");
+            }
+            item.append("}");
             String usedLora = loraDropped ? "" : loraName;
             return TinyHttp.Answer.json("{\"created\":0,\"backend\":\"" + escape(actualBackend)
-                    + "\",\"fell_back\":false"
+                    + "\",\"qnn_vae\":" + (useQnnVae ? "true" : "false")
+                    + ",\"fell_back\":false"
                     + ",\"lora\":\"" + escape(usedLora) + "\""
                     + ",\"lora_dropped\":" + (loraDropped ? "true" : "false")
                     + ",\"lora_notice\":\"" + escape(loraNotice) + "\""
                     + ",\"segments\":" + segmentsUsed
                     + ",\"peak_rss_mb\":" + (peakRssKb / 1024)
                     + ",\"width\":" + width + ",\"height\":" + height
-                    + ",\"data\":[{\"b64_json\":\"" + encoded + "\"}]}");
+                    + ",\"url\":\"" + escape(imageUrl) + "\""
+                    + ",\"filename\":\"" + escape(picture.getName()) + "\""
+                    + ",\"data\":[" + item.toString() + "]}");
         } finally {
+            if (latentFile.isFile()) {
+                latentFile.delete();
+            }
             running = false;
             startedAt = 0;
             phaseStartedAt = 0;
@@ -571,7 +602,7 @@ public class NodeServer {
 
     private List<String> buildNpuCommand(
             String prompt, int width, int height, int steps, int seed,
-            String accel, String loraName, double loraStrength, long availableMb, File picture) {
+            String accel, String loraName, double loraStrength, long availableMb, File picture, boolean useQnnVae) {
         List<String> command = new ArrayList<String>();
         command.add(hexBinary().getAbsolutePath());
         command.add("--mmap");
@@ -610,7 +641,7 @@ public class NodeServer {
             command.add("--flow-shift");
             command.add("3.0");
         }
-        if (NpuPlan.needsTiling(width, height) || (availableMb > 0 && availableMb < 5500)) {
+        if (!useQnnVae && (NpuPlan.needsTiling(width, height) || (availableMb > 0 && availableMb < 3500))) {
             command.add("--vae-tiling");
             command.add("--vae-tile-size");
             command.add("512");
@@ -655,6 +686,121 @@ public class NodeServer {
         output.close();
         saveToAlbum(picture);
         return TinyHttp.Answer.json("{\"path\":\"" + escape(picture.getAbsolutePath()) + "\"}");
+    }
+
+    private void saveToAlbumAsync(final File picture) {
+        Thread worker = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                saveToAlbum(picture);
+            }
+        });
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    private boolean runQnnVae(File latentFile, File picture) {
+        if (!latentFile.isFile() || latentFile.length() < 16) {
+            lastRuntimeOutput = lastRuntimeOutput + "\nqnn-vae: latent missing";
+            return false;
+        }
+        File decoder = store.qnnVaeBinary();
+        File ctx = store.qnnVaeContext();
+        if (!decoder.isFile() || !ctx.isFile()) {
+            lastRuntimeOutput = lastRuntimeOutput + "\nqnn-vae: binary or context missing";
+            return false;
+        }
+        activePhase = "vae_decode";
+        try {
+            List<String> cmd = new ArrayList<String>();
+            cmd.add(decoder.getAbsolutePath());
+            cmd.add(ctx.getAbsolutePath());
+            cmd.add(latentFile.getAbsolutePath());
+            cmd.add(picture.getAbsolutePath());
+            cmd.add("8");
+            ProcessBuilder builder = new ProcessBuilder(cmd);
+            builder.redirectErrorStream(true);
+            builder.directory(store.root());
+            String libDir = context.getApplicationInfo().nativeLibraryDir;
+            builder.environment().put("LD_LIBRARY_PATH", libDir + ":/system/lib64");
+            builder.environment().put("ADSP_LIBRARY_PATH", libDir + ";/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp");
+            Process process = builder.start();
+            activeProcess = process;
+            BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
+            StringBuilder out = new StringBuilder();
+            String line;
+            boolean okLine = false;
+            int badFp = -1;
+            double stdFull = 0.0;
+            double stdRatio = 0.0;
+            while ((line = reader.readLine()) != null) {
+                Log.i(TAG, "qnn-vae: " + line);
+                out.append(line).append('\n');
+                if (line.startsWith("QNN_VAE_OK")) {
+                    okLine = true;
+                    badFp = parseIntToken(line, "bad_fp=", 0);
+                    stdFull = parseDoubleToken(line, "std_full=", 0.0);
+                    stdRatio = parseDoubleToken(line, "std_ratio=", 0.0);
+                }
+            }
+            reader.close();
+            boolean finished = process.waitFor(120, TimeUnit.SECONDS);
+            if (!finished) {
+                process.destroyForcibly();
+                lastRuntimeOutput = lastRuntimeOutput + "\nqnn-vae timeout\n" + out.toString();
+                return false;
+            }
+            int code = process.exitValue();
+            if (code != 0 || !okLine || !picture.isFile() || picture.length() < 1000) {
+                lastRuntimeOutput = lastRuntimeOutput + "\nqnn-vae rc=" + code + "\n" + out.toString();
+                return false;
+            }
+            if (badFp > 0 || stdFull < 1.0 || stdRatio < 0.6) {
+                lastRuntimeOutput = lastRuntimeOutput + "\nqnn-vae rgb check failed: " + out.toString();
+                return false;
+            }
+            return true;
+        } catch (Exception error) {
+            Log.e(TAG, "qnn-vae failed", error);
+            lastRuntimeOutput = lastRuntimeOutput + "\nqnn-vae error: " + error.toString();
+            return false;
+        } finally {
+            activeProcess = null;
+        }
+    }
+
+    private static int parseIntToken(String line, String prefix, int fallback) {
+        int idx = line.indexOf(prefix);
+        if (idx < 0) {
+            return fallback;
+        }
+        int start = idx + prefix.length();
+        int end = start;
+        while (end < line.length() && !Character.isWhitespace(line.charAt(end))) {
+            end++;
+        }
+        try {
+            return Integer.parseInt(line.substring(start, end));
+        } catch (Exception ignored) {
+            return fallback;
+        }
+    }
+
+    private static double parseDoubleToken(String line, String prefix, double fallback) {
+        int idx = line.indexOf(prefix);
+        if (idx < 0) {
+            return fallback;
+        }
+        int start = idx + prefix.length();
+        int end = start;
+        while (end < line.length() && !Character.isWhitespace(line.charAt(end))) {
+            end++;
+        }
+        try {
+            return Double.parseDouble(line.substring(start, end));
+        } catch (Exception ignored) {
+            return fallback;
+        }
     }
 
     private void saveToAlbum(File picture) {

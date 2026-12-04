@@ -267,11 +267,11 @@ public class ModelStore {
     }
 
     public int secondsFor(String model, int stepCount, int w, int h) {
-        return NpuPlan.seconds(accel(), stepCount, w, h, 80, !lora().isEmpty());
+        return NpuPlan.seconds(accel(), stepCount, w, h, 80, !lora().isEmpty(), hasQnnVae());
     }
 
     public int secondsFor(String accelMode, int stepCount, int w, int h, int promptChars, boolean hasLora) {
-        return NpuPlan.seconds(accelMode, stepCount, w, h, promptChars, hasLora);
+        return NpuPlan.seconds(accelMode, stepCount, w, h, promptChars, hasLora, hasQnnVae());
     }
 
     public String backend() {
@@ -537,6 +537,36 @@ public class ModelStore {
 
     public File mossTokenizer() {
         return new File(models(), "tokenizer.json");
+    }
+
+    public File qnnVaeBinary() {
+        return new File(context.getApplicationInfo().nativeLibraryDir, "libqnn_vae_dec.so");
+    }
+
+    public File qnnVaeContext() {
+        String[] names = {"vae_dec_256_fp16_v79.bin", "vae_dec_512_fp16_v79.bin"};
+        for (int i = 0; i < names.length; i++) {
+            File local = new File(models(), names[i]);
+            if (local.isFile() && local.length() > 0) {
+                return local;
+            }
+        }
+        File ext = externalModels();
+        if (ext != null) {
+            for (int i = 0; i < names.length; i++) {
+                File local = new File(ext, names[i]);
+                if (local.isFile() && local.length() > 0) {
+                    return local;
+                }
+            }
+        }
+        return new File(models(), names[0]);
+    }
+
+    public boolean hasQnnVae() {
+        File bin = qnnVaeBinary();
+        File ctx = qnnVaeContext();
+        return bin.isFile() && ctx.isFile() && ctx.length() > 0;
     }
 
     public String turboLoraName() {

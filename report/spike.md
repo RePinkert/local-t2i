@@ -381,4 +381,54 @@ ggml-hex: unknown GGML_HEXAGON_POWER_MODE '6', falling back to 'burst'
 | 6 个线性层（FP16 MatMul） | 40.1%（~618 ms，单矩阵约 1.8 TF） | ~93 ms（Q4_K，10.33 TF） | FP16 权重体积 4 倍且未走 Q4 定制 HMX kernel |
 | 逐元素与布局变换 | 24.1%（~372 ms，含 `Mul_20` 85.6 ms 与 NCHW/NHWC 转置） | ~129 ms | 25~67 MB 激活远超 8 MB VTCM，编译器仍大量 spill/fill |
 
-判据为单层需 ≥ 1.6 倍于 293 ms（≤ 183 ms），实测慢 5.26 倍（即便剔除未融合的 Softmax 仍有 1,113 ms）。**结论：关闭 QNN 支线**；在当前 FP16 激活 + 4096 序列的 DiT 形态下，ggml-hexagon 已经大幅领先 QNN FP16，后续优化应留在 ggml-hexagon 逐元素融合（`htp-fusion.cpp`）。
+判据为单层需 ≥ 1.6 倍于 293 ms（≤ 183 ms），实测慢 5.26 倍（即便剔除未融合的 Softmax 仍有 1,113 ms）。**结论：关闭 QNN DiT 支线**；在当前 FP16 激活 + 4096 序列的 DiT 形态下，ggml-hexagon 已经大幅领先 QNN FP16，DiT 后续优化应留在 ggml-hexagon 逐元素融合（`htp-fusion.cpp`）。
+
+## 2026-12-05 第七轮：QNN HTP v79 小切片 VAE Decoder 实测大胜（87 s → 1.7~4.9 s）
+
+### 一、Vulkan 分块 VAE 对照（证实不可行）
+
+用 `sd-cli10` 实测 `vae=Vulkan0 --vae-tiling --vae-tile-size 256`（1024² / 1 步 / cfg1，设备日志 `pp_vk_vae256.log`）：
+- 采样 14.08 s 完成后，VAE 进入首块即失败：`ggml_vulkan: compute pipeline creation failed for mul_mat_vec_f16_f16_f32: vk::Device::createComputePipeline: ErrorUnknown`。
+- 结论：Vulkan VAE 失败不是单 buffer 显存上限问题，而是 Adreno 830 驱动 compute pipeline 编译失败，分块无法绕过。
+
+### 二、QNN HTP v79 分块 `flux2-vae_small` Decoder 实测（真实权重，0 CPU 回退）
+
+基于真实权重 `flux2-vae_small.safetensors`（`ch=96`，`ch_mult=[1,2,4,4]`，`z_channels=32`，276 节点）导出固定切片 ONNX（`artifacts/qnn/vae/export_flux2_vae_onnx.py`），用 QAIRT `2.42.0.251225` 编译为纯 HTP v79 context binary（8 MB VTCM，`O=3`，6 HVX 线程，0 算子回退 CPU），在平板 `b0b9a45b` 上用 `qnn-net-run --perf_profile burst --num_inferences 5` 实测（日志 `artifacts/qnn/vae/stage/out/*_prof.log`），并与 ONNX Runtime CPU FP32 输出逐像素比对（NHWC 输入）：
+
+| 模型配置 | 切片输入 → 输出 | Context 体积 | 加载耗时 | 单块均值（5 次） | 1024² 折算（无重叠 / 带重叠） | u8 MAE | PSNR |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `vae_dec_256_fp16` | `32×32 → 256²` | 80 MB | 34.7 ms | **197.4 ms** | **3.16 s** (16 块) / **4.94 s** (25 块) | **0.029 / 255** | **75.73 dB** |
+| `vae_dec_256_w8a16` | `32×32 → 256²` | 29 MB | 29.2 ms | **105.2 ms** | **1.68 s** (16 块) / **2.63 s** (25 块) | 2.166 / 255 | **38.40 dB** |
+| `vae_dec_512_fp16` | `64×64 → 512²` | 86 MB | 92.6 ms | **1,012.9 ms** | **4.05 s** (4 块) / **9.12 s** (9 块) | **0.029 / 255** | **75.83 dB** |
+| `vae_dec_512_w8a16` | `64×64 → 512²` | 34 MB | 72.8 ms | **430.3 ms** | **1.72 s** (4 块) / **3.87 s** (9 块) | 4.533 / 255 | 32.23 dB |
+
+说明：W8A16 仅用了 4 张随机 NCHW 噪声校准，`256_w8a16` 已达 38.40 dB（超 35 dB 线）；而 **FP16 无需任何量化校准，PSNR 75.7~75.8 dB（近乎逐像素无损）**，且 `256_fp16` 单块 DDR 读仅 413 MB / 写 225 MB（VTCM 命中率远高于 512²）。
+
+### 结论与对 400 s 硬线的影响
+
+- **与 CPU VAE（87 s）对比**：QNN HTP v79 小切片 VAE 提速 **18× ~ 50×**（87 s → **1.7~4.9 s**），直接砍掉 **~82–85 s**！
+- **与 `ggml-hexagon` VAE（152.8 s）对比**：提速 **30× ~ 90×**，根因是 QNN HTP 具备原生 Conv2D + GroupNorm/SiLU 融合与 8 MB VTCM 自动 tiling，而 `ggml-hexagon` 缺少 Conv2D implicit GEMM kernel。
+- **端到端预期**：接入 QNN 小切片 VAE 后，1024²/16 步短 prompt 351~372 s → **~268~290 s**，2.4 KB 长 prompt 415 s → **~332 s**（彻底压进 400 s 硬线），4 步 LoRA 155 s → **~72 s**。
+- **推荐落地形态**：优先采用 **`vae_dec_256_fp16`**（80 MB，零校准，PSNR 75.73 dB）或 **`vae_dec_512_fp16`**（86 MB），作为 `sd-cli` 后的独立 QNN VAE 解码器或在 APK 进程内通过 `libQnnHtp.so` 直接承接 latent 输出。
+
+### 三、端到端实机集成验证（`sd-cli9-lat` + `qnn-vae-dec`，1024² 实图）
+
+在 `sd.cpp`（`src/dgl/models/vae.cpp`）增加 `AT2I_DUMP_LATENT` / `AT2I_SKIP_VAE` 环境变量，并交叉编译 101 KB 的独立 C++ 解码器 `qnn-vae-dec`（直接 `dlopen("libQnnHtp.so")`，完成 FLUX.2 `p=2` unpatchify、HTP v79 FP16 分块解码、2D 线性羽化拼接、原始 RGB 稀疏质检与 PNG 落盘）。在平板 `b0b9a45b` 上实测：
+
+1. **256² 不分块 1-tile 数学等价性校验**（同 latent，`vae_dec_256_fp16` vs CPU VAE）：
+   - CPU VAE：3.51 s；QNN `qnn-vae-dec`：**0.287 s**（其中 HTP 执行 **52.9 ms**）。
+   - 逐像素比对：**`MAE = 0.0199 / 255`，`PSNR = 65.13 dB`，最大像素差 `1.0 / 255`**，三通道均值与标准差精确一致，证实 ONNX + QNN 数学完全等价。
+2. **1024² 真实灯塔图分块解码实测**（4 步 LoRA / seed 42 / `prompt16.txt`，同 latent `64×64×128`）：
+
+| 方案 | 块数 / 重叠 | 加载 | HTP 执行 | 后处理 + RGB 质检 | PNG 编码 | **总耗时** | 对不分块 CPU VAE（68.31 s） |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| CPU VAE 基线（不分块） | 1 | — | — | — | — | **68.31 s**（暖态 87 s） | 基准（端到端 135 s） |
+| **`qnn-vae-dec` 256 FP16** | 25 块 / ov=8 | 205 ms | **1,361 ms** | 60 ms | 215 ms | **1.87 s** | 提速 **36×~46×**，无拼缝，同 seed 复跑 MAE 0.0000 |
+| **`qnn-vae-dec` 512 FP16** | 9 块 / ov=8 | 264 ms | **2,239 ms** | 58 ms | 208 ms | **2.81 s** | 提速 **24×~31×**，更贴近全局色调，无拼缝 |
+| `qnn-vae-dec` 256 W8A16 | 25 块 / ov=8 | 167 ms | 740 ms | 60 ms | 211 ms | 1.21 s | 未做真图校准，色彩偏移明显（不推荐） |
+
+3. **完整端到端实测（4 步 LoRA 1024²，`AT2I_SKIP_VAE=1` + `qnn-vae-dec 256 FP16`）**：
+   - `sd-cli9-lat`（文本编码 + 4 步 DiT + 吐 latent）：**66 s**
+   - `qnn-vae-dec`（加载 + 25 块 HTP 解码 + 羽化 + 原始 RGB 稀疏质检 + PNG）：**1.81 s**
+   - **端到端总耗时：135 s → 68 s（直接砍半，且与独立重跑 MAE = 0.0000 逐像素复现）**。
+4. **反面验证（不分块 1024² 编译）**：尝试编译 `128×128 → 1024²` 不分块 QNN context binary 时，因 `mid_attn`（`16384×16384`）与大激活在 `O=3` 优化下占用 92.9% 宿主内存超时，证实 **256²/512² 固定切片是唯一可落地的工程形态**。

@@ -25,22 +25,25 @@ public class PictureCheck {
             if (width < 64 || height < 64) {
                 return false;
             }
-            if (looksLikeNoise(bitmap, width, height)) {
+            int[] pixels = new int[width * height];
+            bitmap.getPixels(pixels, 0, width, 0, 0, width, height);
+            if (looksLikeNoise(pixels, width, height)) {
                 return true;
             }
-            return tooFewColors(bitmap, width, height);
+            return tooFewColors(pixels, width, height);
         } finally {
             bitmap.recycle();
         }
     }
 
-    private static boolean tooFewColors(Bitmap bitmap, int width, int height) {
+    private static boolean tooFewColors(int[] pixels, int width, int height) {
         final java.util.HashSet<Integer> seen = new java.util.HashSet<>();
         int stepX = Math.max(1, width / 128);
         int stepY = Math.max(1, height / 128);
         for (int y = 0; y < height; y += stepY) {
+            int row = y * width;
             for (int x = 0; x < width; x += stepX) {
-                seen.add(bitmap.getPixel(x, y));
+                seen.add(pixels[row + x]);
             }
         }
         return seen.size() < 2000;
@@ -57,35 +60,33 @@ public class PictureCheck {
             if (width < BLOCKS || height < BLOCKS) {
                 return false;
             }
-            double full = deviation(bitmap, width, height, 1);
-            double small = deviation(bitmap, width, height, BLOCKS);
-            if (full < 1.0) {
-                return false;
-            }
-            return small / full < 0.6;
+            int[] pixels = new int[width * height];
+            bitmap.getPixels(pixels, 0, width, 0, 0, width, height);
+            return looksLikeNoise(pixels, width, height);
         } finally {
             bitmap.recycle();
         }
     }
 
-    private static boolean looksLikeNoise(Bitmap bitmap, int width, int height) {
-        double full = deviation(bitmap, width, height, 1);
-        double small = deviation(bitmap, width, height, BLOCKS);
+    private static boolean looksLikeNoise(int[] pixels, int width, int height) {
+        double full = deviation(pixels, width, height, 128);
+        double small = deviation(pixels, width, height, BLOCKS);
         if (full < 1.0) {
             return false;
         }
         return small / full < 0.6;
     }
 
-    private static double deviation(Bitmap bitmap, int width, int height, int blocks) {
+    private static double deviation(int[] pixels, int width, int height, int blocks) {
         int stepX = Math.max(1, width / blocks);
         int stepY = Math.max(1, height / blocks);
         double sum = 0.0;
         double squares = 0.0;
         long count = 0;
         for (int y = 0; y < height; y += stepY) {
+            int row = y * width;
             for (int x = 0; x < width; x += stepX) {
-                int pixel = bitmap.getPixel(x, y);
+                int pixel = pixels[row + x];
                 int gray = (int) (0.299 * ((pixel >> 16) & 0xFF) + 0.587 * ((pixel >> 8) & 0xFF) + 0.114 * (pixel & 0xFF));
                 sum += gray;
                 squares += (double) gray * gray;

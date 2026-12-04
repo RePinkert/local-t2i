@@ -21,3 +21,16 @@ def test_the_picture_guard_checks_noise_and_color_diversity():
     check = read("PictureCheck.java")
     assert "small / full < 0.6" in check
     assert "seen.size() < 2000" in check
+
+
+def test_qnn_vae_url_return_and_async_album_are_wired():
+    server = read("NodeServer.java")
+    assert "runQnnVae(" in server
+    assert "AT2I_DUMP_LATENT" in server
+    assert "AT2I_SKIP_VAE" in server
+    assert "saveToAlbumAsync(" in server
+    assert "availableMb < 3500" in server
+    assert '"/gallery/" + picture.getName()' in server
+    store = read("ModelStore.java")
+    assert "hasQnnVae()" in store
+    assert "libqnn_vae_dec.so" in store

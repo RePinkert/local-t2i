@@ -16,8 +16,8 @@
 | 长 prompt 端到端 | 513 s → **415 s**（2425 字节 prompt，1024² / 16 步 / cfg3 / CFG 区间 / te=HTP0），仍差 15 s |
 | 电源档位 | 已 16 步交替复测：数字 `6` 无效；暖态下 `burst`（372 s）、`sustained_high_performance`（372 s）、`high_performance`（372/380 s）无收益，冷态 `burst` 更快（351 s），保持默认即可 |
 | APK 与 LoRA | 已全部对齐 NPU（移除 Vulkan 分片与 `--max-vram`，默认 `te=HTP0`，`LoraCheck` 校验 + `+3.35 s/步` 代价 + 失败去 LoRA 重试 + 结果提示），已签出 `artifacts/at2i.apk`（54.4 MB）；待用户在解锁平板屏幕确认安装 |
-| QNN 支线 | **已关闭**：单层 DiT FP16 实测 1,540.7 ms（慢 5.26 倍于 ggml 的 293 ms，0 CPU 回退），原因见 `spike.md` |
-| 下一步主线 | 平板确认安装新 APK 实机验收 → 逐元素融合（`htp-fusion.cpp`，§7.4） |
+| QNN 支线 | **DiT 已关闭 / VAE 端到端实测大胜**：DiT 单层 FP16 慢 5.26 倍；但自编 101 KB `qnn-vae-dec` 实测 1024² 完整解码 + 原始 RGB 稀疏质检 + PNG 落盘仅 **1.87 s（256 FP16） / 2.81 s（512 FP16）**（CPU 为 68~87 s，提速 30×~46×），256² 单块对照 CPU `MAE 0.0199/255, PSNR 65.13 dB`，4 步 LoRA 端到端 **135 s → 68 s**（详见 `spike.md` 第七轮） |
+| 下一步主线 | 把 `sd-cli9-lat` + `qnn-vae-dec` + `vae_dec_256_fp16_v79.bin` 接进 APK（顺带去 Base64、异步落相册、调低 5500 MB 阈值）→ 逐元素融合（§7.4） |
 
 ## 1. 硬标准与验收
 

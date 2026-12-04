@@ -8,7 +8,7 @@
 powershell -File scripts\check-all.ps1
 ```
 
-依次执行 `python scripts/check.py` 与离线单元测试 `python -m pytest -q tests`（270 例，只依赖 Python 标准库，不碰真机）。
+依次执行 `python scripts/check.py` 与离线单元测试 `python -m pytest -q tests`（271 例，只依赖 Python 标准库，不碰真机）。
 
 ## 跑起来
 

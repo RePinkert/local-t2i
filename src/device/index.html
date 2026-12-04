@@ -1604,9 +1604,10 @@ async function run() {
       return;
     }
     const data = await answer.json();
+    const imgUrl = (data.data && data.data[0] && data.data[0].url) || data.url || '';
     const encoded = data.data && data.data[0] && data.data[0].b64_json;
-    if (!encoded) { say('\u8bbe\u5907\u6ca1\u6709\u8fd4\u56de\u56fe\u7247', true); return; }
-    shot.src = 'data:image/png;base64,' + encoded;
+    if (!imgUrl && !encoded) { say('\u8bbe\u5907\u6ca1\u6709\u8fd4\u56de\u56fe\u7247', true); return; }
+    shot.src = imgUrl ? (imgUrl + '?t=' + Date.now()) : ('data:image/png;base64,' + encoded);
     shot.style.display = 'block';
     idle.hidden = true;
     shotActions.hidden = false;
