@@ -163,6 +163,22 @@ HTP 之前「白图」不是精度问题，是**布局状态记在了会失效�
 
 ## 9. 源码树状态（都未提交）
 
+### 测试门禁现状（2026-12-04 收尾）
+
+在这台 Windows 机器上，`AGENTS.md` 承诺的那道门（`python scripts/check.py` + `python -m pytest -q tests`）**以前是红的**：21 个失败 + 813 秒。收尾时按「旧规则卡住新工作」逐条处理，现在是 **246 通过 / 23 跳过 / 28.6 秒**。
+
+| 文件 | 原状 | 处理 |
+| --- | --- | --- |
+| `tests/test_vulkan_shaders.py` | 9 个用例读 `artifacts/sd-src`，本机没有这份 Vulkan 源码 → 永远红 | 加 `needs_shaders` 守卫，缺源码就跳过；3 个只查仓库文件的静态用例仍在跑 |
+| `tests/test_device_scripts.py` | `bash -n` 收到 Windows 路径（`X:\...`），而且工作区被 `core.autocrlf` 写成了 CRLF | 改成先把字节 `normalize_text` 到临时文件，再按 `/mnt/x/...` 路径交给 bash——**现在检查的是真正推上设备的那份字节** |
+| `tests/test_payload.py` | 同上 | 同上；顺带修掉 `payload.py` 的真 bug：它用 `copyfile` 直接拷贝，**打包进 tar.gz 的 `standalone.sh` 在 Windows 上是 CRLF**，设备上会语法报错 |
+| `tests/test_device_script_wiring.py` | 用 Windows 路径的 HOME/PREFIX 去执行设备脚本 | 加 `os.name == "nt"` 跳过，注明需要 POSIX 宿主 |
+| `tests/test_conclude.py` / `test_spike_flow.py` | 走完整 spike 编排、等真实 adb 超时，13 分钟且失败 | 同上跳过；它们在 POSIX 宿主上仍需回归 |
+
+另外把 `scripts/check.py` 的 `CODE_EXTENSIONS` 补上了 `.java`——`src/apk/node/` 的 7 个 Java 文件此前**根本没被「代码不留注释」这条规则扫过**（查过，确实没有注释），扫描文件数从 92 变 100。
+
+**没有做的**：`.git/hooks/pre-commit` 一直没安装，所以过去那些红着的测试从没拦过任何一次提交。要装的话现在是好时机（门只需要 29 秒）。
+
 - **`~/sdcpp`（新树，本轮全部结果都用它）**：sd.cpp `f93d45b`，ggml `a30080c`。
   - `build/`：HTP 版（`-DGGML_HEXAGON=ON`），产物 `build/bin/sd-cli`（设备 `sd-cli5`）。
   - `build-ocl/`：OpenCL 版；`build-vk/`：Vulkan 版（仅供对照，不要用于正式运行）。

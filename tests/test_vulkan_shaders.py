@@ -9,6 +9,10 @@ GENERATOR = SHADERS / "vulkan-shaders-gen.cpp"
 GLSLC = ROOT / "tools" / "apk" / "ndk" / "android-ndk-r29" / "shader-tools" / "windows-x86_64" / "glslc.exe"
 TIMEOUT = 90
 
+needs_shaders = pytest.mark.skipif(
+    not GENERATOR.is_file(), reason="the vulkan shaders are not checked out"
+)
+
 DEFINES = {
     "quant_f16": [
         "-DACC_TYPE=float",
@@ -150,6 +154,7 @@ def test_the_generator_pins_the_types_of_the_quantized_shader():
     assert source.count('"B_TYPE"] = "f16vec4"') == 1
 
 
+@needs_shaders
 def test_the_f16_accumulator_variants_keep_the_float16_extension():
     source = GENERATOR.read_text(encoding="utf-8")
     keep = 'quant_defines_f32["FLOAT16"] = "1";'
@@ -159,6 +164,7 @@ def test_the_f16_accumulator_variants_keep_the_float16_extension():
     assert erase < guard < restore
 
 
+@needs_shaders
 def test_the_dot2_variant_skips_the_broken_optimizer():
     source = GENERATOR.read_text(encoding="utf-8")
     body = source[source.index("void string_to_spv_func"):source.index("std::map<std::string, std::string> merge_maps")]
@@ -167,6 +173,7 @@ def test_the_dot2_variant_skips_the_broken_optimizer():
     assert skip < opt
 
 
+@needs_shaders
 def test_the_quant_type_can_be_pinned_at_compile_time():
     shader = (SHADERS / "mul_mm.comp").read_text(encoding="utf-8")
     assert "#ifdef MULMAT_QUANT_FIXED_TYPE" in shader
@@ -174,6 +181,7 @@ def test_the_quant_type_can_be_pinned_at_compile_time():
     assert "layout (constant_id = 12) const uint MmTypeA = 0;" in shader
 
 
+@needs_shaders
 def test_the_generator_emits_a_fixed_type_shader_per_quant_type():
     source = GENERATOR.read_text(encoding="utf-8")
     assert '"MULMAT_QUANT_FIXED_TYPE"] = ' in source
@@ -184,6 +192,7 @@ def test_the_generator_emits_a_fixed_type_shader_per_quant_type():
     assert "matmul_id_type == MatMulIdType::NONE" in source
 
 
+@needs_shaders
 def test_the_runtime_prefers_the_fixed_type_shader():
     runtime = (SHADERS.parent / "ggml-vulkan.cpp").read_text(encoding="utf-8")
     assert "fixed_quant_f32_spv" in runtime
@@ -192,6 +201,7 @@ def test_the_runtime_prefers_the_fixed_type_shader():
     assert "FIXED_QUANT_SPV_FP32(GGML_TYPE_Q8_0, q8_0)" in runtime
 
 
+@needs_shaders
 def test_the_quant_dequant_unpacks_bytes_manually():
     import re
     shaders = SHADERS
@@ -206,6 +216,7 @@ def test_the_quant_dequant_unpacks_bytes_manually():
     assert offenders == []
 
 
+@needs_shaders
 def test_the_generator_drains_stderr_without_deadlocking():
     source = GENERATOR.read_text(encoding="utf-8")
     body = source[source.index("int execute_command"):source.index("std::map<std::string, std::string> merge_maps")]
@@ -252,12 +263,14 @@ def test_the_vulkan_build_puts_the_spirv_headers_on_the_include_path():
     assert ");$spirvInclude" in script
 
 
+@needs_shaders
 def test_the_iq_xxs_dequant_shaders_pack_bytes_manually():
     for name in ("dequant_iq2_xxs.comp", "dequant_iq3_xxs.comp"):
         source = (SHADERS / name).read_text(encoding="utf-8")
         assert "pack32(u8vec4(" not in source, name
 
 
+@needs_shaders
 def test_the_qualcomm_runtime_chunks_large_matmuls_and_caps_submissions():
     runtime = (SHADERS.parent / "ggml-vulkan.cpp").read_text(encoding="utf-8")
     assert "qcom_chunk_flops" in runtime

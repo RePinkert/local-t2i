@@ -1,8 +1,9 @@
 import argparse
 import json
-import shutil
 import tarfile
 from pathlib import Path
+
+from .push import normalize_text
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -29,7 +30,7 @@ def main(argv):
         lines.append("%s_SHA256=%s" % (prefix, entry["sha256"]))
     (out / "weights.env").write_text("\n".join(lines) + "\n", encoding="utf-8")
     for name in ("standalone.sh", "serve.py"):
-        shutil.copyfile(ROOT / "src" / "device" / name, out / name)
+        (out / name).write_bytes(normalize_text((ROOT / "src" / "device" / name).read_bytes()))
     archive = out / "payload.tar.gz"
     with tarfile.open(archive, "w:gz") as bundle:
         for name in ("standalone.sh", "serve.py", "weights.env"):

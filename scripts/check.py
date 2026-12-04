@@ -33,6 +33,7 @@ CODE_EXTENSIONS = {
     ".r": "hashline",
     ".fish": "hashline",
     ".sh": "hashline",
+    ".java": "hashline",
 }
 
 SKIP_DIRS = {

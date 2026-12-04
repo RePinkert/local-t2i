@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -11,6 +12,13 @@ from at2i import payload
 
 PAYLOAD = ROOT / "artifacts" / "payload"
 MANIFEST = ROOT / "models" / "models.manifest.json"
+
+
+def bash_path(path):
+    text = Path(path).resolve().as_posix()
+    if os.name != "nt":
+        return text
+    return "/mnt/" + text[0].lower() + text[2:]
 
 
 def build(tmp_path):
@@ -71,7 +79,7 @@ def test_the_device_script_passes_the_shell_syntax_check(tmp_path):
                 break
     if not bash:
         return
-    check = subprocess.run([bash, "-n", str(tmp_path / "standalone.sh")], capture_output=True)
+    check = subprocess.run([bash, "-n", bash_path(tmp_path / "standalone.sh")], capture_output=True)
     assert check.returncode == 0, check.stderr.decode("utf-8", "replace")
 
 
