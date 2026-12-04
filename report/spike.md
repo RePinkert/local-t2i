@@ -252,3 +252,85 @@ Q4_K 比 Q4_0 多占约 160 MB，VAE 的 5.24 GB 工作区就挤不下了。**�
 | VAE 上 NPU（tile 512/256） | 152.8 s / 244.3 s，NPU 无可用 conv 路径 |
 | CPU 后端 armv8.2+fp16+dotprod | 文本编码 −8.7%，VAE 持平，但**改变同 seed 出图（对旧产物 MAE 3.0）** → 为可复现性回退 |
 | 节点缓存失效分析 | 缓存确实从不命中（uid 每步都变），但重规划只要 2 ms，不是瓶颈 |
+
+## 2026-12-04 第五轮：文本编码上 NPU —— 长 prompt 72 s → 15 s
+
+### 做法
+
+同权重（`MOSS-Image-SFT-Q4_K.gguf` + `Qwen3.5-9B-UD-IQ2_XXS.gguf`）、同 seed 42、`sd-cli9`、1 步 cfg3、`--diffusion-fa`、VAE f16。只换 `--backend`：
+
+```
+BACKEND=diffusion=HTP0,te=cpu,vae=cpu   /data/local/tmp/bench/run_any.sh TAG 512 512 1 3 --diffusion-fa --tensor-type-rules "^vae\.=f16"
+BACKEND=diffusion=HTP0,te=HTP0,vae=cpu  同上
+```
+
+长 prompt 为 `prompt_gospel.txt`（2425 字节），短 prompt 为 `prompt16.txt`（38 字节）。cfg3 时 sd.cpp 会算两张条件图（正、负），下表为两张的耗时。日志与产物在 `artifacts/te/`。
+
+### 文本编码耗时（condition graph，毫秒）
+
+| 配置 | prompt | 尺寸 | 正向 | 负向 | 合计 |
+| --- | --- | --- | --- | --- | --- |
+| te=cpu | 长 | 512² | 56377 | 1402 | 57.8 s |
+| te=HTP0 | 长 | 512² | 13072 | 947 | 14.0 s |
+| te=cpu | 长 | 512² | 65679 | 1412 | 67.1 s |
+| te=HTP0 | 长 | 512² | 15708 | 1045 | 16.8 s |
+| te=HTP0 | 长 | 1024² | 13723 | 1023 | 14.7 s |
+| te=cpu | 长 | 1024² | 70676 | 1680 | 72.4 s |
+| te=cpu | 短 | 512² | 4827 | 1688 | 6.5 s |
+| te=HTP0 | 短 | 512² | 3531 | 1151 | 4.7 s |
+| te=cpu | 短 | 512² | 5209 | 1672 | 6.9 s |
+| te=HTP0 | 短 | 512² | 3268 | 1161 | 4.4 s |
+
+运行顺序：长 512² 为 NPU、CPU、NPU、CPU（表内按 CPU、NPU 并列），随后长 1024² 为 NPU、CPU，短 prompt 为 NPU、CPU、NPU、CPU。长 prompt 降幅 76%~80%（判据是降一半以上，成立）；短 prompt 降幅 28%~36%，绝对值只有约 2 s，不成立也无所谓。
+
+### 三件事
+
+| 问题 | 结论 | 证据 |
+| --- | --- | --- |
+| 撞 vmem 上限吗 | 没有。6 次长 prompt 与 4 次短 prompt 运行的日志里均无 error、fail、abort、exceed，退出码 0 | 日志 `HTP0 op batching: n-bufs 64 n-tensors 8206 n-ops 2048 vmem 3347095552`；TE 权重 2365.47 MiB 加载 1.60 s（`copy_to_backend` 0.46~0.79 s），随后 DiT 的 378 张量 2.62~2.85 s 装完，与 te=cpu 的 2.84~3.07 s 持平。TE 与 DiT 合计超过 3.13 GiB 窗口，DiT 能装进来说明 TE 已被释放 |
+| DiT 阶段被拖慢吗 | 没有，反而略快（热漂移范围内） | 512² 1 步采样：te=cpu 9.51 / 9.74 s，te=HTP0 8.72 / 9.04 s；1024² 1 步（cfg3，两次前向）：te=cpu 29.94 s，te=HTP0 26.85 s |
+| 语义一致吗 | 一致 | 同 seed 重复运行逐字节相同（te=cpu 与 te=HTP0 各自 MAE 0.000）。te=cpu 对 te=HTP0：长 512² MAE 1.02 / PSNR 40.38 dB，长 1024² MAE 1.48 / PSNR 38.27 dB，短 512² MAE 1.21 / PSNR 41.98 dB，均满足 MAE ≤ 2/255 与 PSNR ≥ 35 dB |
+
+不逐像素一致的原因是 CPU 与 NPU 的 IQ2_XXS 反量化与累加顺序不同，嵌入有微小数值差，不是语义差。
+
+### 端到端
+
+单步 1024² 长 prompt 整进程：te=cpu 187 s，te=HTP0 124 s（−63 s）。
+
+完整 16 步实测（长 prompt、1024²、cfg3、`guidance_schedule=3x7+1x9`、te=HTP0）：
+
+| 项 | 数值 |
+| --- | --- |
+| 文本编码 | 15.97 s + 1.08 s |
+| 采样 | 306.27 s |
+| VAE | 89.82 s |
+| **端到端** | **415 s**（产物 `artifacts/te/fullN.png`，3,041,599 B） |
+
+此前同类长 prompt（海报）为 513 s，现降 98 s，仍比 400 s 线多 15 s。采样 306 s 比灯塔 prompt 的 282 s 高约 9%，原因未单独验证，可能是 DiT 序列随 prompt 变长，也可能是热漂移。
+
+### 附带发现：`GGML_HEXAGON_POWER_MODE=6` 实际没生效
+
+本轮日志（`artifacts/te/` 下的 `teC1`、`teN1` 等）里都有：
+
+```
+ggml-hex: unknown GGML_HEXAGON_POWER_MODE '6', falling back to 'burst'
+[I] ggml: ggml-hex: HTP0 power mode: burst
+```
+
+`sd-cli9` 这一版只认名字（`ggml-hexagon-fastrpc.cpp` 的 `g_htp_power_mode_names`），数字被忽略。前面所有「SUSTAINED 档」的结论，在这个二进制上跑的其实都是 BURST。补测（1024²、10 步、cfg1，burst 与 `sustained_high_performance` 交替各两次）：
+
+| 档位 | 采样 | VAE |
+| --- | --- | --- |
+| burst | 117.16 s | 87.71 s |
+| sustained_high_performance | 133.28 s | 84.54 s |
+| burst | 128.64 s | 88.87 s |
+| sustained_high_performance | 132.76 s | 84.94 s |
+
+10 步（约 2 分钟）里 sustained 没有收益，burst 两次落在 117~129 s，已有的 16 步 390 s 数字不受影响。「BURST 在 6 分钟以上会热掉速」的说法没有在这个二进制上复现，也没有 16 步长跑的证据，需要时用名字重测 16 步 cfg3。
+
+### 结论
+
+- 默认改 `te=HTP0`，写入 `report/handover.md` 的 §3、§4、§7.2。
+- 长 prompt 端到端 513 s → 415 s，短 prompt 省约 2 s。
+- 耗时预估：NPU 文本编码约 15 s（长）或 4.5 s（短），APK 不必再为长 prompt 单列 59 s 项。
+- 剩余缺口在采样（306 s）与 VAE（90 s），文本编码不再是瓶颈。

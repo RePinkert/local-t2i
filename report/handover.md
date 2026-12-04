@@ -12,7 +12,9 @@
 | 当前数字 | **390 s 端到端**（采样 282 s + VAE 92 s + 其他 6 s），同 seed 逐字节可复现 |
 | 硬标准 | **≤400 s**。达不到就换手段，不降标准 |
 | 什么绝对不能用 | `moss_sft_q4_0.gguf`（已删，画质是方块马赛克）；Vulkan 后端；`--max-vram`；`--lora-apply-mode immediately` |
-| 下一步主线 | APK 接 NPU（端点）← 文本编码上 NPU ← LoRA 开放接口 ← 逐元素融合（实验） |
+| 文本编码 | 已验证可上 NPU：长 prompt 72.4 s → 14.7 s（cond+uncond），**`te=HTP0` 为推荐配置**（见 §3、`spike.md`） |
+| 长 prompt 端到端 | 513 s → **415 s**（2425 字节 prompt，1024² / 16 步 / cfg3 / CFG 区间 / te=HTP0），仍差 15 s |
+| 下一步主线 | APK 接 NPU（端点）← LoRA 开放接口 ← 逐元素融合（实验） |
 
 ## 1. 硬标准与验收
 
@@ -53,14 +55,14 @@ bench/run_any.sh          # 任意长宽：run_any.sh TAG W H STEPS CFG [extra]
 
 ```sh
 cd /data/local/tmp/sdhx && export LD_LIBRARY_PATH=.
-export GGML_HEXAGON_POWER_MODE=6 GGML_HEXAGON_LIBHTP_DIR=/data/local/tmp/sdhx
+export GGML_HEXAGON_LIBHTP_DIR=/data/local/tmp/sdhx
 M=/data/local/tmp/bench/moss
 am kill-all
 ./sd-cli9 --diffusion-model $M/MOSS-Image-SFT-Q4_K.gguf \
   --llm $M/Qwen3.5-9B-UD-IQ2_XXS.gguf --vae $M/flux2-vae_small.safetensors \
   --tokenizer $M/tokenizer.json --prompt-file $M/prompt.txt \
   --diffusion-fa --cfg-scale 3 --steps 16 -W 1024 -H 1024 --seed 42 \
-  --backend diffusion=HTP0,te=cpu,vae=cpu \
+  --backend diffusion=HTP0,te=HTP0,vae=cpu \
   --tensor-type-rules "^vae\.=f16" \
   --extra-sample-args "guidance_schedule=3x7+1x9" \
   -o $M/out.png --log-level info
@@ -70,7 +72,8 @@ am kill-all
 
 | 参数 | 作用 | 不用的后果 |
 | --- | --- | --- |
-| `GGML_HEXAGON_POWER_MODE=6` | SUSTAINED 档，长跑不掉速 | 默认 BURST 在 16 步里热掉速，548 s |
+| `GGML_HEXAGON_POWER_MODE` | **数字值无效**：当前 `sd-cli9` 只认名字（`burst`、`sustained_high_performance` 等），传 `6` 会打印 `unknown GGML_HEXAGON_POWER_MODE '6', falling back to 'burst'`，390 s 实际是 BURST 档的数字。10 步 cfg1 交替各两次：burst 采样 117.2/128.6 s，sustained 133.3/132.8 s，没有收益；16 步长跑未复测 | 传名字才会改档，传数字等于没传 |
+| `te=HTP0` | 文本编码上 NPU，长 prompt 省约 57 s | `te=cpu` 长 prompt 光编码 70 s |
 | `guidance_schedule=3x7+1x9` | 前 7 步带引导、后 9 步 cfg1，**后段 neg 分支真的被跳过** | 全引导 477 s；全 cfg1 画质崩 |
 | `--tensor-type-rules "^vae\.=f16"` | VAE 权重 f16 | 与 f32 产物逐像素一致，只慢 5% |
 | `--diffusion-fa` | 强制 flash attention | 768² 上开 13.9 s/步、不开 27.5 s/步 |
@@ -97,7 +100,7 @@ am kill-all
 | Flash attention（44 次，3.5 TF） | 2.6 s | 21% |
 
 - **VAE 92 s 是 CPU 硬成本**：GPU OpenCL 160 s 且失败、Vulkan 崩、NPU 分块 153~244 s、q8_0 只快 3%。
-- **文本编码**：短 prompt 3.6 s，长 prompt 59 s（CPU 上的 Qwen3.5-9B IQ2_XXS）。
+- **文本编码**（cond+uncond 两张图合计）：`te=cpu` 短 prompt 6.5~6.9 s、长 prompt 58~72 s；`te=HTP0` 短 prompt 4.4~4.7 s、长 prompt 14.0~16.8 s。短 prompt 只省约 2 s，长 prompt 省约 57 s。
 - 逐段瀑布与主机侧开销见 `report/pipeline.md`。
 
 ## 5. 已知缺陷（踩之前先看这里）
@@ -130,9 +133,9 @@ NPU 比 OpenCL 快 4.7 倍、比 Vulkan 快 94 倍。Vulkan 在这台驱动上�
 
 要求：**UI 对齐后端**，减少用户可能误解的情景——不要出现「分片显存预算」这种 NPU 上没有意义的旋钮；后端选项、耗时预估、失败提示都要说 NPU 的话。
 
-### 7.2 文本编码上 NPU（先验证）
+### 7.2 文本编码上 NPU（已验证，成立）
 
-长 prompt 的 59 s 文本编码是目前最不合理的固定开销。TE 2.4 GB 单独能进 3.13 GiB 的 DSP 窗口，且与 DiT 不同时在场。**未验证**，先做一两次单步实验。
+`--backend diffusion=HTP0,te=HTP0,vae=cpu` 直接可用：无需改源码，TE 与 DiT 依次进出 DSP 窗口，没有撞 vmem 上限，DiT 阶段不受拖累。长 prompt 文本编码 72.4 s → 14.7 s（降 80%），1024² / 16 步长 prompt 端到端 513 s → 415 s。判据（降一半以上）对长 prompt 成立，对短 prompt 不成立（省约 2 s，但无副作用）。数据与日志见 `spike.md` 的「文本编码上 NPU」一节。APK 的耗时预估与文案以此为准。
 
 ### 7.3 LoRA 开放接口
 
