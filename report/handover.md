@@ -9,12 +9,15 @@
 | 问题 | 答案 |
 | --- | --- |
 | 能跑什么 | `sd-cli9`（HTP）+ `MOSS-Image-SFT-Q4_K.gguf`，1024² / 16 步 / cfg3 / CFG 区间 / NPU |
-| 当前数字 | **390 s 端到端**（采样 282 s + VAE 92 s + 其他 6 s），同 seed 逐字节可复现 |
+| 当前数字 | **351~372 s 端到端**（短 prompt，冷态 351 s / 暖态 372 s，采样 257~278 s + VAE 87 s），同 seed 逐字节可复现 |
 | 硬标准 | **≤400 s**。达不到就换手段，不降标准 |
 | 什么绝对不能用 | `moss_sft_q4_0.gguf`（已删，画质是方块马赛克）；Vulkan 后端；`--max-vram`；`--lora-apply-mode immediately` |
 | 文本编码 | 已验证可上 NPU：长 prompt 72.4 s → 14.7 s（cond+uncond），**`te=HTP0` 为推荐配置**（见 §3、`spike.md`） |
 | 长 prompt 端到端 | 513 s → **415 s**（2425 字节 prompt，1024² / 16 步 / cfg3 / CFG 区间 / te=HTP0），仍差 15 s |
-| 下一步主线 | APK 接 NPU（端点）← LoRA 开放接口 ← 逐元素融合（实验） |
+| 电源档位 | 已 16 步交替复测：数字 `6` 无效；暖态下 `burst`（372 s）、`sustained_high_performance`（372 s）、`high_performance`（372/380 s）无收益，冷态 `burst` 更快（351 s），保持默认即可 |
+| APK 与 LoRA | 已全部对齐 NPU（移除 Vulkan 分片与 `--max-vram`，默认 `te=HTP0`，`LoraCheck` 校验 + `+3.35 s/步` 代价 + 失败去 LoRA 重试 + 结果提示），已签出 `artifacts/at2i.apk`（54.4 MB）；待用户在解锁平板屏幕确认安装 |
+| QNN 支线 | **已关闭**：单层 DiT FP16 实测 1,540.7 ms（慢 5.26 倍于 ggml 的 293 ms，0 CPU 回退），原因见 `spike.md` |
+| 下一步主线 | 平板确认安装新 APK 实机验收 → 逐元素融合（`htp-fusion.cpp`，§7.4） |
 
 ## 1. 硬标准与验收
 
@@ -72,7 +75,7 @@ am kill-all
 
 | 参数 | 作用 | 不用的后果 |
 | --- | --- | --- |
-| `GGML_HEXAGON_POWER_MODE` | **数字值无效**：当前 `sd-cli9` 只认名字（`burst`、`sustained_high_performance` 等），传 `6` 会打印 `unknown GGML_HEXAGON_POWER_MODE '6', falling back to 'burst'`，390 s 实际是 BURST 档的数字。10 步 cfg1 交替各两次：burst 采样 117.2/128.6 s，sustained 133.3/132.8 s，没有收益；16 步长跑未复测 | 传名字才会改档，传数字等于没传 |
+| `GGML_HEXAGON_POWER_MODE` | **无需设置（默认 `burst` 最优）**：当前 `sd-cli9` 只认名字，数字 `6` 会打印 `unknown` 并回落 `burst`。1024²/16 步交替两轮实测：暖态（33.9 ℃）下 `burst` 372 s、`sustained_high_performance` 372 s、`high_performance` 372/380 s，冷态 `burst` 351 s | 传数字无效，切 sustained 无收益 |
 | `te=HTP0` | 文本编码上 NPU，长 prompt 省约 57 s | `te=cpu` 长 prompt 光编码 70 s |
 | `guidance_schedule=3x7+1x9` | 前 7 步带引导、后 9 步 cfg1，**后段 neg 分支真的被跳过** | 全引导 477 s；全 cfg1 画质崩 |
 | `--tensor-type-rules "^vae\.=f16"` | VAE 权重 f16 | 与 f32 产物逐像素一致，只慢 5% |
@@ -127,11 +130,9 @@ NPU 比 OpenCL 快 4.7 倍、比 Vulkan 快 94 倍。Vulkan 在这台驱动上�
 
 ## 7. 下一阶段主线
 
-### 7.1 APK 接 NPU（终点）
+### 7.1 APK 接 NPU（代码与打包已完成，待解锁屏幕装机）
 
-最终交付物是 APK，用户接触不到代码库。现在 `NodeServer` 还是 Vulkan 分片那套（`Vulkan0-sharded`、`--max-vram Vulkan0=`、分片显存预算 UI），与 NPU 路径完全不匹配。
-
-要求：**UI 对齐后端**，减少用户可能误解的情景——不要出现「分片显存预算」这种 NPU 上没有意义的旋钮；后端选项、耗时预估、失败提示都要说 NPU 的话。
+`ModelStore.java`、`NodeServer.java`、`LoraCheck.java`、`NpuPlan.java` 与 `src/device/index.html` 已完全对齐 NPU（默认 `htp` + `te=HTP0` + `guidance_schedule=3x7+1x9`，移除 Vulkan 分片与「分片显存预算」旋钮，拒绝 CPU 与 Vulkan 请求，保留 `CPU_ALLOWED = false`）。应用域 `/devices` 已验证可访问 `HTP0 (domain=cdsp:3)`；已签出 `artifacts/at2i.apk`（54.4 MB，含 stripped `sd-cli9` 与同源 `libggml-htp-v79.so`），`adb install` 遇 HyperOS `INSTALL_FAILED_USER_RESTRICTED`，需在解锁平板屏幕上点确认后实机跑一次 256² 冒烟与 LoRA 验收。
 
 ### 7.2 文本编码上 NPU（已验证，成立）
 
@@ -156,19 +157,9 @@ NPU 比 OpenCL 快 4.7 倍、比 Vulkan 快 94 倍。Vulkan 在这台驱动上�
 
 入口：`ggml/src/ggml-hexagon/htp-fusion.cpp`、`htp-kparams.cpp`。现有框架已支持同算子链融合（`fuse_binary_nx`），缺的是广播（逐通道 scale/shift）这一档。
 
-### 7.5 实验支线：QNN 能不能顶替 DiT 的执行层
+### 7.5 实验支线：QNN 能不能顶替 DiT 的执行层（已实测关闭）
 
-**为什么值得赌。** 单步 45% 花在 1750 个逐元素算子上，这是 ggml「一算子一次调度一次全量读写」的必然结果；编译型运行时的图融合正好解这件事。另一头，矩阵乘 10.33 TF 只是**我们 kernel 的**峰值——骁龙 8 Elite 标称 NPU 约 45 TOPS INT8，折算 fp16 有 20 TF 量级，可能还藏着一倍余量。
-
-**边界：换后端，不换框架。** 保留 sd.cpp 的模型解析、VAE、文本编码、采样器与 CFG 调度，只把 42 层 DiT 的执行换成 QNN 编译产物。整个 DiT 必须可编译——**任何算子回落到 CPU 都不算数**，那既不满足「不许回退 CPU」的红线，也会因为图被打断而更慢。
-
-**判据：单层 ≥ 1.6 倍才继续。** 打点方式是把一层 transformer block（attention + FFN + 调制）导成 ONNX → QNN context binary，在设备上测同形状吞吐。基准值就在手边：一次前向 12.3 s 除以 42 层，**单层约 293 ms**。
-
-**如果成立**，按 2 倍估：单次前向 12.3 → 8 s，16 步 cfg3 约 256 s + VAE 92 + 文本 59 ≈ 407 s；再叠加 7.2 的文本编码上 NPU，约 350 s。
-
-**历史包袱已过期**：`spike-gpu-era.md` 里这条被标为「不可执行」，理由是「需要 Linux x86_64 主机 + QAIRT/QNN SDK，本机是 Windows 且无 WSL」。现在有 WSL Ubuntu 24.04，且已经在上面构建过 NPU 二进制。
-
-**失败就关掉**，把实测数字写进 `report/spike.md`——它至少能回答「ggml 离硬件天花板还有多远」。这条支线**不许拖慢主线**（文本编码上 NPU 与 APK）。
+用 QAIRT 2.42.0.251225 将完整单层 MOSS DiT（`[1, 64, 64, 3072]`，Attention + RoPE + RMSNorm + AdaLN + SwiGLU FFN）编译为纯 HTP v79 FP16 context binary（230 MB，75 算子，0 CPU 回退，8 MB VTCM，`O=3`），实机 `qnn-net-run`（5 次 `burst` 平均）耗时 **1,540.7 ms/层**，比 ggml-hexagon 的 **293 ms/层** 慢 **5.26 倍**（不达 ≥1.6 倍判据）。根因：无 Flash Attention（`Softmax_0` 占 427.8 ms，单层 DDR 读写 9.3 GB）、FP16 线性层仅 ~1.8 TF（对比 ggml Q4_K 10.33 TF）、25~67 MB 激活远超 8 MB VTCM 导致大量 spill/fill。按判据关闭支线，详细剖面见 `report/spike.md`。
 
 ## 8. 源码树与构建
 

@@ -334,3 +334,51 @@ ggml-hex: unknown GGML_HEXAGON_POWER_MODE '6', falling back to 'burst'
 - 长 prompt 端到端 513 s → 415 s，短 prompt 省约 2 s。
 - 耗时预估：NPU 文本编码约 15 s（长）或 4.5 s（短），APK 不必再为长 prompt 单列 59 s 项。
 - 剩余缺口在采样（306 s）与 VAE（90 s），文本编码不再是瓶颈。
+
+## 2026-12-04 第六轮：电源档位 16 步交替复测、APK 接 NPU 与 QNN 单层实测
+
+### 一、Hexagon 电源档位 16 步交替复测
+
+定位 `ggml/src/ggml-hexagon/ggml-hexagon.cpp`：`htp_power_mode_from_str()` 只匹配名字表（`burst`、`sustained_high_performance`、`high_performance` 等），传入数字 `6` 会打印 `unknown GGML_HEXAGON_POWER_MODE '6', falling back to 'burst'`。
+
+用正确名字档位在 1024² / 16 步 / cfg3 / `guidance_schedule=3x7+1x9` / `prompt16.txt` 下交替跑两轮（每轮间隔 60 s，从宿主读 `dumpsys battery` 温度，日志在 `artifacts/power/`）：
+
+| 轮次 | 档位 | 电池温度（前→后） | 采样 | VAE | 端到端 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `burst` | 27.3 → 37.6 ℃ | 256.63 s | 87.21 s | **351 s** |
+| 1 | `sustained_high_performance` | 32.8 → 37.8 ℃ | 269.19 s | 86.59 s | **362 s** |
+| 1 | `high_performance` | 33.9 → 38.1 ℃ | 279.12 s | 86.76 s | **372 s** |
+| 2 | `burst` | 33.9 → 38.2 ℃ | 277.57 s | 87.65 s | **372 s** |
+| 2 | `sustained_high_performance` | 33.9 → 38.1 ℃ | 279.26 s | 85.78 s | **372 s** |
+| 2 | `high_performance` | 33.9 → 38.1 ℃ | 284.50 s | 88.08 s | **380 s** |
+
+6 次运行日志均确认档位生效（无 `unknown` 警告），产物均为 2,112,036 B。同温起点（33.9 ℃）下，`burst`（277.57 s）、`sustained_high_performance`（279.26 s）与 `high_performance`（279.12 / 284.50 s）无实质差异，冷态下 `burst` 更快（351 s）。结论：保持默认 `burst`，不再设置 `GGML_HEXAGON_POWER_MODE`；此前「SUSTAINED 省 70 s」的记录属于温度漂移叠加数字参数失效。
+
+### 二、APK 接 NPU 与结构化 LoRA
+
+- 应用进程（`com.at2i.node`，`ctx=app`，SELinux Enforcing）已实测 `/devices` 返回 `HTP0 (phys=0, virt=0, domain=cdsp:3)`，确认 `untrusted_app` 域可通过随包携带的 `libcdsprpc.so` / `libvmmem.so` / `vendor.qti.hardware.dsp-V1-ndk.so` 访问 HTP v79。
+- `ModelStore.java`、`NodeServer.java`、`LoraCheck.java`、`NpuPlan.java` 与 `src/device/index.html` 已整体对齐 NPU：默认 `htp`，命令行固定 `--mmap`、`--backend diffusion=HTP0,te=HTP0,vae=cpu`、`--flash-attn off,diffusion=on`、`--tensor-type-rules ^vae\.=f16`、`guidance_schedule=3x7+1x9`，移除 Vulkan 分片与 `--max-vram`，拒绝 `cpu` / `hybrid` / `Vulkan0*` 请求（400），保留 `CPU_ALLOWED = false`。
+- LoRA 结构化接入：`LoraCheck` 用真实底座头（`MOSS-Image-SFT-Q4_K.gguf`）与真实 4 步 LoRA（`moss_sft_4step_rank_64_lora.safetensors`）校验通过（252 模块，rank 64），对异源或维度错配 LoRA 直接返回 400；UI 显示 `+3.35 s/步` 代价；运行失败时去掉 LoRA 在 NPU 上重试一次并在返回与界面明确提示本次未用 LoRA。
+- 已签出 `artifacts/at2i.apk`（54.4 MB，内含 stripped `sd-cli9` 与 SHA-256 一致的 `libggml-htp-v79.so`）。实机 `adb install` 遇 HyperOS `INSTALL_FAILED_USER_RESTRICTED`，需在解锁平板屏幕上手动点确认安装。
+
+### 三、QNN 单层 DiT 有界实验（关闭）
+
+使用 QAIRT SDK `2.42.0.251225`，按 MOSS-Image 真实形状（4D NHWC `[1, 64, 64, 3072]`，24 头 × 128，FFN 8192，RMSNorm + AdaLN 调制 + Q/K/V + QK-Norm + RoPE + 多头注意力 + SwiGLU）构建单层 ONNX（`artifacts/qnn/build_moss_block_onnx.py`），编译为纯 HTP v79 FP16 context binary（`moss_block_fp16_v79.bin`，230 MB，75 个 HTP 算子，0 个回退 CPU，`O=3`，8 MB VTCM）。
+
+在设备上用 `qnn-net-run --perf_profile burst --num_inferences 5` 实测（日志 `artifacts/qnn/stage/qnn-profiling-data_0.log` 与 `det_profile.txt`）：
+
+| 项 | QNN HTP v79（FP16） | ggml-hexagon（Q4_K + FA） |
+| --- | --- | --- |
+| 单层平均耗时（5 次） | **1,540.7 ms**（1,518.1 ~ 1,552.5 ms） | **293 ms**（12.3 s / 42 层） |
+| 相对速度 | **0.19×（慢 5.26 倍）** | 1.00×（基准） |
+| 单层 DDR 读写（编译器报告） | 读 7.81 GB / 写 1.51 GB（spill 1.43 GB / fill 4.22 GB） | — |
+
+按 detailed 周期剖面（总计 1,118,196,151 cycles，6 HVX 线程）拆解：
+
+| 类别 | QNN 占比与折算耗时 | ggml-hexagon 单层 | 原因 |
+| --- | --- | --- | --- |
+| 注意力（Q@K^T + Softmax + Attn@V） | 35.8%（~551 ms，其中 `Softmax_0` 占 427.8 ms） | ~62 ms | QNN 无 Flash Attention，805 MB `[24,4096,4096]` 注意力矩阵全量落 DDR |
+| 6 个线性层（FP16 MatMul） | 40.1%（~618 ms，单矩阵约 1.8 TF） | ~93 ms（Q4_K，10.33 TF） | FP16 权重体积 4 倍且未走 Q4 定制 HMX kernel |
+| 逐元素与布局变换 | 24.1%（~372 ms，含 `Mul_20` 85.6 ms 与 NCHW/NHWC 转置） | ~129 ms | 25~67 MB 激活远超 8 MB VTCM，编译器仍大量 spill/fill |
+
+判据为单层需 ≥ 1.6 倍于 293 ms（≤ 183 ms），实测慢 5.26 倍（即便剔除未融合的 Softmax 仍有 1,113 ms）。**结论：关闭 QNN 支线**；在当前 FP16 激活 + 4096 序列的 DiT 形态下，ggml-hexagon 已经大幅领先 QNN FP16，后续优化应留在 ggml-hexagon 逐元素融合（`htp-fusion.cpp`）。
