@@ -14,10 +14,18 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = sorted((ROOT / "src" / "device").glob("*.sh"))
 BASH = shutil.which("bash") or r"C:\Program Files\Git\bin\bash.exe"
 
+_WSL = None
+
 
 def bash_path(path):
+    global _WSL
     text = Path(path).resolve().as_posix()
     if os.name != "nt":
+        return text
+    if _WSL is None:
+        probe = subprocess.run([BASH, "-c", "uname -r"], capture_output=True, text=True)
+        _WSL = "microsoft" in probe.stdout.lower()
+    if not _WSL:
         return text
     return "/mnt/" + text[0].lower() + text[2:]
 

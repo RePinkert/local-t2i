@@ -18,6 +18,9 @@ def bash_path(path):
     text = Path(path).resolve().as_posix()
     if os.name != "nt":
         return text
+    probe = subprocess.run([shutil.which("bash") or "bash", "-c", "uname -r"], capture_output=True, text=True)
+    if "microsoft" not in probe.stdout.lower():
+        return text
     return "/mnt/" + text[0].lower() + text[2:]
 
 
