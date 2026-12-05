@@ -742,51 +742,56 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 
         <div class="card" id="settingsPanel">
           <div class="section-head">
-            <h2 class="section-title">后端引擎设置</h2>
-            <span class="hint" id="modelStatus">正在检查权重…</span>
+            <h2 class="section-title">创作进阶</h2>
+            <span class="hint" id="modelStatus">正在检查模型…</span>
           </div>
 
           <div class="group">
-            <span class="group-label">推理引擎（Hexagon NPU）</span>
-            <div class="chips" id="backendChips">
-              <button class="chip active" data-backend="htp" type="button">Hexagon NPU（HTP0）</button>
-            </div>
-            <span class="hint" id="backendHint">DiT、文本编码与 QNN 分块 VAE 均运行在 Hexagon NPU（HTP0）；不回退 CPU，不用 Vulkan。</span>
-          </div>
-
-          <div class="group">
-            <span class="group-label">引导策略（CFG）</span>
+            <span class="group-label">画质与速度</span>
             <div class="chips" id="accelChips">
-              <button class="chip" data-accel="guided" type="button">引导区间（推荐）</button>
-              <button class="chip" data-accel="full" type="button">全程引导 CFG 3.0</button>
-              <button class="chip" data-accel="turbo" type="button">极速单路 CFG 1.0</button>
+              <button class="chip" data-accel="guided" type="button">均衡（推荐）</button>
+              <button class="chip" data-accel="full" type="button">精细画质</button>
+              <button class="chip" data-accel="turbo" type="button">极速预览</button>
             </div>
-            <span class="hint" id="accelHint">前 7 步 CFG 3.0 + 后 9 步 CFG 1.0，1024²/16 步约 280~295 秒。</span>
+            <span class="hint" id="accelHint">兼顾画面细节与生成速度，适合日常创作。</span>
           </div>
 
           <div class="group" id="loraGroup">
-            <span class="group-label">LoRA 挂载（models/loras/）</span>
+            <div class="section-head">
+              <span class="group-label">风格模型（LoRA）</span>
+              <button class="quiet" id="importLoraBtn" type="button">+ 导入 LoRA</button>
+            </div>
             <div class="chips" id="loraChips">
-              <button class="chip active" data-lora="" type="button">不使用 LoRA</button>
+              <button class="chip active" data-lora="" type="button">不使用</button>
             </div>
             <div class="row" id="loraStrengthRow" hidden>
               <span class="hint">强度</span>
               <input id="loraStrength" type="range" min="0.1" max="1.5" step="0.05" value="1.0" style="flex:1">
               <span class="hint" id="loraStrengthVal">1.00</span>
+              <button class="quiet" id="deleteLoraBtn" type="button">移除</button>
             </div>
-            <span class="hint" id="loraHint">将 .safetensors 放入 models/loras/ 即可选用；应用后约 +3.35 s/步。</span>
+            <span class="hint" id="loraHint">点右上角「+ 导入 LoRA」选择本地 .safetensors 文件，启用后约 +3.35 秒/步。</span>
           </div>
 
-          <div class="group">
-            <span class="group-label">局域网节点（可选）</span>
-            <div class="row">
-              <input class="node-input" id="nodeAddr" type="text" placeholder="留空用本机，示例：局域网地址">
-              <button class="quiet" id="discoverBtn" type="button">搜附近</button>
-              <button class="quiet" id="connectBtn" type="button">连接</button>
-              <button class="quiet" id="localBtn" type="button">本机</button>
+          <details class="group" id="advancedGroup">
+            <summary class="group-label" style="cursor:pointer">更多连接与设备选项</summary>
+            <div class="group" style="margin-top:var(--space-12)">
+              <span class="group-label">远程节点（可选）</span>
+              <div class="row">
+                <input class="node-input" id="nodeAddr" type="text" placeholder="留空使用本机，示例：局域网地址">
+                <button class="quiet" id="discoverBtn" type="button">搜附近</button>
+                <button class="quiet" id="connectBtn" type="button">连接</button>
+                <button class="quiet" id="localBtn" type="button">本机</button>
+              </div>
+              <span class="hint" id="nodeHint"></span>
             </div>
-            <span class="hint" id="nodeHint"></span>
-          </div>
+            <div class="group" hidden>
+              <div class="chips" id="backendChips">
+                <button class="chip active" data-backend="htp" type="button">本地 NPU 加速</button>
+              </div>
+              <span class="hint" id="backendHint">已启用本地硬件加速。</span>
+            </div>
+          </details>
         </div>
       </div>
     </section>
@@ -819,17 +824,17 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 
         <div class="card">
           <div class="section-head">
-            <h2 class="section-title" id="perfGpuTitle">GPU 图形处理器</h2>
+            <h2 class="section-title" id="perfGpuTitle">硬件加速与温度</h2>
             <span class="perf-big" id="perfGpuTotal">--%</span>
           </div>
           <canvas class="perf-chart" id="gpuChart" width="420" height="64"></canvas>
           <div class="stat-list">
             <div class="stat-item"><span class="stat-k">当前频率 / 峰值</span><span class="stat-v" id="perfGpuFreq">--</span></div>
-            <div class="stat-item"><span class="stat-k">温度</span><span class="stat-v" id="perfGpuTemp">--</span></div>
-            <div class="stat-item"><span class="stat-k">当前后端</span><span class="stat-v" id="perfGpuBackend">--</span></div>
-            <div class="stat-item"><span class="stat-k">DiT 权重段数</span><span class="stat-v" id="perfGpuSegs">0</span></div>
+            <div class="stat-item"><span class="stat-k">设备温度</span><span class="stat-v" id="perfGpuTemp">--</span></div>
+            <div class="stat-item"><span class="stat-k">加速引擎</span><span class="stat-v" id="perfGpuBackend">--</span></div>
+            <div class="stat-item"><span class="stat-k">活动任务段数</span><span class="stat-v" id="perfGpuSegs">0</span></div>
           </div>
-          <span class="hint" id="perfGpuNote">通过 Qualcomm KGSL 实时读取 Adreno 负载与频率。</span>
+          <span class="hint" id="perfGpuNote">实时监测设备硬件加速状态与机身温度。</span>
         </div>
 
         <div class="card">
@@ -948,6 +953,8 @@ const loraChips = document.getElementById('loraChips');
 const loraStrengthRow = document.getElementById('loraStrengthRow');
 const loraStrength = document.getElementById('loraStrength');
 const loraStrengthVal = document.getElementById('loraStrengthVal');
+const importLoraBtn = document.getElementById('importLoraBtn');
+const deleteLoraBtn = document.getElementById('deleteLoraBtn');
 const loraHint = document.getElementById('loraHint');
 const backendHint = document.getElementById('backendHint');
 const accelHint = document.getElementById('accelHint');
@@ -1019,13 +1026,13 @@ function setActive(containerId, attr, value) {
 }
 
 const BACKEND_HINTS = {
-  'htp': 'DiT、文本编码与 QNN 分块 VAE 均运行在 Hexagon NPU（HTP0）；长提示词编码约 14 秒、VAE 约 2 秒，不回退 CPU。'
+  'htp': '已启用本地硬件加速。'
 };
 
 const ACCEL_HINTS = {
-  'guided': '前 7 步 CFG 3.0 + 后 9 步 CFG 1.0，1024²/16 步约 280~295 秒，兼顾画质与速度。',
-  'full': '全程 CFG 3.0 双路引导，画质基准，1024²/16 步约 477 秒。',
-  'turbo': '单路 CFG 1.0（需配 4 步蒸馏 LoRA 使用，1024²/4 步约 155 秒；不配 LoRA 易发红起颗粒）。'
+  'guided': '兼顾画面细节与生成速度，适合日常创作。',
+  'full': '全程细节增强，适合复杂构图，耗时较均衡模式更长。',
+  'turbo': '快速单路生成，推荐搭配 4 步风格模型使用。'
 };
 
 const TIER_PIXELS = {
@@ -1139,17 +1146,9 @@ function drawSparkline(canvas, samples) {
 }
 
 function updateTopBar(freeMb, totalMb) {
-  const backendLabel = currentState.backend_label || currentState.backend || 'Hexagon NPU (HTP0)';
-  const loraTag = currentState.lora ? ' \u00b7 LoRA ' + currentState.lora : '';
-  const f = typeof freeMb === 'number' && freeMb > 0 ? freeMb : (currentState.free_mb || 0);
-  const t = typeof totalMb === 'number' && totalMb > 0 ? totalMb : (currentState.total_mb || 0);
-  let freeTag = '';
-  if (f > 0 && t > 0) {
-    freeTag = ' \u00b7 \u53ef\u7528 ' + (f / 1024).toFixed(2) + ' / ' + (t / 1024).toFixed(2) + ' GB';
-  } else if (f > 0) {
-    freeTag = ' \u00b7 \u53ef\u7528 ' + (f / 1024).toFixed(2) + ' GB';
-  }
-  where.textContent = backendLabel + loraTag + freeTag;
+  const loraTag = currentState.lora ? ' \u00b7 \u98ce\u683c ' + currentState.lora : '';
+  const statusTag = currentState.downloading ? '\u6b63\u5728\u51c6\u5907\u6a21\u578b' : (currentState.ready ? '\u672c\u5730\u5c31\u7eea' : '\u5f85\u51c6\u5907\u6a21\u578b');
+  where.textContent = statusTag + loraTag;
 }
 
 function renderProgressClock() {
@@ -1322,7 +1321,7 @@ function renderLoras(data) {
   noneBtn.className = 'chip' + (!selected ? ' active' : '');
   noneBtn.type = 'button';
   noneBtn.setAttribute('data-lora', '');
-  noneBtn.textContent = '\u4e0d\u4f7f\u7528 LoRA';
+  noneBtn.textContent = '\u4e0d\u4f7f\u7528';
   loraChips.appendChild(noneBtn);
   let activeItem = null;
   for (let i = 0; i < list.length; i++) {
@@ -1334,7 +1333,7 @@ function renderLoras(data) {
     btn.setAttribute('data-lora', item.name);
     btn.setAttribute('data-ok', item.ok ? '1' : '0');
     btn.setAttribute('data-reason', item.reason || '');
-    btn.textContent = item.name + (item.ok ? ' (r' + item.rank + ')' : ' (\u4e0d\u5339\u914d)');
+    btn.textContent = item.name + (item.ok ? '' : ' (\u4e0d\u517c\u5bb9)');
     if (!item.ok) {
       btn.style.opacity = '0.55';
     }
@@ -1345,12 +1344,11 @@ function renderLoras(data) {
   loraStrength.value = strength.toFixed(2);
   loraStrengthVal.textContent = strength.toFixed(2);
   if (selected) {
-    const detail = activeItem && activeItem.ok ? ' \u00b7 ' + activeItem.modules + ' \u4e2a\u6a21\u5757\uff0crank ' + activeItem.rank : '';
-    loraHint.textContent = '\u5e94\u7528\u540e\u7ea6 +' + stepS.toFixed(2) + ' s/\u6b65\uff08' + steps + ' \u6b65\u7ea6 +' + extraS + ' s\uff09' + detail + '\uff1b\u5931\u8d25\u5c06\u53bb\u6389 LoRA \u5728 NPU \u4e0a\u91cd\u8bd5\u3002';
+    loraHint.textContent = '\u5df2\u542f\u7528\u98ce\u683c\u6a21\u578b\uff0c\u9884\u8ba1\u589e\u52a0\u7ea6 +' + stepS.toFixed(2) + ' \u79d2/\u6b65\uff08\u672c\u6b21\u7ea6 +' + extraS + ' \u79d2\uff09\u3002';
   } else if (list.length === 0) {
-    loraHint.textContent = 'models/loras/ \u4e0b\u6682\u65e0 .safetensors\uff1b\u5e94\u7528\u540e\u7ea6 +' + stepS.toFixed(2) + ' s/\u6b65\u3002';
+    loraHint.textContent = '\u8fd8\u6ca1\u6709\u5bfc\u5165\u98ce\u683c\u6a21\u578b\uff0c\u70b9\u53f3\u4e0a\u89d2\u300c+ \u5bfc\u5165 LoRA\u300d\u9009\u62e9\u672c\u5730 .safetensors \u6587\u4ef6\uff08\u7ea6 +' + stepS.toFixed(2) + ' \u79d2/\u6b65\uff09\u3002';
   } else {
-    loraHint.textContent = '\u5df2\u53d1\u73b0 ' + list.length + ' \u4e2a LoRA\uff0c\u5e94\u7528\u540e\u7ea6 +' + stepS.toFixed(2) + ' s/\u6b65\uff08' + steps + ' \u6b65\u7ea6 +' + extraS + ' s\uff09\u3002';
+    loraHint.textContent = '\u5df2\u5bfc\u5165 ' + list.length + ' \u4e2a\u98ce\u683c\u6a21\u578b\uff0c\u542f\u7528\u540e\u7ea6 +' + stepS.toFixed(2) + ' \u79d2/\u6b65\uff08' + steps + ' \u6b65\u7ea6 +' + extraS + ' \u79d2\uff09\u3002';
   }
 }
 
@@ -1859,6 +1857,55 @@ window.currentImage = function () {
   if (!shot.src || shot.src.indexOf('data:image') !== 0) { return ''; }
   return shot.src.split(',')[1];
 };
+
+window.at2iLoraImported = async function (ok, detail) {
+  importLoraBtn.disabled = false;
+  importLoraBtn.textContent = '+ \u5bfc\u5165 LoRA';
+  if (!ok) {
+    if (detail) {
+      say('\u5bfc\u5165\u5931\u8d25\uff1a' + detail, true);
+    }
+    return;
+  }
+  await fetchSettings();
+  if (detail) {
+    await postSettings({ lora: detail });
+    say('\u5df2\u5bfc\u5165\u5e76\u542f\u7528\u98ce\u683c\u6a21\u578b\uff1a' + detail);
+  }
+};
+
+importLoraBtn.addEventListener('click', function () {
+  if (window.android && window.android.pickLora) {
+    importLoraBtn.disabled = true;
+    importLoraBtn.textContent = '\u6b63\u5728\u5bfc\u5165\u2026';
+    window.android.pickLora();
+  } else {
+    say('\u8bf7\u5728\u5e73\u677f App \u5185\u70b9\u51fb\u5bfc\u5165\u672c\u5730 .safetensors \u6587\u4ef6', true);
+  }
+});
+
+deleteLoraBtn.addEventListener('click', async function () {
+  const name = currentState.lora;
+  if (!name) { return; }
+  deleteLoraBtn.disabled = true;
+  try {
+    const answer = await fetch('/loras/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token() },
+      body: JSON.stringify({ name: name })
+    });
+    if (answer.ok) {
+      applySettings(await answer.json());
+      say('\u5df2\u79fb\u9664\u98ce\u683c\u6a21\u578b\uff1a' + name);
+    } else {
+      say('\u79fb\u9664\u5931\u8d25', true);
+    }
+  } catch (e) {
+    say('\u79fb\u9664\u5931\u8d25', true);
+  } finally {
+    deleteLoraBtn.disabled = false;
+  }
+});
 
 window.at2iFoundNode = function (addr) {
   if (addr) {

@@ -106,6 +106,9 @@ public class NodeServer {
             if ("POST".equals(request.method) && path.equals("/settings")) {
                 return updateSettings(request);
             }
+            if ("POST".equals(request.method) && path.equals("/loras/delete")) {
+                return deleteLora(request);
+            }
             if ("POST".equals(request.method) && path.equals("/prepare")) {
                 return triggerPrepare();
             }
@@ -185,6 +188,22 @@ public class NodeServer {
                 + ",\"kill_reason\":\"" + escapeTail(killReason, 200) + "\""
                 + ",\"exit_code\":" + lastExitCode
                 + "}";
+    }
+
+    private TinyHttp.Answer deleteLora(TinyHttp.Request incoming) {
+        String text = new String(incoming.body, StandardCharsets.UTF_8);
+        String name = ModelStore.stripSafetensors(field(text, "name").trim());
+        File file = store.loraFile(name);
+        if (file == null || !file.isFile()) {
+            TinyHttp.Answer missing = TinyHttp.Answer.json("{\"error\":\"找不到指定的风格模型\"}");
+            missing.code = 404;
+            return missing;
+        }
+        if (name.equals(store.lora())) {
+            store.setLora("");
+        }
+        file.delete();
+        return TinyHttp.Answer.json(settingsJson());
     }
 
     private TinyHttp.Answer triggerPrepare() {
