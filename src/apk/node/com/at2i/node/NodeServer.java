@@ -580,7 +580,7 @@ public class NodeServer {
         long budgetSeconds = 1800 + 2L * store.secondsFor(accel, steps, width, height, prompt.length(), !loraName.isEmpty());
         long totalMb = memTotalMb();
         long capKb = totalMb > 2048 ? Math.max(7000L, totalMb - 1024L) * 1024 : 7000L * 1024;
-        long freeFloorKb = 1000L * 1024;
+        long freeFloorKb = 512L * 1024;
         residencyKillKb = 0;
         killReason = "";
         lastExitCode = -999;
@@ -1038,6 +1038,7 @@ public class NodeServer {
         Thread guard = new Thread(new Runnable() {
             @Override
             public void run() {
+                int strikes = 0;
                 while (watched.isAlive()) {
                     long pid = findRuntimePid(binaryPath);
                     if (pid > 0) {
@@ -1052,11 +1053,16 @@ public class NodeServer {
                     }
                     long freeKb = memAvailableMb() * 1024;
                     if (rssKb > rssCapKb || (freeKb >= 0 && freeKb < minFreeKb)) {
-                        residencyKillKb = rssKb > 0 ? rssKb : 1;
-                        killReason = "rss=" + rssKb + "k free=" + (freeKb / 1024) + "MB cap=" + (rssCapKb / 1024) + "MB floor=" + (minFreeKb / 1024) + "MB";
-                        Log.e(TAG, "the runtime blew its memory budget, rss " + rssKb + " kB free " + freeKb + " kB");
-                        watched.destroyForcibly();
-                        return;
+                        strikes++;
+                        if (strikes >= 2 || (freeKb >= 0 && freeKb < 256L * 1024)) {
+                            residencyKillKb = rssKb > 0 ? rssKb : 1;
+                            killReason = "rss=" + rssKb + "k free=" + (freeKb / 1024) + "MB cap=" + (rssCapKb / 1024) + "MB floor=" + (minFreeKb / 1024) + "MB";
+                            Log.e(TAG, "the runtime blew its memory budget, rss " + rssKb + " kB free " + freeKb + " kB");
+                            watched.destroyForcibly();
+                            return;
+                        }
+                    } else {
+                        strikes = 0;
                     }
                     try {
                         Thread.sleep(1000);
@@ -1073,7 +1079,8 @@ public class NodeServer {
         StringBuilder head = new StringBuilder();
         StringBuilder vkDiag = new StringBuilder();
         StringBuilder tail = new StringBuilder();
-        while ((line = reader.readLine()) != null) {
+        try {
+            while ((line = reader.readLine()) != null) {
             Log.i(TAG, "runtime: " + line);
             if (head.length() < 4000) {
                 head.append(line).append('\n');
@@ -1128,6 +1135,11 @@ public class NodeServer {
             tail.append(line).append('\n');
             if (tail.length() > 4000) {
                 tail.delete(0, tail.length() - 4000);
+            }
+            }
+        } catch (IOException error) {
+            if (residencyKillKb == 0 && !cancelRequested) {
+                throw error;
             }
         }
         firstRuntimeOutput = head.toString();

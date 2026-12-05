@@ -342,7 +342,7 @@ def test_the_node_watches_the_runtime_memory_and_persists_jobs():
     assert "processRssKb" in server
     assert "VmRSS:" in server
     assert "destroyForcibly" in server
-    assert "1000L * 1024" in server
+    assert "512L * 1024" in server
     assert "7000L * 1024" in server
     assert "residency_kill_kb" in server
     assert "saveJob(" in server
