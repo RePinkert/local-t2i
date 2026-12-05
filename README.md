@@ -1,6 +1,6 @@
 # android-t2i
 
-让一台免 Root、不刷机的安卓设备作为单应用离线文生图引擎运行，优先使用 ARM SoC GPU（Vulkan + 按层分片加载）渲染现代 MOSS-Image 模型，同时对外提供 OpenAI 兼容 HTTP 接口与离线测量管线。
+让一台免 Root、不刷机的骁龙安卓设备作为单应用离线文生图引擎运行：文本编码、DiT 采样与 VAE 解码全部落在 Hexagon NPU（HTP v79）上，GPU 不参与推理；同时对外提供 OpenAI 兼容 HTTP 接口与离线测量管线。
 
 ## 测一遍
 
@@ -12,10 +12,10 @@ powershell -File scripts\check-all.ps1
 
 ## 跑起来
 
-1. **构建并安装一体化 APK**（内置 arm64 Vulkan `stable-diffusion.cpp` 运行时、前台服务、Web UI、相册保存、系统分享与可选局域网节点切换）：
+1. **构建并安装一体化 APK**（内置 arm64 Hexagon NPU `stable-diffusion.cpp` 运行时与 QNN VAE 解码器、前台服务、Web UI、相册保存、系统分享与可选局域网节点切换）：
 
 ```powershell
-powershell -File scripts\build-apk.ps1 -Runtime vulkan
+powershell -File scripts\build-apk.ps1
 powershell -File scripts\install-apk.ps1 -Apk artifacts\at2i.apk
 ```
 
@@ -48,11 +48,12 @@ powershell -File scripts\fetch-models.ps1 -Id moss-image-sft-q4-k-gguf,qwen3-5-9
 
 权重来源与 SHA-256 校验和定义在 `models\models.manifest.json`。
 
-## 画面比例、FHD 像素规模与 GPU 分片加载
+## 画面比例、像素规模与 NPU 执行
 
-- **比例与等像素预算**：支持 `1:1 / 4:3 / 3:4 / 16:9 / 9:16 / 3:2 / 2:3` 比例与实时比例框示意，提供 `1K 高清 (1.05 MP)`、`FHD 全高清 (2.07 MP)`、`2K 超清 (3.69 MP)` 三档等像素规模（已移除低精度预览档），大尺寸自动启用 `--vae-tiling`；进度条实时显示预计完成时间。
-- **GPU 分片与加速策略**：默认 `Vulkan0-sharded`（自适应 `1.5 / 2.0 / 3.0 GiB` 分片显存预算）+ `DiT 缓存加速 (EasyCache)` + 多核线程（`-t`），并支持切换 `极速单路 (CFG 1.0)` 及自动加载 `models/loras/` 下的社区 MOSS Turbo LoRA。
-- **防 OOM 与中断恢复**：运行时每 2 秒监控 `VmRSS` 与 `MemAvailable`（安全底线 1500 MB），持久化任务状态，断连后自动重连并在异常中断或内存保护触发后提供一键降档重试。
+- **比例与等像素预算**：支持 `1:1 / 4:3 / 3:4 / 16:9 / 9:16 / 3:2 / 2:3` 比例与实时比例框示意，提供 `1K 高清 (1.05 MP)` 与 `FHD 全高清 (2.07 MP)` 两档等像素规模；2K 档已移除（必然撞爆 DSP 可寻址窗口）。进度条实时显示预计完成时间。
+- **全链路 NPU**：`diffusion=HTP0,te=HTP0`，VAE 走独立 QNN context binary 分块解码；运行时注入 `GGML_HEXAGON_MBUF=1G,1G` 与 `SD_RAM_HEADROOM_MB=640`，保证 FHD 下 42 层 DiT 的 `ffn_up_gate` 激活（约 518 MiB）与 LoRA 运行期合并都不被挤回 CPU。
+- **风格模型（LoRA）**：支持系统文件选择器原生导入、逐 LoRA 独立强度、触发词持久化与生成时隐式注入、临时停用与移除；可用底座模型亦支持导入其它 MOSS-Image GGUF，导入时校验架构并提示 W8A16 量化兼容性。
+- **不回退 CPU**：`CPU_ALLOWED = false`，失败直接返回错误；另设 diffusion 阶段 CPU 回退看门狗（子进程持续占满多核即中止）与 `VmRSS` / `MemAvailable` 防崩溃保护（安全底线 512 MB），任务状态持久化，异常中断后可一键重试。
 
 ## 目录
 
@@ -76,4 +77,4 @@ android-t2i/
 - 设备端服务只在前台会话或显式前台服务中运行，停止即退出。
 - 局域网接口明文 HTTP 仅限可信内网使用。
 
-项目约定见 [AGENTS.md](AGENTS.md)。
+项目约定见 [AGENTS.md](AGENTS.md)。当前版本 `3.0.0`（versionCode 16），变更见 [report/release-3.0.0.md](report/release-3.0.0.md)。
