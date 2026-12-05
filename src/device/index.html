@@ -988,16 +988,6 @@ function setPerfMode(mode) {
     }
   }
 }
-if (perfModeChips) {
-  perfModeChips.addEventListener('click', function (ev) {
-    const btn = ev.target.closest('.chip');
-    if (!btn) { return; }
-    setPerfMode(btn.getAttribute('data-perf-mode'));
-  });
-  let savedPerfMode = 'simple';
-  try { savedPerfMode = localStorage.getItem('at2i_perf_mode') || 'simple'; } catch (e) { }
-  setPerfMode(savedPerfMode);
-}
 const perfGpuTotal = document.getElementById('perfGpuTotal');
 const gpuChart = document.getElementById('gpuChart');
 const perfGpuFreq = document.getElementById('perfGpuFreq');
@@ -2013,6 +2003,17 @@ window.at2iFoundNode = function (addr) {
     nodeHint.textContent = '\u6ca1\u627e\u5230\u5c40\u57df\u7f51\u8282\u70b9\uff0c\u53ef\u7ee7\u7eed\u7528\u672c\u673a';
   }
 };
+
+if (perfModeChips) {
+  perfModeChips.addEventListener('click', function (ev) {
+    const btn = ev.target.closest('.chip');
+    if (!btn) { return; }
+    setPerfMode(btn.getAttribute('data-perf-mode'));
+  });
+  let savedPerfMode = 'simple';
+  try { savedPerfMode = localStorage.getItem('at2i_perf_mode') || 'simple'; } catch (e) { }
+  setPerfMode(savedPerfMode);
+}
 
 showRatioPreview(true);
 fetchSettings();
