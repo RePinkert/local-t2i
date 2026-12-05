@@ -185,9 +185,12 @@ def test_the_app_exposes_aspect_ratio_fhd_budget_and_settings():
     server = read("NodeServer.java")
     page = (ROOT / "src" / "device" / "index.html").read_text(encoding="utf-8")
     assert "ASPECTS" in store
-    assert '{"hd", "fhd", "qhd"}' in store
+    assert '{"hd", "fhd"}' in store
     assert "2073600L" in store
-    assert "3686400L" in store
+    assert "qhd" not in store
+    assert "qhd" not in page
+    assert '"GGML_HEXAGON_MBUF"' in server
+    assert '"cpu_fallback"' in server
     assert "widthFor" in store
     assert "heightFor" in store
     assert "Range" in store

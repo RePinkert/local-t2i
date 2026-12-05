@@ -192,6 +192,7 @@ python -m pytest -q tests        # 246 passed, 23 skipped, 约 24 s
 | 拼贴海报 prompt | `qk_poster_1024_sched.png`、`new_poster_768x1024.png` |
 | 二次元 prompt | `anime_1024_s42.png`、`anime_1024_s1234.png` |
 | NPU 正确性（256² 逐像素一致） | `ab_htp256.png` |
+| FHD 1216×1664 4 步 LoRA 纯 NPU 163 s | `GGML_HEXAGON_MBUF=1G,1G`（`VmHWM=2.96 GiB`，`MemAvailable min=1.31 GiB`，QNN VAE 4.29 s） |
 | OpenCL 旧基线 | `newocl1024_16step.png`、`lora4_1024.png` |
 
 历史实测过程见 `report/spike.md`（NPU 时期）与 `report/spike-gpu-era.md`（GPU / Vulkan 时期）。

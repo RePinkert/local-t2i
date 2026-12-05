@@ -22,7 +22,7 @@ public class ModelStore {
 
     public static final String[] ASPECTS = {"1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3"};
 
-    public static final String[] TIERS = {"hd", "fhd", "qhd"};
+    public static final String[] TIERS = {"hd", "fhd"};
 
     public static final String[] ACCELS = {"guided", "full", "turbo"};
 
@@ -176,18 +176,12 @@ public class ModelStore {
         if ("hd".equals(t)) {
             return "1K 高清";
         }
-        if ("qhd".equals(t)) {
-            return "2K 超清";
-        }
         return "FHD 全高清";
     }
 
     public long targetPixelsFor(String t) {
         if ("hd".equals(t)) {
             return 1048576L;
-        }
-        if ("qhd".equals(t)) {
-            return 3686400L;
         }
         return 2073600L;
     }

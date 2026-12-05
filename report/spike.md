@@ -432,3 +432,33 @@ ggml-hex: unknown GGML_HEXAGON_POWER_MODE '6', falling back to 'burst'
    - `qnn-vae-dec`（加载 + 25 块 HTP 解码 + 羽化 + 原始 RGB 稀疏质检 + PNG）：**1.81 s**
    - **端到端总耗时：135 s → 68 s（直接砍半，且与独立重跑 MAE = 0.0000 逐像素复现）**。
 4. **反面验证（不分块 1024² 编译）**：尝试编译 `128×128 → 1024²` 不分块 QNN context binary 时，因 `mid_attn`（`16384×16384`）与大激活在 `O=3` 优化下占用 92.9% 宿主内存超时，证实 **256²/512² 固定切片是唯一可落地的工程形态**。
+
+---
+
+## 十二、FHD（1216×1664，2.02 MP）CPU 回退根因定位与纯 NPU 跑通（2026-12-05）
+
+### 1. 现象与根因
+
+在平板 `b0b9a45b` 上执行 `1216×1664`（3:4，2.02 MP，1,915 字符长 prompt）时：
+
+- 带 LoRA 失败：`RAM graph capacity exceeded. Requested 151968016 bytes, 0 bytes available`（`model_manager.cpp:1427`）。
+- 不带 LoRA（即使单路 `cfg=1.0`）也发生严重 CPU 回退：`top` 持续 636%~671% CPU，`cfg=3.0` 单步耗时 **308.34 s/it**。
+
+通过 `GGML_HEXAGON_VERBOSE=1` 抓取消耗日志定位唯一根因：
+
+- `ggml-hexagon.cpp` 默认将动态计算缓冲区上限设为 **`opt_mbuf_dyn = 512 MiB`（`536,870,912 B`）**，通过 `ggml_backend_hexagon_buffer_type_get_max_size()` 上报给 `ggml_backend_sched`。
+- 在 `1216×1664` 下，latent patch 数为 `76×104 = 7,904`，拼接 390 文本 token 后 `seq_len = 8,294`；MOSS 42 层 DiT 中每层 `proj.ffn_up_gate`（`3072 → 16384`，f32）的输出张量大小为 `16384 × 8294 × 4 = 543,555,584 B`（**518.37 MiB**），**仅超出 512 MiB 上限 6.37 MiB**。
+- `ggml_backend_sched` 因此强制将全部 42 层 `ffn_up_gate` `MUL_MAT`（权重 `28.3 MB/层` + 激活 `101.9 MB/层`）拉回 CPU 计算，同时触发 LoRA 场景的 CPU RAM graph 容量耗尽。
+
+### 2. 修复与实机验证（`GGML_HEXAGON_MBUF=1G,1G`）
+
+`ggml-hexagon` 已内置运行时环境变量 `GGML_HEXAGON_MBUF`（格式 `dyn,static[,total]`）。在 `NodeServer.java` 中默认注入 `GGML_HEXAGON_MBUF=1G,1G` 后，无需重编底层库，全部 42 层 `ffn_up_gate` 与全部 FHD 纵横比（最大张量 518~560 MiB）均稳定驻留 `HTP0`。同 1,915 字符用户长 prompt 在平板 `b0b9a45b` 实测：
+
+| 实验配置（`1216×1664`，用户长 prompt） | 文本编码 | DiT 单步 | 采样总耗时 | QNN VAE（54 块 ov=8） | **端到端总耗时** | 内存 / 温升 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 修复前（默认 512 MiB，`cfg=3.0` 无 LoRA） | 12.2 s | **308.34 s/it**（CPU 636%） | >16 min（取消） | — | 不可用 | 严重 CPU 回退 |
+| `GGML_HEXAGON_MBUF=1G,1G`（1 步 `cfg=1.0` 无 LoRA） | 12.03 s | **29.45 s/it** | 29.46 s | — | 43 s（跳过 VAE） | 0 CPU 回退 |
+| `GGML_HEXAGON_MBUF=1G,1G`（1 步 `cfg=3.0` 无 LoRA） | 13.79 s | **57.16 s/it** | 57.16 s | **3.72 s** | 77 s | 提速 **5.4×**，0 CPU 回退 |
+| **`GGML_HEXAGON_MBUF=1G,1G`（4 步 LoRA `cfg=1.0`，端到端）** | **13.04 s** | **34.75 s/it**（第 1 步 38.77 s） | **143.03 s** | **4.29 s**（`bad_fp=0`，`std_ratio=0.995`） | **163 s（2m 43s）** | `VmHWM=2.96 GiB`，`MemAvailable min=1.31 GiB`，电量 `91%→90%`，温度 `35.9°C→38.4°C` |
+
+同期工程加固：移除必定 OOM 的 2K（`qhd`）档位；在 `NodeServer.java` 增加 diffusion 阶段 CPU 回退看门狗（若子进程持续 20 s 占用 `>=350%` CPU，立即中止并上报 `cpu_fallback`）。

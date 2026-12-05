@@ -719,7 +719,6 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
             <div class="chips" id="tierChips">
               <button class="chip" data-tier="hd" type="button">1K 高清</button>
               <button class="chip" data-tier="fhd" type="button">FHD 全高清</button>
-              <button class="chip" data-tier="qhd" type="button">2K 超清</button>
             </div>
           </div>
 
@@ -1154,14 +1153,12 @@ const ACCEL_HINTS = {
 
 const TIER_PIXELS = {
   'hd': 1048576,
-  'fhd': 2073600,
-  'qhd': 3686400
+  'fhd': 2073600
 };
 
 const TIER_LABELS = {
   'hd': '1K 高清 · 1.05 MP',
-  'fhd': 'FHD 全高清 · 2.07 MP',
-  'qhd': '2K 超清 · 3.69 MP'
+  'fhd': 'FHD 全高清 · 2.07 MP'
 };
 
 function computeDims(aspect, tier) {

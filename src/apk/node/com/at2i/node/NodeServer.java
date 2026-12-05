@@ -582,6 +582,7 @@ public class NodeServer {
         long capKb = totalMb > 2048 ? Math.max(7000L, totalMb - 1024L) * 1024 : 7000L * 1024;
         long freeFloorKb = 512L * 1024;
         residencyKillKb = 0;
+        cpuFallbackKilled = false;
         killReason = "";
         lastExitCode = -999;
         currentRssKb = 0;
@@ -621,6 +622,14 @@ public class NodeServer {
                 guarded.code = 503;
                 return guarded;
             }
+            if (cpuFallbackKilled) {
+                store.saveJob(prompt, store.aspect(), store.tier(), width, height, steps, seed, backend,
+                        "cpu_fallback", "检测到算子回退至 CPU，已自动终止以避免长时间卡死");
+                TinyHttp.Answer fallback = TinyHttp.Answer.json(
+                        "{\"error\":\"cpu fallback detected during diffusion; aborted\",\"cpu_fallback\":true,\"kill_reason\":\"" + escape(killReason) + "\"}");
+                fallback.code = 503;
+                return fallback;
+            }
             boolean badPicture;
             if (useQnnVae) {
                 badPicture = !runQnnVae(latentFile, picture);
@@ -659,6 +668,14 @@ public class NodeServer {
                             "{\"error\":\"memory guard stopped the runtime to prevent reboot\",\"residency_kill_kb\":" + residencyKillKb + "}");
                     guarded.code = 503;
                     return guarded;
+                }
+                if (cpuFallbackKilled) {
+                    store.saveJob(prompt, store.aspect(), store.tier(), width, height, steps, seed, backend,
+                            "cpu_fallback", "检测到算子回退至 CPU，已自动终止以避免长时间卡死");
+                    TinyHttp.Answer fallback = TinyHttp.Answer.json(
+                            "{\"error\":\"cpu fallback detected during diffusion; aborted\",\"cpu_fallback\":true,\"kill_reason\":\"" + escape(killReason) + "\"}");
+                    fallback.code = 503;
+                    return fallback;
                 }
                 if (useQnnVae) {
                     badPicture = !runQnnVae(latentFile, picture);
@@ -1026,6 +1043,7 @@ public class NodeServer {
         }
         builder.environment().put("GGML_HEXAGON_ARCH", "v79");
         builder.environment().put("GGML_HEXAGON_LIBHTP_DIR", context.getApplicationInfo().nativeLibraryDir);
+        builder.environment().put("GGML_HEXAGON_MBUF", "1G,1G");
         activePhase = "loading";
         Log.i(TAG, "starting the runtime: " + command);
         Process process = builder.start();
@@ -1039,6 +1057,10 @@ public class NodeServer {
             @Override
             public void run() {
                 int strikes = 0;
+                int cpuStrikes = 0;
+                long prevPid = -1;
+                long prevTicks = -1;
+                long prevTs = 0;
                 while (watched.isAlive()) {
                     long pid = findRuntimePid(binaryPath);
                     if (pid > 0) {
@@ -1064,6 +1086,28 @@ public class NodeServer {
                     } else {
                         strikes = 0;
                     }
+                    long nowTs = System.currentTimeMillis();
+                    long ticks = processCpuTicks(pid);
+                    if (pid > 0 && ticks >= 0 && pid == prevPid && prevTicks >= 0 && nowTs > prevTs) {
+                        long cpuPct = ((ticks - prevTicks) * 1000L) / (nowTs - prevTs);
+                        if ("diffusion".equals(activePhase) && cpuPct >= 350L) {
+                            cpuStrikes++;
+                            if (cpuStrikes >= 20) {
+                                cpuFallbackKilled = true;
+                                killReason = "cpu_fallback=" + cpuPct + "% phase=diffusion";
+                                Log.e(TAG, "cpu fallback watchdog triggered: " + killReason);
+                                watched.destroyForcibly();
+                                return;
+                            }
+                        } else {
+                            cpuStrikes = 0;
+                        }
+                    } else {
+                        cpuStrikes = 0;
+                    }
+                    prevPid = pid;
+                    prevTicks = ticks;
+                    prevTs = nowTs;
                     try {
                         Thread.sleep(1000);
                     } catch (InterruptedException error) {
@@ -1138,7 +1182,7 @@ public class NodeServer {
             }
             }
         } catch (IOException error) {
-            if (residencyKillKb == 0 && !cancelRequested) {
+            if (residencyKillKb == 0 && !cpuFallbackKilled && !cancelRequested) {
                 throw error;
             }
         }
@@ -1246,6 +1290,34 @@ public class NodeServer {
         return 0;
     }
 
+    private static long processCpuTicks(long pid) {
+        if (pid <= 0) {
+            return -1;
+        }
+        try {
+            java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.FileReader("/proc/" + pid + "/stat"));
+            try {
+                String line = reader.readLine();
+                if (line == null) {
+                    return -1;
+                }
+                int rparen = line.lastIndexOf(')');
+                if (rparen < 0 || rparen + 2 >= line.length()) {
+                    return -1;
+                }
+                String[] parts = line.substring(rparen + 2).trim().split("\\s+");
+                if (parts.length < 13) {
+                    return -1;
+                }
+                return Long.parseLong(parts[11]) + Long.parseLong(parts[12]);
+            } finally {
+                reader.close();
+            }
+        } catch (Exception error) {
+            return -1;
+        }
+    }
+
     private static String firstRuntimeOutput = "";
 
     private static String vkDiagOutput = "";
@@ -1321,6 +1393,7 @@ public class NodeServer {
     private static final AtomicBoolean BUSY = new AtomicBoolean(false);
 
     private static volatile long residencyKillKb = 0;
+    private static volatile boolean cpuFallbackKilled = false;
     private static volatile String killReason = "";
     private static volatile int lastExitCode = -999;
     private static volatile List<String[]> extraEnv = new ArrayList<String[]>();
