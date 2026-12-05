@@ -784,7 +784,8 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
               <input id="loraStrength" type="range" min="0.1" max="1.5" step="0.05" value="1.0" style="flex:1">
               <span class="hint" id="loraStrengthVal">1.00</span>
               <button class="quiet" id="editLoraTriggerBtn" type="button">触发词</button>
-              <button class="quiet" id="deleteLoraBtn" type="button">移除</button>
+              <button class="quiet" id="disableLoraBtn" type="button">停用</button>
+              <button class="quiet" id="deleteLoraBtn" type="button" style="color:var(--danger)">移除</button>
             </div>
             <span class="hint" id="loraHint">点右上角「+ 导入 LoRA」选择本地 .safetensors 文件，启用后约 +3.35 秒/步。</span>
           </div>
@@ -918,6 +919,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
     <input class="node-input" id="loraTriggerInput" type="text" placeholder="输入触发词，例如：anime style（可留空）" style="width:100%;margin-bottom:var(--space-12)">
     <div class="actions">
       <button class="quiet" id="loraTriggerCancelBtn" type="button">取消</button>
+      <button class="quiet" id="loraTriggerDisableBtn" type="button" hidden>临时停用</button>
       <button class="quiet" id="loraTriggerRemoveBtn" type="button" style="color:var(--danger)" hidden>移除 LoRA</button>
       <button class="quiet" id="loraTriggerSaveBtn" type="button" style="color:var(--action)">保存触发词</button>
     </div>
@@ -1048,12 +1050,14 @@ const loraStrength = document.getElementById('loraStrength');
 const loraStrengthVal = document.getElementById('loraStrengthVal');
 const importLoraBtn = document.getElementById('importLoraBtn');
 const editLoraTriggerBtn = document.getElementById('editLoraTriggerBtn');
+const disableLoraBtn = document.getElementById('disableLoraBtn');
 const deleteLoraBtn = document.getElementById('deleteLoraBtn');
 const loraTriggerModal = document.getElementById('loraTriggerModal');
 const loraTriggerTitle = document.getElementById('loraTriggerTitle');
 const loraTriggerDesc = document.getElementById('loraTriggerDesc');
 const loraTriggerInput = document.getElementById('loraTriggerInput');
 const loraTriggerCancelBtn = document.getElementById('loraTriggerCancelBtn');
+const loraTriggerDisableBtn = document.getElementById('loraTriggerDisableBtn');
 const loraTriggerRemoveBtn = document.getElementById('loraTriggerRemoveBtn');
 const loraTriggerSaveBtn = document.getElementById('loraTriggerSaveBtn');
 let editingTriggerLora = '';
@@ -2147,6 +2151,7 @@ function openLoraTriggerModal(name, currentTrigger, isFirstImport) {
     : '\u53ef\u4fee\u6539\u8be5 LoRA \u7684\u89e6\u53d1\u8bcd\uff08\u7559\u7a7a\u8868\u793a\u4e0d\u6ce8\u5165\uff09\uff0c\u6216\u76f4\u63a5\u79fb\u9664\u8be5\u98ce\u683c\u6a21\u578b\u3002';
   loraTriggerInput.value = currentTrigger || '';
   loraTriggerCancelBtn.textContent = isFirstImport ? '\u8df3\u8fc7' : '\u53d6\u6d88';
+  if (loraTriggerDisableBtn) { loraTriggerDisableBtn.hidden = !!isFirstImport; }
   loraTriggerRemoveBtn.hidden = !!isFirstImport;
   loraTriggerModal.hidden = false;
 }
@@ -2204,6 +2209,22 @@ if (loraTriggerSaveBtn) {
     } catch (e) {
       say('\u4fdd\u5b58\u89e6\u53d1\u8bcd\u5931\u8d25', true);
     }
+  });
+}
+
+if (disableLoraBtn) {
+  disableLoraBtn.addEventListener('click', async function () {
+    await postSettings({ lora: '' });
+    say('\u5df2\u4e34\u65f6\u505c\u7528\u98ce\u683c\u6a21\u578b\uff08\u6587\u4ef6\u4e0e\u8bbe\u7f6e\u5df2\u4fdd\u7559\uff09');
+  });
+}
+
+if (loraTriggerDisableBtn) {
+  loraTriggerDisableBtn.addEventListener('click', async function () {
+    loraTriggerModal.hidden = true;
+    editingTriggerLora = '';
+    await postSettings({ lora: '' });
+    say('\u5df2\u4e34\u65f6\u505c\u7528\u98ce\u683c\u6a21\u578b\uff08\u6587\u4ef6\u4e0e\u8bbe\u7f6e\u5df2\u4fdd\u7559\uff09');
   });
 }
 
