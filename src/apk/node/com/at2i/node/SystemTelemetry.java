@@ -67,7 +67,7 @@ public class SystemTelemetry {
         double procCpuPct = readProcessCpuPct(childPid);
 
         GpuInfo gpu = readGpuInfo(running, activeBackend, phase);
-        NpuInfo npu = readNpuInfo();
+        NpuInfo npu = readNpuInfo(context, running, phase);
         BatteryInfo battery = readBattery(context);
         ThermalInfo thermal = readThermal(context);
         MemInfo mem = readMemInfo(context);
@@ -309,7 +309,7 @@ public class SystemTelemetry {
         return info;
     }
 
-    private static NpuInfo readNpuInfo() {
+    private static NpuInfo readNpuInfo(Context context, boolean running, String phase) {
         NpuInfo info = new NpuInfo();
         info.loadPct = -1;
         info.curMhz = -1;
@@ -318,21 +318,50 @@ public class SystemTelemetry {
         info.skel = "";
         info.fastrpc = "unknown";
         info.vendorQnn = false;
-        String[] skels = listDir(NPU_DIR);
-        for (int i = 0; i < skels.length; i++) {
-            String name = skels[i];
-            if (name.startsWith("libQnnHtpV") && name.endsWith("Skel.so")) {
-                String digits = name.substring("libQnnHtpV".length(), name.length() - "Skel.so".length());
-                info.skel = name;
-                info.arch = "v" + digits;
-                break;
+        String appLibDir = context != null && context.getApplicationInfo() != null
+                ? context.getApplicationInfo().nativeLibraryDir : "";
+        if (appLibDir != null && !appLibDir.isEmpty()) {
+            String[] bundled = listDir(appLibDir);
+            for (int i = 0; i < bundled.length; i++) {
+                String name = bundled[i];
+                if (name.startsWith("libQnnHtpV") && name.endsWith("Skel.so")) {
+                    String digits = name.substring("libQnnHtpV".length(), name.length() - "Skel.so".length());
+                    info.skel = name;
+                    info.arch = "v" + digits;
+                    info.vendorQnn = true;
+                    break;
+                }
+            }
+            if (info.arch.isEmpty()) {
+                for (int i = 0; i < bundled.length; i++) {
+                    String name = bundled[i];
+                    if (name.startsWith("libggml-htp-v") && name.endsWith(".so")) {
+                        info.skel = name;
+                        info.arch = "v" + name.substring("libggml-htp-v".length(), name.length() - ".so".length());
+                        break;
+                    }
+                }
             }
         }
-        String[] vendor = listDir("/vendor/lib64");
-        for (int i = 0; i < vendor.length; i++) {
-            if (vendor[i].startsWith("libQnnHtp") && vendor[i].endsWith(".so") && !vendor[i].endsWith("Stub.so")) {
-                info.vendorQnn = true;
-                break;
+        if (info.arch.isEmpty()) {
+            String[] skels = listDir(NPU_DIR);
+            for (int i = 0; i < skels.length; i++) {
+                String name = skels[i];
+                if (name.startsWith("libQnnHtpV") && name.endsWith("Skel.so")) {
+                    String digits = name.substring("libQnnHtpV".length(), name.length() - "Skel.so".length());
+                    info.skel = name;
+                    info.arch = "v" + digits;
+                    break;
+                }
+            }
+        }
+        if (!info.vendorQnn) {
+            String[] vendor = listDir("/vendor/lib64");
+            for (int i = 0; i < vendor.length; i++) {
+                if (vendor[i].startsWith("libQnnHtp") && vendor[i].endsWith(".so") && !vendor[i].endsWith("Stub.so")) {
+                    info.vendorQnn = true;
+                    break;
+                }
             }
         }
         File cdsp = new File("/dev/fastrpc-cdsp");
@@ -348,7 +377,7 @@ public class SystemTelemetry {
         if (entries.length > 0) {
             info.source = "devfreq";
         } else if (!info.skel.isEmpty()) {
-            info.source = "vendor_artifacts";
+            info.source = "bundled_htp";
         } else {
             info.source = "unavailable";
         }
@@ -373,8 +402,10 @@ public class SystemTelemetry {
         info.present = !info.skel.isEmpty() || info.vendorQnn;
         if (!info.present) {
             info.status = "未找到 Hexagon HTP 骨架库或 QNN 运行时";
+        } else if (running) {
+            info.status = "HTP " + info.arch + " 推理活跃（系统限制 devfreq 百分比读取，可参考整机功耗变化）";
         } else if (info.loadPct < 0) {
-            info.status = "HTP " + info.arch + " 骨架在位；负载/频率不可读（SELinux 拒绝 devfreq），需 QNN 运行时自报";
+            info.status = "HTP " + info.arch + " 就绪待命（免 root 无法读取 NPU 硬件占用率）";
         } else {
             info.status = "HTP " + info.arch + " 运行中";
         }
