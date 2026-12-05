@@ -43,8 +43,11 @@ def test_lora_trigger_word_is_persisted_injected_and_cleaned_on_delete():
     assert "loraTrigger(" in store
     assert "setLoraTrigger(" in store
     assert "removeLoraTrigger(" in store
+    assert "loraStrength(String name)" in store
+    assert "removeLoraStrength(" in store
     assert '"/loras/trigger"' in server
     assert "store.removeLoraTrigger(" in server
+    assert "store.removeLoraStrength(" in server
     assert "store.loraTrigger(" in server
     assert "loraTriggerModal" in page
     assert "openLoraTriggerModal" in page

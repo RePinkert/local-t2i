@@ -338,7 +338,19 @@ public class ModelStore {
     }
 
     public double loraStrength() {
-        float value = getPreferences().getFloat("lora_strength", 1.0f);
+        String current = lora();
+        if (current.isEmpty()) {
+            return 1.0;
+        }
+        return loraStrength(current);
+    }
+
+    public double loraStrength(String name) {
+        if (name == null || name.trim().isEmpty()) {
+            return 1.0;
+        }
+        String clean = stripSafetensors(name.trim());
+        float value = getPreferences().getFloat("lora_strength_" + clean, 1.0f);
         if (value < 0.1f || value > 1.5f) {
             return 1.0;
         }
@@ -346,8 +358,27 @@ public class ModelStore {
     }
 
     public void setLoraStrength(double strength) {
+        String current = lora();
+        if (!current.isEmpty()) {
+            setLoraStrength(current, strength);
+        }
+    }
+
+    public void setLoraStrength(String name, double strength) {
+        if (name == null || name.trim().isEmpty()) {
+            return;
+        }
+        String clean = stripSafetensors(name.trim());
         double clamped = Math.max(0.1, Math.min(1.5, strength));
-        getPreferences().edit().putFloat("lora_strength", (float) clamped).apply();
+        getPreferences().edit().putFloat("lora_strength_" + clean, (float) clamped).apply();
+    }
+
+    public void removeLoraStrength(String name) {
+        if (name == null || name.trim().isEmpty()) {
+            return;
+        }
+        String clean = stripSafetensors(name.trim());
+        getPreferences().edit().remove("lora_strength_" + clean).apply();
     }
 
     public File loraFile(String name) {
@@ -480,6 +511,7 @@ public class ModelStore {
                 }
                 out.append("{\"name\":\"").append(escapeJson(name)).append("\"")
                         .append(",\"trigger\":\"").append(escapeJson(loraTrigger(name))).append("\"")
+                        .append(",\"strength\":").append(String.format(java.util.Locale.US, "%.2f", loraStrength(name)))
                         .append(",\"size_mb\":").append(sizeMb)
                         .append(",\"ok\":").append(v.ok ? "true" : "false")
                         .append(",\"reason\":\"").append(escapeJson(v.reason)).append("\"")

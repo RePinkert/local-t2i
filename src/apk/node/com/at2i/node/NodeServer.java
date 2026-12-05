@@ -215,6 +215,7 @@ public class NodeServer {
             store.setLora("");
         }
         store.removeLoraTrigger(name);
+        store.removeLoraStrength(name);
         file.delete();
         return TinyHttp.Answer.json(settingsJson());
     }
@@ -547,7 +548,7 @@ public class NodeServer {
             accel = store.accel();
         }
         String loraName = text.contains("\"lora\"") ? ModelStore.stripSafetensors(field(text, "lora").trim()) : store.lora();
-        double loraStrength = decimal(text, "lora_strength", store.loraStrength());
+        double loraStrength = decimal(text, "lora_strength", store.loraStrength(loraName));
         if (loraStrength < 0.1 || loraStrength > 1.5) {
             loraStrength = 1.0;
         }
