@@ -644,6 +644,16 @@ public class NodeServer {
                     latentFile.delete();
                 }
                 lastGpuOutput = lastRuntimeOutput;
+                if (steps <= 8) {
+                    Log.w(TAG, "the npu run with lora failed and the step budget depends on the lora");
+                    store.saveJob(prompt, store.aspect(), store.tier(), width, height, steps, seed, backend, "failed",
+                            "风格模型未能加载，本次步数与它绑定，已中止以避免产出劣质图片");
+                    TinyHttp.Answer needLora = TinyHttp.Answer.json(
+                            "{\"error\":\"lora required for this step budget\",\"lora_required\":true,\"steps\":" + steps
+                                    + ",\"runtime\":\"" + escapeTail(lastRuntimeOutput, 900) + "\"}");
+                    needLora.code = 503;
+                    return needLora;
+                }
                 Log.w(TAG, "the npu run with lora failed, retrying on npu without lora");
                 List<String> retryCommand = buildNpuCommand(prompt, width, height, steps, seed, accel, "", 1.0, memAvailableMb(), picture, useQnnVae);
                 unetDone = 0;
@@ -1044,6 +1054,7 @@ public class NodeServer {
         builder.environment().put("GGML_HEXAGON_ARCH", "v79");
         builder.environment().put("GGML_HEXAGON_LIBHTP_DIR", context.getApplicationInfo().nativeLibraryDir);
         builder.environment().put("GGML_HEXAGON_MBUF", "1G,1G");
+        builder.environment().put("SD_RAM_HEADROOM_MB", "640");
         activePhase = "loading";
         Log.i(TAG, "starting the runtime: " + command);
         Process process = builder.start();

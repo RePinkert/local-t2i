@@ -462,3 +462,55 @@ ggml-hex: unknown GGML_HEXAGON_POWER_MODE '6', falling back to 'burst'
 | **`GGML_HEXAGON_MBUF=1G,1G`（4 步 LoRA `cfg=1.0`，端到端）** | **13.04 s** | **34.75 s/it**（第 1 步 38.77 s） | **143.03 s** | **4.29 s**（`bad_fp=0`，`std_ratio=0.995`） | **163 s（2m 43s）** | `VmHWM=2.96 GiB`，`MemAvailable min=1.31 GiB`，电量 `91%→90%`，温度 `35.9°C→38.4°C` |
 
 同期工程加固：移除必定 OOM 的 2K（`qhd`）档位；在 `NodeServer.java` 增加 diffusion 阶段 CPU 回退看门狗（若子进程持续 20 s 占用 `>=350%` CPU，立即中止并上报 `cpu_fallback`）。
+
+### 3. FHD + LoRA 仍然失败的第二个根因：宿主 RAM 预留（headroom）
+
+mbuf 修好后，APK 内实测 FHD + 4 步 LoRA 仍报错：
+
+```
+[E] RAM graph capacity exceeded. Requested 151968016 bytes, 144674816 bytes available, 0 bytes resident --- model_manager.cpp:1427
+```
+
+这不是通道问题，而是 `model_manager.cpp::fits_host_capacity()` 里硬编码的 **1 GiB 宿主内存预留**：`available = MemAvailable - 1 GiB`。反推当时 `MemAvailable = 1162 MiB`，预留后剩 `137.98 MiB`，而 LoRA 运行期合并图需要 `144.93 MiB`——**又只差 6.95 MiB**。由于权重全部走 `--mmap`（`host_weight_bytes() = 0`），`evict_host_weight_block` 无法腾出任何空间，只能失败。
+
+修复：把预留量改为环境变量可配（默认仍 1024，保持原行为）：
+
+```c
+static size_t host_ram_headroom_bytes() {
+    static const size_t cached = [] {
+        size_t mb = 1024;
+        if (const char * raw = std::getenv("SD_RAM_HEADROOM_MB")) {
+            const long parsed = std::strtol(raw, nullptr, 10);
+            if (parsed >= 128 && parsed <= 8192) mb = static_cast<size_t>(parsed);
+        }
+        return mb * 1024ULL * 1024ULL;
+    }();
+    return cached;
+}
+```
+
+APK 侧注入 `SD_RAM_HEADROOM_MB=640`（仍留 640 MiB 安全余量，实测 FHD 全程 `MemAvailable` 最低 1.31 GiB）。
+
+### 4. 第三个问题：去 LoRA 重试会产出废图
+
+4 步 LoRA 是蒸馏 LoRA，采样配置（4 步 + `cfg 1.0`）与它强绑定。原逻辑在 LoRA 失败后**沿用同样的 4 步配置去掉 LoRA 重试**，基础模型在 4 步下必然产出抽象废图（已由用户实测确认）。
+
+修复：`steps <= 8` 时 LoRA 为必需项，失败直接返回 `503`（`lora_required: true`）并附运行时诊断，不再静默降级出废图；`steps > 8` 时才允许去 LoRA 重试。
+
+### 5. 修复后实机验收（APK 内、用户原 prompt、FHD）
+
+`python artifacts/fhd_exp/apk_fhd_gen.py` 经 APK 的 `POST /v1/images/generations` 触发，settings 为 `tier=fhd / 1216×1664 / steps=4 / accel=turbo / lora=moss_sft_4step_rank_64_lora`：
+
+| 字段 | 实测值 |
+| --- | --- |
+| 端到端耗时 | **149.4 s** |
+| `lora` | `moss_sft_4step_rank_64_lora` |
+| `lora_dropped` | **`false`**（LoRA 成功生效） |
+| `peak_rss_mb` | 2794 |
+| 产物 | `1216×1664` PNG，3,653,715 B |
+
+产物 sha256 与宿主侧同参数 shell 复跑完全一致（`8ea452e5…`），证明 APK 路径与裸 `sd-cli` 路径逐像素等价、且 LoRA 在 FHD 上确定性生效。
+
+### 6. 环境变量可配性反证
+
+`SD_RAM_HEADROOM_MB=8192` 时同一命令立即失败并给出 `Requested 76310960 bytes, 0 bytes available`，证明该环境变量确实被读取生效；`1024` 与 `640` 两档均成功。
