@@ -109,6 +109,9 @@ public class NodeServer {
             if ("POST".equals(request.method) && path.equals("/loras/delete")) {
                 return deleteLora(request);
             }
+            if ("POST".equals(request.method) && path.equals("/loras/trigger")) {
+                return updateLoraTrigger(request);
+            }
             if ("POST".equals(request.method) && path.equals("/models/import/confirm")) {
                 return confirmModelImport(request);
             }
@@ -211,7 +214,22 @@ public class NodeServer {
         if (name.equals(store.lora())) {
             store.setLora("");
         }
+        store.removeLoraTrigger(name);
         file.delete();
+        return TinyHttp.Answer.json(settingsJson());
+    }
+
+    private TinyHttp.Answer updateLoraTrigger(TinyHttp.Request incoming) {
+        String text = new String(incoming.body, StandardCharsets.UTF_8);
+        String name = ModelStore.stripSafetensors(field(text, "name").trim());
+        File file = store.loraFile(name);
+        if (file == null || !file.isFile()) {
+            TinyHttp.Answer missing = TinyHttp.Answer.json("{\"error\":\"找不到指定的风格模型\"}");
+            missing.code = 404;
+            return missing;
+        }
+        String trigger = field(text, "trigger");
+        store.setLoraTrigger(name, trigger);
         return TinyHttp.Answer.json(settingsJson());
     }
 
@@ -742,7 +760,11 @@ public class NodeServer {
         if (loraName != null && !loraName.isEmpty()) {
             command.add("--lora-model-dir");
             command.add(store.loras().getAbsolutePath());
-            effectivePrompt = prompt + " <lora:" + loraName + ":"
+            String trigger = store.loraTrigger(loraName);
+            if (!trigger.isEmpty() && !effectivePrompt.toLowerCase(java.util.Locale.US).contains(trigger.toLowerCase(java.util.Locale.US))) {
+                effectivePrompt = trigger + ", " + effectivePrompt;
+            }
+            effectivePrompt = effectivePrompt + " <lora:" + loraName + ":"
                     + String.format(java.util.Locale.US, "%.2f", loraStrength) + ">";
         }
         command.add("-H");

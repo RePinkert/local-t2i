@@ -783,6 +783,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
               <span class="hint">强度</span>
               <input id="loraStrength" type="range" min="0.1" max="1.5" step="0.05" value="1.0" style="flex:1">
               <span class="hint" id="loraStrengthVal">1.00</span>
+              <button class="quiet" id="editLoraTriggerBtn" type="button">触发词</button>
               <button class="quiet" id="deleteLoraBtn" type="button">移除</button>
             </div>
             <span class="hint" id="loraHint">点右上角「+ 导入 LoRA」选择本地 .safetensors 文件，启用后约 +3.35 秒/步。</span>
@@ -908,6 +909,21 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
   </main>
 </div>
 
+<div class="lightbox" id="loraTriggerModal" hidden>
+  <div class="card" style="max-width:440px;width:90%">
+    <div class="section-head">
+      <h2 class="section-title" id="loraTriggerTitle">设置触发词</h2>
+    </div>
+    <p class="hint" id="loraTriggerDesc" style="margin:var(--space-8) 0">启用该风格模型时会自动注入正向提示词；如无触发词可留空。</p>
+    <input class="node-input" id="loraTriggerInput" type="text" placeholder="输入触发词，例如：anime style（可留空）" style="width:100%;margin-bottom:var(--space-12)">
+    <div class="actions">
+      <button class="quiet" id="loraTriggerCancelBtn" type="button">取消</button>
+      <button class="quiet" id="loraTriggerRemoveBtn" type="button" style="color:var(--danger)" hidden>移除 LoRA</button>
+      <button class="quiet" id="loraTriggerSaveBtn" type="button" style="color:var(--action)">保存触发词</button>
+    </div>
+  </div>
+</div>
+
 <div class="lightbox" id="modelWarnModal" hidden>
   <div class="card" style="max-width:440px;width:90%">
     <div class="section-head">
@@ -1031,7 +1047,16 @@ const loraStrengthRow = document.getElementById('loraStrengthRow');
 const loraStrength = document.getElementById('loraStrength');
 const loraStrengthVal = document.getElementById('loraStrengthVal');
 const importLoraBtn = document.getElementById('importLoraBtn');
+const editLoraTriggerBtn = document.getElementById('editLoraTriggerBtn');
 const deleteLoraBtn = document.getElementById('deleteLoraBtn');
+const loraTriggerModal = document.getElementById('loraTriggerModal');
+const loraTriggerTitle = document.getElementById('loraTriggerTitle');
+const loraTriggerDesc = document.getElementById('loraTriggerDesc');
+const loraTriggerInput = document.getElementById('loraTriggerInput');
+const loraTriggerCancelBtn = document.getElementById('loraTriggerCancelBtn');
+const loraTriggerRemoveBtn = document.getElementById('loraTriggerRemoveBtn');
+const loraTriggerSaveBtn = document.getElementById('loraTriggerSaveBtn');
+let editingTriggerLora = '';
 const checkpointChips = document.getElementById('checkpointChips');
 const checkpointActionRow = document.getElementById('checkpointActionRow');
 const checkpointMeta = document.getElementById('checkpointMeta');
@@ -1427,6 +1452,7 @@ function renderLoras(data) {
     btn.setAttribute('data-lora', item.name);
     btn.setAttribute('data-ok', item.ok ? '1' : '0');
     btn.setAttribute('data-reason', item.reason || '');
+    btn.setAttribute('data-trigger', item.trigger || '');
     btn.textContent = item.name + (item.ok ? '' : ' (\u4e0d\u517c\u5bb9)');
     if (!item.ok) {
       btn.style.opacity = '0.55';
@@ -1438,7 +1464,8 @@ function renderLoras(data) {
   loraStrength.value = strength.toFixed(2);
   loraStrengthVal.textContent = strength.toFixed(2);
   if (selected) {
-    loraHint.textContent = '\u5df2\u542f\u7528\u98ce\u683c\u6a21\u578b\uff0c\u9884\u8ba1\u589e\u52a0\u7ea6 +' + stepS.toFixed(2) + ' \u79d2/\u6b65\uff08\u672c\u6b21\u7ea6 +' + extraS + ' \u79d2\uff09\u3002';
+    const trig = activeItem && activeItem.trigger ? '\u89e6\u53d1\u8bcd\uff1a' + activeItem.trigger + '\uff08\u751f\u6210\u65f6\u81ea\u52a8\u6ce8\u5165\uff09\u00b7 ' : '';
+    loraHint.textContent = trig + '\u9884\u8ba1\u589e\u52a0\u7ea6 +' + stepS.toFixed(2) + ' \u79d2/\u6b65\uff08\u672c\u6b21\u7ea6 +' + extraS + ' \u79d2\uff09\uff1b\u518d\u70b9\u8be5\u6a21\u578b\u53ef\u6539\u89e6\u53d1\u8bcd\u6216\u79fb\u9664\u3002';
   } else if (list.length === 0) {
     loraHint.textContent = '\u8fd8\u6ca1\u6709\u5bfc\u5165\u98ce\u683c\u6a21\u578b\uff0c\u70b9\u53f3\u4e0a\u89d2\u300c+ \u5bfc\u5165 LoRA\u300d\u9009\u62e9\u672c\u5730 .safetensors \u6587\u4ef6\uff08\u7ea6 +' + stepS.toFixed(2) + ' \u79d2/\u6b65\uff09\u3002';
   } else {
@@ -1830,6 +1857,10 @@ document.getElementById('loraChips').addEventListener('click', function (event) 
     say('\u5df2\u62d2\u7edd LoRA ' + name + '\uff1a' + reason, true);
     return;
   }
+  if (name && name === currentState.lora) {
+    openLoraTriggerModal(name, btn.getAttribute('data-trigger') || '', false);
+    return;
+  }
   postSettings({ lora: name });
 });
 
@@ -2098,6 +2129,28 @@ if (modelWarnConfirmBtn) {
   });
 }
 
+function findLoraTrigger(name) {
+  const list = Array.isArray(currentState.loras) ? currentState.loras : [];
+  for (let i = 0; i < list.length; i++) {
+    if (list[i].name === name) { return list[i].trigger || ''; }
+  }
+  return '';
+}
+
+function openLoraTriggerModal(name, currentTrigger, isFirstImport) {
+  editingTriggerLora = name || '';
+  loraTriggerTitle.textContent = isFirstImport
+    ? '\u8bbe\u7f6e\u89e6\u53d1\u8bcd\uff1a' + editingTriggerLora
+    : '\u7ba1\u7406\u98ce\u683c\u6a21\u578b\uff1a' + editingTriggerLora;
+  loraTriggerDesc.textContent = isFirstImport
+    ? '\u9996\u6b21\u5bfc\u5165\u53ef\u586b\u5199\u8be5 LoRA \u7684\u89e6\u53d1\u8bcd\uff08Trigger Word\uff09\uff0c\u542f\u7528\u65f6\u5c06\u81ea\u52a8\u6ce8\u5165\u6b63\u5411\u63d0\u793a\u8bcd\uff1b\u6ca1\u6709\u53ef\u7559\u7a7a\u8df3\u8fc7\u3002'
+    : '\u53ef\u4fee\u6539\u8be5 LoRA \u7684\u89e6\u53d1\u8bcd\uff08\u7559\u7a7a\u8868\u793a\u4e0d\u6ce8\u5165\uff09\uff0c\u6216\u76f4\u63a5\u79fb\u9664\u8be5\u98ce\u683c\u6a21\u578b\u3002';
+  loraTriggerInput.value = currentTrigger || '';
+  loraTriggerCancelBtn.textContent = isFirstImport ? '\u8df3\u8fc7' : '\u53d6\u6d88';
+  loraTriggerRemoveBtn.hidden = !!isFirstImport;
+  loraTriggerModal.hidden = false;
+}
+
 window.at2iLoraImported = async function (ok, detail) {
   importLoraBtn.disabled = false;
   importLoraBtn.textContent = '+ \u5bfc\u5165 LoRA';
@@ -2110,9 +2163,73 @@ window.at2iLoraImported = async function (ok, detail) {
   await fetchSettings();
   if (detail) {
     await postSettings({ lora: detail });
-    say('\u5df2\u5bfc\u5165\u5e76\u542f\u7528\u98ce\u683c\u6a21\u578b\uff1a' + detail);
+    openLoraTriggerModal(detail, findLoraTrigger(detail), true);
   }
 };
+
+if (editLoraTriggerBtn) {
+  editLoraTriggerBtn.addEventListener('click', function () {
+    const name = currentState.lora;
+    if (!name) { return; }
+    openLoraTriggerModal(name, findLoraTrigger(name), false);
+  });
+}
+
+if (loraTriggerCancelBtn) {
+  loraTriggerCancelBtn.addEventListener('click', function () {
+    loraTriggerModal.hidden = true;
+    editingTriggerLora = '';
+  });
+}
+
+if (loraTriggerSaveBtn) {
+  loraTriggerSaveBtn.addEventListener('click', async function () {
+    const name = editingTriggerLora;
+    const trig = loraTriggerInput.value.trim();
+    loraTriggerModal.hidden = true;
+    editingTriggerLora = '';
+    if (!name) { return; }
+    try {
+      const answer = await fetch('/loras/trigger', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token() },
+        body: JSON.stringify({ name: name, trigger: trig })
+      });
+      if (answer.ok) {
+        applySettings(await answer.json());
+        say(trig ? '\u5df2\u4fdd\u5b58\u89e6\u53d1\u8bcd\uff1a' + trig : '\u5df2\u6e05\u7a7a\u89e6\u53d1\u8bcd');
+      } else {
+        say('\u4fdd\u5b58\u89e6\u53d1\u8bcd\u5931\u8d25', true);
+      }
+    } catch (e) {
+      say('\u4fdd\u5b58\u89e6\u53d1\u8bcd\u5931\u8d25', true);
+    }
+  });
+}
+
+if (loraTriggerRemoveBtn) {
+  loraTriggerRemoveBtn.addEventListener('click', async function () {
+    const name = editingTriggerLora;
+    loraTriggerModal.hidden = true;
+    editingTriggerLora = '';
+    if (!name) { return; }
+    try {
+      const answer = await fetch('/loras/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token() },
+        body: JSON.stringify({ name: name })
+      });
+      if (answer.ok) {
+        applySettings(await answer.json());
+        say('\u5df2\u79fb\u9664\u98ce\u683c\u6a21\u578b\uff1a' + name);
+      } else {
+        say('\u79fb\u9664\u5931\u8d25', true);
+      }
+    } catch (e) {
+      say('\u79fb\u9664\u5931\u8d25', true);
+    }
+  });
+}
 
 importLoraBtn.addEventListener('click', function () {
   if (window.android && window.android.pickLora) {

@@ -368,6 +368,32 @@ public class ModelStore {
         return name;
     }
 
+    public String loraTrigger(String name) {
+        if (name == null || name.trim().isEmpty()) {
+            return "";
+        }
+        String clean = stripSafetensors(name.trim());
+        String val = getPreferences().getString("lora_trigger_" + clean, "");
+        return val == null ? "" : val.trim();
+    }
+
+    public void setLoraTrigger(String name, String trigger) {
+        if (name == null || name.trim().isEmpty()) {
+            return;
+        }
+        String clean = stripSafetensors(name.trim());
+        String cleanTrigger = trigger == null ? "" : trigger.trim();
+        getPreferences().edit().putString("lora_trigger_" + clean, cleanTrigger).apply();
+    }
+
+    public void removeLoraTrigger(String name) {
+        if (name == null || name.trim().isEmpty()) {
+            return;
+        }
+        String clean = stripSafetensors(name.trim());
+        getPreferences().edit().remove("lora_trigger_" + clean).apply();
+    }
+
     public LoraCheck.Verdict checkLora(File lora) {
         if (lora == null || !lora.isFile()) {
             return new LoraCheck.Verdict(false, "找不到指定的 LoRA 文件", 0, 0);
@@ -453,6 +479,7 @@ public class ModelStore {
                     out.append(',');
                 }
                 out.append("{\"name\":\"").append(escapeJson(name)).append("\"")
+                        .append(",\"trigger\":\"").append(escapeJson(loraTrigger(name))).append("\"")
                         .append(",\"size_mb\":").append(sizeMb)
                         .append(",\"ok\":").append(v.ok ? "true" : "false")
                         .append(",\"reason\":\"").append(escapeJson(v.reason)).append("\"")

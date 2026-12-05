@@ -34,3 +34,17 @@ def test_qnn_vae_url_return_and_async_album_are_wired():
     store = read("ModelStore.java")
     assert "hasQnnVae()" in store
     assert "libqnn_vae_dec.so" in store
+
+
+def test_lora_trigger_word_is_persisted_injected_and_cleaned_on_delete():
+    store = read("ModelStore.java")
+    server = read("NodeServer.java")
+    page = (ROOT / "src" / "device" / "index.html").read_text(encoding="utf-8")
+    assert "loraTrigger(" in store
+    assert "setLoraTrigger(" in store
+    assert "removeLoraTrigger(" in store
+    assert '"/loras/trigger"' in server
+    assert "store.removeLoraTrigger(" in server
+    assert "store.loraTrigger(" in server
+    assert "loraTriggerModal" in page
+    assert "openLoraTriggerModal" in page
