@@ -751,7 +751,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
             <div class="chips" id="backendChips">
               <button class="chip active" data-backend="htp" type="button">Hexagon NPU（HTP0）</button>
             </div>
-            <span class="hint" id="backendHint">DiT 与文本编码运行在 Hexagon NPU（HTP0），VAE 解码运行在 CPU；不回退 CPU，不用 Vulkan。</span>
+            <span class="hint" id="backendHint">DiT、文本编码与 QNN 分块 VAE 均运行在 Hexagon NPU（HTP0）；不回退 CPU，不用 Vulkan。</span>
           </div>
 
           <div class="group">
@@ -761,7 +761,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
               <button class="chip" data-accel="full" type="button">全程引导 CFG 3.0</button>
               <button class="chip" data-accel="turbo" type="button">极速单路 CFG 1.0</button>
             </div>
-            <span class="hint" id="accelHint">前 7 步 CFG 3.0 + 后 9 步 CFG 1.0，1024²/16 步约 390 秒。</span>
+            <span class="hint" id="accelHint">前 7 步 CFG 3.0 + 后 9 步 CFG 1.0，1024²/16 步约 280~295 秒。</span>
           </div>
 
           <div class="group" id="loraGroup">
@@ -1019,11 +1019,11 @@ function setActive(containerId, attr, value) {
 }
 
 const BACKEND_HINTS = {
-  'htp': 'DiT 与文本编码运行在 Hexagon NPU（HTP0），VAE 解码在 CPU；长提示词编码约 15 秒，不回退 CPU。'
+  'htp': 'DiT、文本编码与 QNN 分块 VAE 均运行在 Hexagon NPU（HTP0）；长提示词编码约 14 秒、VAE 约 2 秒，不回退 CPU。'
 };
 
 const ACCEL_HINTS = {
-  'guided': '前 7 步 CFG 3.0 + 后 9 步 CFG 1.0，1024²/16 步约 390 秒，兼顾画质与 400 秒硬线。',
+  'guided': '前 7 步 CFG 3.0 + 后 9 步 CFG 1.0，1024²/16 步约 280~295 秒，兼顾画质与速度。',
   'full': '全程 CFG 3.0 双路引导，画质基准，1024²/16 步约 477 秒。',
   'turbo': '单路 CFG 1.0（需配 4 步蒸馏 LoRA 使用，1024²/4 步约 155 秒；不配 LoRA 易发红起颗粒）。'
 };
@@ -1234,7 +1234,7 @@ async function pollTelemetry() {
         'loading': '\u52a0\u8f7d\u5206\u7247',
         'text_encode': '\u6587\u672c\u7f16\u7801 (CPU)',
         'diffusion': 'Vulkan DiT \u6269\u6563',
-        'vae_decode': 'Vulkan VAE \u89e3\u7801'
+        'vae_decode': 'NPU VAE \u89e3\u7801'
       };
       const loadVal = Number(d.gpu.load_pct);
       pushHist(histGpu, loadVal >= 0 ? loadVal : 0);

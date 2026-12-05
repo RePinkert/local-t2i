@@ -92,6 +92,10 @@ public class NodeServer {
 
     private TinyHttp.Answer handle(TinyHttp.Request request) {
         String path = request.path;
+        int queryAt = path.indexOf('?');
+        if (queryAt >= 0) {
+            path = path.substring(0, queryAt);
+        }
         try {
             if ("POST".equals(request.method) && path.equals("/v1/images/generations")) {
                 return generate(request);
@@ -974,7 +978,7 @@ public class NodeServer {
                 activePhase = "text_encode";
             } else if (line.contains("decoding 1 latents") || line.contains("VAE decode") || line.contains("vae decode graph")) {
                 activePhase = "vae_decode";
-            } else if (line.contains("MOSS-Image using") || line.contains("unet out:") || line.contains("sampling started") || line.contains("sampling")) {
+            } else if (line.contains("MOSS-Image using") || line.contains("unet out:") || line.contains("sampling started") || line.contains("sampling") || line.contains("s/it") || line.contains("it/s")) {
                 activePhase = "diffusion";
             } else if (line.contains("loading tensors")) {
                 activePhase = "loading";
