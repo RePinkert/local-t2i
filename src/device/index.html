@@ -888,21 +888,6 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
           </div>
           <div class="core-grid" id="cpuCores"></div>
         </div>
-
-        <div class="card">
-          <div class="section-head">
-            <h2 class="section-title" id="perfGpuTitle">GPU（未参与推理）</h2>
-            <span class="perf-big" id="perfGpuTotal">未使用</span>
-          </div>
-          <canvas class="perf-chart" id="gpuChart" width="420" height="64"></canvas>
-          <div class="stat-list">
-            <div class="stat-item"><span class="stat-k">当前频率 / 峰值</span><span class="stat-v" id="perfGpuFreq">--</span></div>
-            <div class="stat-item"><span class="stat-k">温度</span><span class="stat-v" id="perfGpuTemp">--</span></div>
-            <div class="stat-item"><span class="stat-k">推理引擎</span><span class="stat-v" id="perfGpuBackend">--</span></div>
-            <div class="stat-item"><span class="stat-k">活动任务段数</span><span class="stat-v" id="perfGpuSegs">0</span></div>
-          </div>
-          <span class="hint" id="perfGpuNote">当前全链路运行在 NPU，0% 依赖 GPU（仅用于界面绘制）。</span>
-        </div>
       </div>
     </section>
   </main>
@@ -958,7 +943,6 @@ const cpuChart = document.getElementById('cpuChart');
 const perfCpuProc = document.getElementById('perfCpuProc');
 const perfCpuSrc = document.getElementById('perfCpuSrc');
 const cpuCores = document.getElementById('cpuCores');
-const perfGpuTitle = document.getElementById('perfGpuTitle');
 const perfModeChips = document.getElementById('perfModeChips');
 const perfSimple = document.getElementById('perfSimple');
 const perfDev = document.getElementById('perfDev');
@@ -981,7 +965,6 @@ function setPerfMode(mode) {
   if (currentTab === 'perf') {
     if (dev) {
       drawSparkline(cpuChart, histCpu);
-      drawSparkline(gpuChart, histGpu);
       drawSparkline(memChart, histMem);
     } else {
       drawSparkline(simpleMemChart, histMem);
@@ -1163,7 +1146,6 @@ let inFlightGenerate = false;
 let idleStrikes = 0;
 let liveProgress = { running: false, done: 0, totalSteps: 1, elapsed: 0, eta: 0, stepAvg: 0, syncedAt: 0, memLine: '' };
 const histCpu = [];
-const histGpu = [];
 const histMem = [];
 
 function pushHist(arr, val) {
@@ -1316,21 +1298,6 @@ async function pollTelemetry() {
       if (d.cpu && d.cpu.total_pct >= 0) {
         simpleCpu.textContent = d.cpu.total_pct + '%';
       }
-    }
-    if (d.gpu) {
-      perfGpuTitle.textContent = 'GPU \u00b7 ' + (d.gpu.model || 'Adreno') + '\uff08\u672a\u53c2\u4e0e\u63a8\u7406\uff09';
-      const loadVal = Number(d.gpu.load_pct);
-      pushHist(histGpu, loadVal >= 0 ? loadVal : 0);
-      perfGpuTotal.textContent = loadVal >= 0 ? loadVal + '%' : '\u672a\u4f7f\u7528';
-      perfGpuFreq.textContent = d.gpu.cur_mhz > 0
-        ? d.gpu.cur_mhz + (d.gpu.max_mhz > 0 ? ' / ' + d.gpu.max_mhz : '') + ' MHz'
-        : '\u4ec5\u7528\u4e8e\u754c\u9762\u7ed8\u5236';
-      perfGpuTemp.textContent = d.gpu.temp_c > 0 ? Number(d.gpu.temp_c).toFixed(1) + ' \u2103' : '--';
-      perfGpuBackend.textContent = d.gpu.backend || 'htp';
-      perfGpuSegs.textContent = String(d.gpu.segments || 0);
-      perfGpuNote.textContent = '\u5f53\u524d\u5168\u94fe\u8def\uff08TE / DiT / QNN VAE\uff090% \u4f9d\u8d56 GPU\uff1b'
-        + (d.gpu.source === 'kgsl' ? 'KGSL \u53ef\u8bfb\u3002' : 'SELinux \u9650\u5236 App \u8bfb\u53d6 KGSL\u3002');
-      if (currentTab === 'perf' && !perfDev.hidden) { drawSparkline(gpuChart, histGpu); }
     }
     if (d.mem) {
       pushHist(histMem, d.mem.used_pct);
