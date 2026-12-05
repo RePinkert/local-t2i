@@ -109,6 +109,15 @@ public class NodeServer {
             if ("POST".equals(request.method) && path.equals("/loras/delete")) {
                 return deleteLora(request);
             }
+            if ("POST".equals(request.method) && path.equals("/models/import/confirm")) {
+                return confirmModelImport(request);
+            }
+            if ("POST".equals(request.method) && path.equals("/models/import/cancel")) {
+                return cancelModelImport(request);
+            }
+            if ("POST".equals(request.method) && path.equals("/models/delete")) {
+                return deleteModel(request);
+            }
             if ("POST".equals(request.method) && path.equals("/prepare")) {
                 return triggerPrepare();
             }
@@ -206,6 +215,61 @@ public class NodeServer {
         return TinyHttp.Answer.json(settingsJson());
     }
 
+    private TinyHttp.Answer confirmModelImport(TinyHttp.Request incoming) {
+        String text = new String(incoming.body, StandardCharsets.UTF_8);
+        String fileName = field(text, "file").trim();
+        if (fileName.isEmpty() || fileName.contains("/") || fileName.contains("\\") || fileName.contains("..")) {
+            TinyHttp.Answer bad = TinyHttp.Answer.json("{\"error\":\"无效的模型文件名\"}");
+            bad.code = 400;
+            return bad;
+        }
+        File pending = new File(store.pendingCheckpoints(), fileName);
+        if (!pending.isFile()) {
+            TinyHttp.Answer missing = TinyHttp.Answer.json("{\"error\":\"暂存模型文件不存在\"}");
+            missing.code = 404;
+            return missing;
+        }
+        File dst = new File(store.checkpoints(), fileName);
+        if (dst.isFile()) {
+            dst.delete();
+        }
+        if (!pending.renameTo(dst)) {
+            TinyHttp.Answer err = TinyHttp.Answer.json("{\"error\":\"保存模型文件失败\"}");
+            err.code = 500;
+            return err;
+        }
+        store.setCustomModel(ModelStore.stripGguf(fileName));
+        return TinyHttp.Answer.json(settingsJson());
+    }
+
+    private TinyHttp.Answer cancelModelImport(TinyHttp.Request incoming) {
+        String text = new String(incoming.body, StandardCharsets.UTF_8);
+        String fileName = field(text, "file").trim();
+        if (!fileName.isEmpty() && !fileName.contains("/") && !fileName.contains("\\") && !fileName.contains("..")) {
+            File pending = new File(store.pendingCheckpoints(), fileName);
+            if (pending.isFile()) {
+                pending.delete();
+            }
+        }
+        return TinyHttp.Answer.json(settingsJson());
+    }
+
+    private TinyHttp.Answer deleteModel(TinyHttp.Request incoming) {
+        String text = new String(incoming.body, StandardCharsets.UTF_8);
+        String name = ModelStore.stripGguf(field(text, "name").trim());
+        File file = store.checkpointFile(name);
+        if (file == null || !file.isFile()) {
+            TinyHttp.Answer missing = TinyHttp.Answer.json("{\"error\":\"找不到指定的自定义底座模型\"}");
+            missing.code = 404;
+            return missing;
+        }
+        if (name.equals(store.customModel())) {
+            store.setCustomModel("");
+        }
+        file.delete();
+        return TinyHttp.Answer.json(settingsJson());
+    }
+
     private TinyHttp.Answer triggerPrepare() {
         Intent intent = new Intent(context, NodeService.class);
         intent.setAction("prepare");
@@ -235,6 +299,9 @@ public class NodeServer {
         if (!accel.isEmpty()) {
             store.setAccel(accel);
         }
+        if (text.contains("\"custom_model\"")) {
+            store.setCustomModel(field(text, "custom_model"));
+        }
         if (text.contains("\"lora\"")) {
             store.setLora(field(text, "lora"));
         }
@@ -255,6 +322,8 @@ public class NodeServer {
         int loraExtraSec = NpuPlan.loraSeconds(steps, w, h);
         return "{\"model\":\"" + store.model() + "\""
                 + ",\"model_name\":\"" + store.modelName() + "\""
+                + ",\"custom_model\":\"" + escape(store.customModel()) + "\""
+                + ",\"checkpoints\":" + store.checkpointListJson()
                 + ",\"backend\":\"" + store.backend() + "\""
                 + ",\"backend_label\":\"" + escape(store.backendLabel()) + "\""
                 + ",\"qnn_vae\":" + (store.hasQnnVae() ? "true" : "false")
@@ -630,7 +699,7 @@ public class NodeServer {
         command.add(hexBinary().getAbsolutePath());
         command.add("--mmap");
         command.add("--diffusion-model");
-        command.add(store.moss().getAbsolutePath());
+        command.add(store.activeMoss().getAbsolutePath());
         command.add("--llm");
         command.add(store.textEncoder().getAbsolutePath());
         command.add("--vae");

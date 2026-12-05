@@ -60,6 +60,22 @@ public class ModelStore {
         return dir;
     }
 
+    public File checkpoints() {
+        File dir = new File(models(), "checkpoints");
+        if (!dir.isDirectory() && !dir.mkdirs()) {
+            Log.e(TAG, "could not make " + dir);
+        }
+        return dir;
+    }
+
+    public File pendingCheckpoints() {
+        File dir = new File(checkpoints(), ".pending");
+        if (!dir.isDirectory() && !dir.mkdirs()) {
+            Log.e(TAG, "could not make " + dir);
+        }
+        return dir;
+    }
+
     public File externalModels() {
         File dir = context.getExternalFilesDir("models");
         if (dir != null && !dir.isDirectory()) {
@@ -356,7 +372,7 @@ public class ModelStore {
         if (lora == null || !lora.isFile()) {
             return new LoraCheck.Verdict(false, "找不到指定的 LoRA 文件", 0, 0);
         }
-        File base = moss();
+        File base = activeMoss();
         if (!base.isFile()) {
             return new LoraCheck.Verdict(false, "底座权重尚未就绪，无法校验 LoRA", 0, 0);
         }
@@ -525,6 +541,90 @@ public class ModelStore {
 
     public File moss() {
         return new File(models(), "MOSS-Image-SFT-Q4_K.gguf");
+    }
+
+    public static String stripGguf(String name) {
+        if (name != null && name.toLowerCase(java.util.Locale.US).endsWith(".gguf")) {
+            return name.substring(0, name.length() - ".gguf".length());
+        }
+        return name == null ? "" : name;
+    }
+
+    public File checkpointFile(String name) {
+        if (name == null || name.trim().isEmpty()) {
+            return null;
+        }
+        String clean = stripGguf(name.trim());
+        if (clean.isEmpty() || clean.contains("/") || clean.contains("\\") || clean.contains("..")) {
+            return null;
+        }
+        return new File(checkpoints(), clean + ".gguf");
+    }
+
+    public String customModel() {
+        String name = getPreferences().getString("custom_model", "");
+        if (name == null || name.isEmpty()) {
+            return "";
+        }
+        File file = checkpointFile(name);
+        if (file == null || !file.isFile()) {
+            return "";
+        }
+        return name;
+    }
+
+    public void setCustomModel(String name) {
+        if (name == null || name.trim().isEmpty()) {
+            getPreferences().edit().putString("custom_model", "").apply();
+            return;
+        }
+        String clean = stripGguf(name.trim());
+        File file = checkpointFile(clean);
+        if (file != null && file.isFile()) {
+            getPreferences().edit().putString("custom_model", clean).apply();
+        }
+    }
+
+    public File activeMoss() {
+        String custom = customModel();
+        if (!custom.isEmpty()) {
+            File file = checkpointFile(custom);
+            if (file != null && file.isFile()) {
+                return file;
+            }
+        }
+        return moss();
+    }
+
+    public String checkpointListJson() {
+        StringBuilder out = new StringBuilder("[");
+        File[] files = checkpoints().listFiles();
+        if (files != null) {
+            java.util.Arrays.sort(files);
+            int count = 0;
+            for (int i = 0; i < files.length; i++) {
+                File f = files[i];
+                if (!f.isFile() || !f.getName().toLowerCase(java.util.Locale.US).endsWith(".gguf")) {
+                    continue;
+                }
+                String name = stripGguf(f.getName());
+                ModelCheck.Verdict v = ModelCheck.check(f);
+                long sizeMb = Math.max(1L, Math.round(f.length() / (1024.0 * 1024.0)));
+                if (count > 0) {
+                    out.append(',');
+                }
+                out.append("{\"name\":\"").append(escapeJson(name)).append("\"")
+                        .append(",\"size_mb\":").append(sizeMb)
+                        .append(",\"ok\":").append(v.ok ? "true" : "false")
+                        .append(",\"w8a16\":").append(v.w8a16 ? "true" : "false")
+                        .append(",\"quant\":\"").append(escapeJson(v.quantSummary)).append("\"")
+                        .append(",\"reason\":\"").append(escapeJson(v.reason)).append("\"")
+                        .append('}');
+                count++;
+            }
+        }
+        out.append(']');
+        return out.toString();
     }
 
     public File textEncoder() {

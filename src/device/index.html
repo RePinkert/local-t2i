@@ -746,6 +746,21 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
             <span class="hint" id="modelStatus">正在检查模型…</span>
           </div>
 
+          <div class="group" id="checkpointGroup">
+            <div class="section-head">
+              <span class="group-label">底座模型（MOSS-Image）</span>
+              <button class="quiet" id="importModelBtn" type="button">+ 导入模型</button>
+            </div>
+            <div class="chips" id="checkpointChips">
+              <button class="chip active" data-checkpoint="" type="button">默认 MOSS-Image</button>
+            </div>
+            <div class="row" id="checkpointActionRow" hidden>
+              <span class="hint" id="checkpointMeta" style="flex:1"></span>
+              <button class="quiet" id="deleteModelBtn" type="button">移除模型</button>
+            </div>
+            <span class="hint" id="checkpointHint">支持导入其他 MOSS-Image 底座（.gguf），请优先使用 W8A16 量化版本以确保兼容性。</span>
+          </div>
+
           <div class="group">
             <span class="group-label">画质与速度</span>
             <div class="chips" id="accelChips">
@@ -893,6 +908,19 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
   </main>
 </div>
 
+<div class="lightbox" id="modelWarnModal" hidden>
+  <div class="card" style="max-width:440px;width:90%">
+    <div class="section-head">
+      <h2 class="section-title">量化格式兼容性提示</h2>
+    </div>
+    <p class="hint" id="modelWarnText" style="color:var(--text-primary);margin:var(--space-12) 0"></p>
+    <div class="actions">
+      <button class="quiet" id="modelWarnCancelBtn" type="button">取消导入</button>
+      <button class="quiet" id="modelWarnConfirmBtn" type="button" style="color:var(--danger)">坚持使用</button>
+    </div>
+  </div>
+</div>
+
 <div class="lightbox" id="lightbox" hidden>
   <div class="lightbox-stage" id="lightboxStage">
     <img id="lightboxImg" alt="放大预览">
@@ -1004,6 +1032,17 @@ const loraStrength = document.getElementById('loraStrength');
 const loraStrengthVal = document.getElementById('loraStrengthVal');
 const importLoraBtn = document.getElementById('importLoraBtn');
 const deleteLoraBtn = document.getElementById('deleteLoraBtn');
+const checkpointChips = document.getElementById('checkpointChips');
+const checkpointActionRow = document.getElementById('checkpointActionRow');
+const checkpointMeta = document.getElementById('checkpointMeta');
+const checkpointHint = document.getElementById('checkpointHint');
+const importModelBtn = document.getElementById('importModelBtn');
+const deleteModelBtn = document.getElementById('deleteModelBtn');
+const modelWarnModal = document.getElementById('modelWarnModal');
+const modelWarnText = document.getElementById('modelWarnText');
+const modelWarnCancelBtn = document.getElementById('modelWarnCancelBtn');
+const modelWarnConfirmBtn = document.getElementById('modelWarnConfirmBtn');
+let pendingModelFile = '';
 const loraHint = document.getElementById('loraHint');
 const backendHint = document.getElementById('backendHint');
 const accelHint = document.getElementById('accelHint');
@@ -1407,6 +1446,38 @@ function renderLoras(data) {
   }
 }
 
+function renderCheckpoints(data) {
+  if (!checkpointChips) { return; }
+  const list = Array.isArray(data.checkpoints) ? data.checkpoints : [];
+  const selected = data.custom_model || '';
+  checkpointChips.innerHTML = '';
+  const defBtn = document.createElement('button');
+  defBtn.className = 'chip' + (!selected ? ' active' : '');
+  defBtn.type = 'button';
+  defBtn.setAttribute('data-checkpoint', '');
+  defBtn.textContent = '\u9ed8\u8ba4 MOSS-Image';
+  checkpointChips.appendChild(defBtn);
+  let activeItem = null;
+  for (let i = 0; i < list.length; i++) {
+    const item = list[i];
+    const btn = document.createElement('button');
+    const isSel = selected === item.name;
+    btn.className = 'chip' + (isSel ? ' active' : '');
+    btn.type = 'button';
+    btn.setAttribute('data-checkpoint', item.name);
+    btn.textContent = item.name + (item.w8a16 ? '' : ' (\u975e W8A16)');
+    if (isSel) { activeItem = item; }
+    checkpointChips.appendChild(btn);
+  }
+  checkpointActionRow.hidden = !selected;
+  if (activeItem) {
+    checkpointMeta.textContent = activeItem.quant + ' \u00b7 ' + (activeItem.size_mb / 1024).toFixed(2) + ' GB'
+      + (activeItem.w8a16 ? '' : ' \u00b7 \u5f53\u524d\u975e W8A16 \u91cf\u5316');
+  } else {
+    checkpointMeta.textContent = '';
+  }
+}
+
 function applySettings(data) {
   if (!data) { return; }
   currentState = Object.assign(currentState, data);
@@ -1425,6 +1496,9 @@ function applySettings(data) {
   if (data.aspect) { setActive('aspectChips', 'data-aspect', data.aspect); }
   if (data.tier) { setActive('tierChips', 'data-tier', data.tier); }
   if (data.steps) { setActive('stepChips', 'data-steps', data.steps); }
+  if (Array.isArray(data.checkpoints) || typeof data.custom_model === 'string') {
+    renderCheckpoints(data);
+  }
   if (Array.isArray(data.loras) || typeof data.lora === 'string') {
     renderLoras(data);
   }
@@ -1912,6 +1986,117 @@ window.currentImage = function () {
   if (!shot.src || shot.src.indexOf('data:image') !== 0) { return ''; }
   return shot.src.split(',')[1];
 };
+
+window.at2iModelImported = async function (ok, detail) {
+  importModelBtn.disabled = false;
+  importModelBtn.textContent = '+ \u5bfc\u5165\u6a21\u578b';
+  if (!ok) {
+    if (detail) {
+      say('\u5bfc\u5165\u6a21\u578b\u5931\u8d25\uff1a' + detail, true);
+    }
+    return;
+  }
+  await fetchSettings();
+  if (detail) {
+    await postSettings({ custom_model: detail });
+    say('\u5df2\u5bfc\u5165\u5e76\u5207\u6362\u5e95\u5ea7\u6a21\u578b\uff1a' + detail);
+  }
+};
+
+window.at2iModelImportPending = function (fileName, quant, reason) {
+  importModelBtn.disabled = false;
+  importModelBtn.textContent = '+ \u5bfc\u5165\u6a21\u578b';
+  pendingModelFile = fileName || '';
+  modelWarnText.textContent = reason || ('\u68c0\u6d4b\u5230\u8be5\u6a21\u578b\u4e3a ' + quant + '\uff0c\u5e76\u975e W8A16 \u91cf\u5316\u7248\u672c\uff0c\u53ef\u80fd\u5b58\u5728\u517c\u5bb9\u6027\u6216\u753b\u8d28\u98ce\u9669\u3002\u662f\u5426\u4ecd\u8981\u575a\u6301\u4f7f\u7528\uff1f');
+  modelWarnModal.hidden = false;
+};
+
+if (checkpointChips) {
+  checkpointChips.addEventListener('click', function (ev) {
+    const btn = ev.target.closest('.chip');
+    if (!btn) { return; }
+    postSettings({ custom_model: btn.getAttribute('data-checkpoint') || '' });
+  });
+}
+
+if (importModelBtn) {
+  importModelBtn.addEventListener('click', function () {
+    if (window.android && window.android.pickModel) {
+      importModelBtn.disabled = true;
+      importModelBtn.textContent = '\u6b63\u5728\u5bfc\u5165\u2026';
+      window.android.pickModel();
+    } else {
+      say('\u8bf7\u5728\u5e73\u677f App \u5185\u70b9\u51fb\u5bfc\u5165\u672c\u5730 MOSS-Image .gguf \u6a21\u578b', true);
+    }
+  });
+}
+
+if (deleteModelBtn) {
+  deleteModelBtn.addEventListener('click', async function () {
+    const name = currentState.custom_model;
+    if (!name) { return; }
+    deleteModelBtn.disabled = true;
+    try {
+      const answer = await fetch('/models/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token() },
+        body: JSON.stringify({ name: name })
+      });
+      if (answer.ok) {
+        applySettings(await answer.json());
+        say('\u5df2\u79fb\u9664\u81ea\u5b9a\u4e49\u5e95\u5ea7\u5e76\u5207\u56de\u9ed8\u8ba4\u6a21\u578b');
+      } else {
+        say('\u79fb\u9664\u6a21\u578b\u5931\u8d25', true);
+      }
+    } catch (e) {
+      say('\u79fb\u9664\u6a21\u578b\u5931\u8d25', true);
+    } finally {
+      deleteModelBtn.disabled = false;
+    }
+  });
+}
+
+if (modelWarnCancelBtn) {
+  modelWarnCancelBtn.addEventListener('click', async function () {
+    modelWarnModal.hidden = true;
+    const f = pendingModelFile;
+    pendingModelFile = '';
+    if (f) {
+      try {
+        await fetch('/models/import/cancel', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token() },
+          body: JSON.stringify({ file: f })
+        });
+      } catch (e) { }
+    }
+    say('\u5df2\u53d6\u6d88\u5bfc\u5165\u975e W8A16 \u6a21\u578b');
+  });
+}
+
+if (modelWarnConfirmBtn) {
+  modelWarnConfirmBtn.addEventListener('click', async function () {
+    modelWarnModal.hidden = true;
+    const f = pendingModelFile;
+    pendingModelFile = '';
+    if (!f) { return; }
+    try {
+      const answer = await fetch('/models/import/confirm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token() },
+        body: JSON.stringify({ file: f })
+      });
+      if (answer.ok) {
+        applySettings(await answer.json());
+        say('\u5df2\u575a\u6301\u5bfc\u5165\u5e76\u5207\u6362\u81f3\u8be5\u6a21\u578b', true);
+      } else {
+        say('\u786e\u8ba4\u5bfc\u5165\u5931\u8d25', true);
+      }
+    } catch (e) {
+      say('\u786e\u8ba4\u5bfc\u5165\u5931\u8d25', true);
+    }
+  });
+}
 
 window.at2iLoraImported = async function (ok, detail) {
   importLoraBtn.disabled = false;

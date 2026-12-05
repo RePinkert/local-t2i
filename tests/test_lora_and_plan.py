@@ -129,3 +129,75 @@ def test_lora_check_and_npu_plan_behavior(tmp_path):
     base_sec, delta_sec = [int(x) for x in lines["ETA"].split(":")]
     assert 370 <= base_sec <= 405
     assert 50 <= delta_sec <= 58
+
+
+def write_gguf_typed(path, tensors):
+    buf = bytearray()
+    buf += b"GGUF"
+    buf += struct.pack("<IQQ", 3, len(tensors), 0)
+    for name, dims, ggml_type in tensors:
+        raw = name.encode("utf-8")
+        buf += struct.pack("<Q", len(raw)) + raw
+        buf += struct.pack("<I", len(dims))
+        for d in dims:
+            buf += struct.pack("<Q", d)
+        buf += struct.pack("<IQ", ggml_type, 0)
+    path.write_bytes(bytes(buf))
+
+
+def test_model_check_distinguishes_w8a16_non_w8a16_and_foreign_gguf(tmp_path):
+    javac = _javac()
+    if not javac:
+        pytest.skip("jdk17 not unpacked")
+    java = javac.parent / "java.exe"
+    w8 = tmp_path / "moss_w8.gguf"
+    write_gguf_typed(
+        w8,
+        [
+            ("diffusion_model.layers.0.attention.qkv.weight", [3072, 9216], 8),
+            ("diffusion_model.layers.0.attention.out.weight", [3072, 3072], 8),
+            ("diffusion_model.layers.0.feed_forward.w1.weight", [3072, 8192], 8),
+        ],
+    )
+    q4 = tmp_path / "moss_q4k.gguf"
+    write_gguf_typed(
+        q4,
+        [
+            ("diffusion_model.layers.0.attention.qkv.weight", [3072, 9216], 12),
+            ("diffusion_model.layers.0.attention.out.weight", [3072, 3072], 12),
+        ],
+    )
+    foreign = tmp_path / "other_llm.gguf"
+    write_gguf_typed(foreign, [("blk.0.attn_q.weight", [4096, 4096], 8)])
+    harness = tmp_path / "ModelHarness.java"
+    harness.write_text(
+        "import com.at2i.node.ModelCheck;\n"
+        "import java.io.File;\n"
+        "public class ModelHarness {\n"
+        "  public static void main(String[] a) {\n"
+        "    ModelCheck.Verdict v1 = ModelCheck.check(new File(a[0]));\n"
+        "    ModelCheck.Verdict v2 = ModelCheck.check(new File(a[1]));\n"
+        "    ModelCheck.Verdict v3 = ModelCheck.check(new File(a[2]));\n"
+        "    System.out.println(\"W8=\" + v1.ok + \":\" + v1.w8a16 + \":\" + v1.quantSummary);\n"
+        "    System.out.println(\"Q4=\" + v2.ok + \":\" + v2.w8a16 + \":\" + v2.quantSummary + \":\" + !v2.reason.isEmpty());\n"
+        "    System.out.println(\"FOREIGN=\" + v3.ok + \":\" + !v3.reason.isEmpty());\n"
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    cls = tmp_path / "mcls"
+    cls.mkdir()
+    subprocess.run(
+        [str(javac), "-encoding", "UTF-8", "-d", str(cls), str(NODE / "ModelCheck.java"), str(harness)],
+        check=True,
+    )
+    res = subprocess.run(
+        [str(java), "-Dfile.encoding=UTF-8", "-cp", str(cls), "ModelHarness", str(w8), str(q4), str(foreign)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    lines = dict(line.split("=", 1) for line in res.stdout.strip().splitlines())
+    assert lines["W8"] == "true:true:W8A16 (Q8_0)"
+    assert lines["Q4"] == "true:false:Q4_K:true"
+    assert lines["FOREIGN"] == "false:true"

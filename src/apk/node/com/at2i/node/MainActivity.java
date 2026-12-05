@@ -30,6 +30,7 @@ public class MainActivity extends Activity {
     private static final String LOCAL_URL = "http://127.0.0.1:8082/";
     private static final int DISCOVERY_PORT = 4711;
     private static final int REQ_PICK_LORA = 4712;
+    private static final int REQ_PICK_MODEL = 4713;
 
     private WebView web;
     private boolean pageReady = false;
@@ -229,17 +230,35 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void pickModelFile() {
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            startActivityForResult(intent, REQ_PICK_MODEL);
+        } catch (Exception error) {
+            notifyModelImport(false, "无法打开文件选择器：" + error.getMessage());
+        }
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != REQ_PICK_LORA) {
+        if (requestCode == REQ_PICK_LORA) {
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+                notifyLoraImport(false, "");
+                return;
+            }
+            importLoraFromUri(data.getData());
             return;
         }
-        if (resultCode != RESULT_OK || data == null || data.getData() == null) {
-            notifyLoraImport(false, "");
-            return;
+        if (requestCode == REQ_PICK_MODEL) {
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+                notifyModelImport(false, "");
+                return;
+            }
+            importModelFromUri(data.getData());
         }
-        importLoraFromUri(data.getData());
     }
 
     private String queryDisplayName(Uri uri) {
@@ -329,6 +348,106 @@ public class MainActivity extends Activity {
         worker.start();
     }
 
+    private void importModelFromUri(final Uri uri) {
+        Thread worker = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                java.io.File tmp = null;
+                try {
+                    String rawName = queryDisplayName(uri).replaceAll("[^A-Za-z0-9._-]", "_");
+                    if (!rawName.toLowerCase(java.util.Locale.US).endsWith(".gguf")) {
+                        notifyModelImport(false, "请选择 .gguf 格式的 MOSS-Image 底座模型");
+                        return;
+                    }
+                    ModelStore store = new ModelStore(MainActivity.this);
+                    java.io.File pendingDir = store.pendingCheckpoints();
+                    tmp = new java.io.File(pendingDir, rawName + ".part");
+                    java.io.InputStream in = getContentResolver().openInputStream(uri);
+                    if (in == null) {
+                        notifyModelImport(false, "无法读取所选模型文件");
+                        return;
+                    }
+                    java.io.FileOutputStream out = new java.io.FileOutputStream(tmp);
+                    byte[] buf = new byte[131072];
+                    int read;
+                    while ((read = in.read(buf)) > 0) {
+                        out.write(buf, 0, read);
+                    }
+                    out.close();
+                    in.close();
+                    ModelCheck.Verdict verdict = ModelCheck.check(tmp);
+                    if (!verdict.ok) {
+                        tmp.delete();
+                        notifyModelImport(false, verdict.reason);
+                        return;
+                    }
+                    if (!verdict.w8a16) {
+                        java.io.File staged = new java.io.File(pendingDir, rawName);
+                        if (staged.isFile()) {
+                            staged.delete();
+                        }
+                        if (!tmp.renameTo(staged)) {
+                            tmp.delete();
+                            notifyModelImport(false, "暂存模型文件失败");
+                            return;
+                        }
+                        notifyModelPending(rawName, verdict.quantSummary, verdict.reason);
+                        return;
+                    }
+                    java.io.File dst = new java.io.File(store.checkpoints(), rawName);
+                    if (dst.isFile()) {
+                        dst.delete();
+                    }
+                    if (!tmp.renameTo(dst)) {
+                        tmp.delete();
+                        notifyModelImport(false, "保存底座模型失败");
+                        return;
+                    }
+                    notifyModelImport(true, ModelStore.stripGguf(rawName));
+                } catch (Exception error) {
+                    if (tmp != null && tmp.isFile()) {
+                        tmp.delete();
+                    }
+                    notifyModelImport(false, "导入模型失败：" + error.getMessage());
+                }
+            }
+        });
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    private String escapeJsArg(String text) {
+        return (text == null ? "" : text)
+                .replace("\\", "\\\\")
+                .replace("'", "\\'")
+                .replace("\n", " ")
+                .replace("\r", " ");
+    }
+
+    private void notifyModelImport(final boolean ok, final String message) {
+        final String safe = escapeJsArg(message);
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                web.evaluateJavascript("window.at2iModelImported && window.at2iModelImported(" + (ok ? "true" : "false") + ",'" + safe + "')", null);
+            }
+        });
+    }
+
+    private void notifyModelPending(final String fileName, final String quant, final String reason) {
+        final String sFile = escapeJsArg(fileName);
+        final String sQuant = escapeJsArg(quant);
+        final String sReason = escapeJsArg(reason);
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                web.evaluateJavascript(
+                        "window.at2iModelImportPending && window.at2iModelImportPending('" + sFile + "','" + sQuant + "','" + sReason + "')",
+                        null);
+            }
+        });
+    }
+
     private void notifyLoraImport(final boolean ok, final String message) {
         final String safe = (message == null ? "" : message)
                 .replace("\\", "\\\\")
@@ -410,6 +529,16 @@ public class MainActivity extends Activity {
                 @Override
                 public void run() {
                     pickLoraFile();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void pickModel() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    pickModelFile();
                 }
             });
         }
