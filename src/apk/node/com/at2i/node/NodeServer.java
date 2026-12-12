@@ -499,6 +499,13 @@ public class NodeServer {
         if (onNpu) {
             command.add("--backend");
             command.add("diffusion=HTP0,te=cpu,vae=cpu");
+            command.add("--params-backend");
+            command.add("diffusion=cpu");
+            command.add("--flash-attn");
+            command.add("on");
+            String budget = field(text, "htp_budget");
+            command.add("--max-vram");
+            command.add("HTP0=" + (budget.isEmpty() ? "3" : budget));
         } else if ("cpu".equals(backend)) {
             command.add("--offload-to-cpu");
             command.add("--backend");
@@ -787,11 +794,14 @@ public class NodeServer {
         builder.redirectErrorStream(true);
         builder.directory(store.root());
         builder.environment().put("LD_LIBRARY_PATH", context.getApplicationInfo().nativeLibraryDir + ":/system/lib64");
+        builder.environment().put("GGML_HEXAGON_ARCH", "v79");
+        builder.environment().put("GGML_HEXAGON_LIBHTP_DIR", context.getApplicationInfo().nativeLibraryDir);
+        if ("htp".equals(backend)) {
+            builder.environment().put("GGML_HEXAGON_RT_REPACK", "0");
+        }
         for (int i = 0; i < extraEnv.size(); i++) {
             builder.environment().put(extraEnv.get(i)[0], extraEnv.get(i)[1]);
         }
-        builder.environment().put("GGML_HEXAGON_ARCH", "v79");
-        builder.environment().put("GGML_HEXAGON_LIBHTP_DIR", context.getApplicationInfo().nativeLibraryDir);
         if (!"cpu".equals(backend) && !"htp".equals(backend)) {
             if (!gpuFlags.contains("no_dequant")) {
                 builder.environment().put("GGML_VK_FORCE_DEQUANT_MMQ", "1");
