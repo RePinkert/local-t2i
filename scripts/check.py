@@ -12,7 +12,7 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
-TOOL_VERSION = "3"
+TOOL_VERSION = "4"
 
 CODE_EXTENSIONS = {
     ".py": "python",
@@ -137,11 +137,17 @@ def collect_files(root):
     return out
 
 
+def is_code_file(path):
+    return path.suffix.lower() in CODE_EXTENSIONS or (
+        not path.suffix and path.parent.name == "hooks"
+    )
+
+
 def iter_files(root, patterns):
     for full, rel in collect_files(root):
         if matches_any(rel, patterns):
             continue
-        if full.suffix.lower() in CODE_EXTENSIONS:
+        if is_code_file(full):
             yield full, rel
 
 
@@ -693,10 +699,32 @@ DISPATCH = {
 }
 
 
+def code_kind(path):
+    if path.suffix:
+        return CODE_EXTENSIONS[path.suffix.lower()]
+    return "hashline"
+
+
+def is_entry(path):
+    return (
+        not path.suffix
+        or path.parent.name == "hooks"
+        or path.suffix.lower() in {".sh", ".bash"}
+    )
+
+
+def is_shebang(text, start):
+    return text[start:].startswith("#!") and not text[:start].strip()
+
+
 def find_spans(path, text):
-    kind = CODE_EXTENSIONS[path.suffix.lower()]
-    spans = DISPATCH[kind](text)
-    spans = [s for s in spans if not is_directive(text, s[0])]
+    entry = is_entry(path)
+    spans = DISPATCH[code_kind(path)](text)
+    spans = [
+        s
+        for s in spans
+        if not is_directive(text, s[0]) and not (entry and is_shebang(text, s[0]))
+    ]
     return merge_spans(spans)
 
 
@@ -790,7 +818,7 @@ def validate_powershell(path, text):
 
 
 def validate(path, original, stripped):
-    kind = CODE_EXTENSIONS[path.suffix.lower()]
+    kind = code_kind(path)
     if kind == "python":
         if not validate_python(original):
             return None
@@ -864,7 +892,33 @@ DOC_BUDGET_BYTES = INSTRUCTION_BUDGETS["agents.md"]
 HYGIENE_PATTERNS = (
     ("checkmark marker", re.compile(r"[✓✗]")),
     ("hardcoded local path", re.compile(r"(?i)[a-z]:\\(?:users|yet)\\")),
+    (
+        "device private fact",
+        re.compile(r"(?i)\b(?:this|that) (?:tablet|phone|device|host|machine|gpu)\b|这台"),
+    ),
 )
+
+TRACKED_TOP_DIRS = frozenset(
+    {
+        "artifacts",
+        "runs",
+        ".scratch",
+        "tools",
+        "models",
+        "node_modules",
+        "dist",
+        "__pycache__",
+        ".venv",
+        ".pytest_cache",
+        ".ruff_cache",
+    }
+)
+TRACKED_ALLOW = frozenset({"models/models.manifest.json"})
+SECRET_NAME = re.compile(
+    r"(?i)(^|[^a-z])(cookies?|tokens?|secrets?|credentials?)([^a-z]|$)"
+    r"|keystore|adbkey|id_rsa|\.pem$|\.key$"
+)
+HOOK_HINTS = ("test", "pytest", "check-all", "ruff", "node --check")
 
 
 def run_budget_check(root, patterns):
@@ -928,6 +982,69 @@ def run_hygiene_check(root, patterns):
         )
         return 1
     print(f"HYGIENE OK: {checked} instruction file(s) clean")
+    return 0
+
+
+def git_tracked(root):
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-z"],
+            capture_output=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    if proc.returncode != 0:
+        return None
+    return [name for name in proc.stdout.decode("utf-8", "replace").split("\0") if name]
+
+
+def tracked_violation(rel):
+    parts = rel.split("/")
+    name = parts[-1]
+    if rel in TRACKED_ALLOW:
+        return None
+    if parts[0] in TRACKED_TOP_DIRS:
+        return "generated output and vendored trees stay out of the repo"
+    if not name.endswith(".example") and SECRET_NAME.search(name):
+        return "credentials live in .secrets, repo copies are .example templates"
+    return None
+
+
+def run_tracked_check(root):
+    names = git_tracked(root)
+    if names is None:
+        print("TRACKED SKIP: not a git repository")
+        return 0
+    bad = 0
+    for rel in sorted(names):
+        reason = tracked_violation(rel)
+        if reason:
+            bad += 1
+            print(f"  {rel}  {reason}")
+    if bad:
+        print()
+        print(f"TRACKED FAILED: {bad} file(s) break the repo layout rulings")
+        return 1
+    print(f"TRACKED OK: {len(names)} tracked file(s) fit the rulings")
+    return 0
+
+
+def run_hook_check(root):
+    hook = root / "hooks" / "pre-commit"
+    if not hook.is_file():
+        print("HOOK FAILED: hooks/pre-commit is missing")
+        return 1
+    text = read_text(hook)
+    missing = []
+    if "check.py" not in text:
+        missing.append("scripts/check.py")
+    if not any(hint in text for hint in HOOK_HINTS):
+        missing.append("one test command")
+    if missing:
+        print(f"HOOK FAILED: hooks/pre-commit must run {' and '.join(missing)}")
+        return 1
+    print("HOOK OK: pre-commit runs the check and a test")
     return 0
 
 
@@ -997,7 +1114,16 @@ def run_strip(root, patterns):
 def main(argv):
     args = [a for a in argv[1:]]
     mode = "all"
-    if args and args[0] in {"check", "strip", "docs", "budget", "hygiene", "all"}:
+    if args and args[0] in {
+        "check",
+        "strip",
+        "docs",
+        "budget",
+        "hygiene",
+        "tracked",
+        "hook",
+        "all",
+    }:
         mode = args.pop(0)
     root = Path(args[0]).resolve() if args else Path.cwd().resolve()
     here = Path(__file__).resolve().parent
@@ -1013,11 +1139,17 @@ def main(argv):
         return run_budget_check(root, patterns)
     if mode == "hygiene":
         return run_hygiene_check(root, patterns)
+    if mode == "tracked":
+        return run_tracked_check(root)
+    if mode == "hook":
+        return run_hook_check(root)
     code = run_code_check(root, patterns)
     docs = run_docs_check(root, patterns, doc_patterns)
     budget = run_budget_check(root, patterns)
     hygiene = run_hygiene_check(root, patterns)
-    if code or docs or budget or hygiene:
+    tracked = run_tracked_check(root)
+    hook = run_hook_check(root) if git_tracked(root) is not None else 0
+    if code or docs or budget or hygiene or tracked or hook:
         return 1
     return 0
 
