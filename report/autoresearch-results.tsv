@@ -10,3 +10,8 @@ phase2	1000.00	1/1	1.0000	0	57.410	keep	real-width MOSSDiTBlock dim=3072 int4_wo
 phase2	1000.00	1/1	1.0000	0	296.630	keep	real-width Krea2DiTBlock dim=6144 int4_wo_g128 (296.63MB/layer, 3.2MB arena, 0 fallback)
 phase3	1000.00	3/3	1.0000	0	1.681	keep	int8_da_int4_g128 (W4A8) proxy all 1.0 single Vulkan partition, +6% size vs int4_wo_g128
 phase3	1000.00	1/1	1.0000	0	216.040	keep	MOSSDiTBlock dim=3072 FP16 seq=4096 (1024x1024) arena=49.04MB, 0 fallback
+goal4	1000.00	7/7	1.0000	0	17.832	keep	chunk=64 O(S) cumsum verified S=32..513 (mae<=1.62e-6), eval_harness 1000.0
+goal5	1000.00	12/12	1.0000	0	1.681	keep	Pareto w4a8_g128: MOSS 57.49dB/cos 0.999999, TE 37.04dB, Krea2 27.12dB
+goal5	1000.00	4/4	1.0000	0	374.860	keep	real-width W4A8 .ptd: MOSS 60.77MB/L (FHD s7904 arena 189.18MB), Krea2 314.04MB/L
+goal6	1000.00	34/34	1.0000	0	0.000	keep	BUFFER/TEXTURE_3D/small_tex/adreno_4096/force_fp16/dyn_seq/VAE-tile/2-block MOSS all 1.0
+goal7	1000.00	4/4	1.0000	0	2.581	keep	rank-64 LoRA runtime bypass (fp32/int4/w4a8/dyn-strength) all 1.0 single partition, ptn_int4 0.487MB

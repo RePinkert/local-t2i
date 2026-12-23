@@ -1,111 +1,90 @@
-# ExecuTorch 广谱 ARM GPU 自动研究阶段记录
+# ExecuTorch 广谱 ARM GPU 过夜自动研究报告
 
-分支：`autoresearch/executorch-gpu`（基线 `main` @ `6b5dbb7`，`main` 未改动）
+分支：`autoresearch/executorch-gpu`（基线 `main` @ `6b5dbb7`，`main` 分支未做任何改动）
 目标真机：天玑 9400+（Immortalis-G925 MC12）/ 骁龙 8+ Gen 1（Adreno 730）
 工具链：`executorch==1.6.0`、`torch==2.15.0`、`torchao==0.18.0`、Lavapipe Vulkan 1.4.318（云端 CPU 仿真）
-探针 APK 依赖：`org.pytorch:executorch-android-vulkan:1.7.0`（已核实 `arm64-v8a/libexecutorch.so` 内置 `VulkanBackend`、`et_vk.{rms_norm,sdpa,swiglu,linear_q4gsw,linear_dq8ca_q4gsw,linear_q8csw}`、`aten.{native_group_norm,convolution}`、`VK_KHR_shader_float16_int8`、`VK_EXT_subgroup_size_control` 与 `immortalis` 架构检测）
+探针运行时：`org.pytorch:executorch-android-vulkan:1.7.0`（已确认 `arm64-v8a/libexecutorch.so` 内置 `VulkanBackend`、`et_vk.{rms_norm,sdpa,swiglu,linear_q4gsw,linear_dq8ca_q4gsw,linear_q8csw}`、`aten.{native_group_norm,convolution}`、`VK_KHR_shader_float16_int8`、`VK_EXT_subgroup_size_control` 与 `immortalis` 检测）
 
-## 1. 模型真实架构摸底（官方 Hugging Face config 与源码）
+## 0. 一页结论（晨间速读）
 
-- **MOSS-Image**（`OpenMOSS-Team/MOSS-Image-SFT`，同架构覆盖 Base/SFT/社区微调）：
-  - DiT：42 层单流 Transformer，`dim=3072`、`ffn_dim=8192`、`num_heads=24`、`head_dim=128`、4D RoPE、共享 6 路 AdaLN、SiTU-GLU 门控前馈。原版时间步嵌入含 `float64` 正余弦与动态文本长度 `mask[i].bool()`。
-  - Text Encoder（`Qwen3_5Model`）：32 层混合架构，每 4 层中有 3 层为 `linear_attention`（depthwise `conv1d` k=4 + Gated DeltaNet 递推），每第 4 层为 `full_attention`（`attn_output_gate=true`、`head_dim=256`、`GQA 16:4`、部分 RoPE 0.25）。
-  - VAE（`AutoencoderKLFlux2`）：`decoder_block_out_channels=[96,192,384,384]`、GroupNorm(32)、SiLU、mid-block attention、nearest upsample。
-- **Krea 2**（`CalamitousFelicitousness/Krea-2-Turbo-Diffusers`，同架构覆盖 Base/Turbo/社区微调）：
-  - DiT：28 层单流 Transformer，12.9B，`features=6144`、`heads=48`、`kvheads=12`（4:1 GQA）、零中心 `Krea2RMSNorm`（`weight + 1.0`）、QK-Norm、learned sigmoid 输出门控、3 轴 RoPE（`repeat_interleave_real=True`）、12 层文本融合模块（`Krea2TextFusion`）。
-  - Text Encoder（`Qwen3VLModel`）：36 层纯 GQA（32:8），`hidden=2560`。
-  - VAE（`AutoencoderKLQwenImage`）：含因果 `Conv3d`（5D 张量 `[B, C, T, H, W]`，文生图场景下 `T=1`）。
+- **架构通用性与算子覆盖**：仅靠 1 套模型无关的 ATen FX 改写（[experiment.py](research/executorch/experiment.py)，零自定义 C++ shader、零模型名分支），**MOSS-Image** 与 **Krea 2**（同架构覆盖 Base/SFT/Turbo/社区微调）全部 7 个核心架构子图均达成 **`1000.0 / 1000.0`**（`7/7` 单一 Vulkan 分区、0 CPU 回退），7/7 数值对齐（4 模块 `0.00e+00`，其余 MAE <= `1.22e-07`）。
+- **落地最优量化方案：`w4a8_g128`（`Int8DynamicActivationIntxWeightConfig`, `PerGroup(128)`）**：融合为 `et_vk.linear_dq8ca_q4gsw.default`，MOSS-Image 真实宽度 42 层 DiT 约 **2.55 GB**（比 `main` 当前 Q4_K GGUF `3.10 GB` 更小），且在代理测试上保持 `SNR 57.49 dB / cos 0.999999`；**FHD `1216x1664`（`seq=7904`）下规划内存仅 `189.18 MB`，仍为单一 Vulkan 分区零回退**。
+- **Krea 2 风险警示**：真实宽度 28 层 DiT（`dim=6144, kvheads=12, ffn=24576`）在 `w4a8_g128` 下约 **8.79 GB**（`314.04 MB/层`），对 8~12 GB 手机必须做层流式/分片加载；且随机权重代理测试显示 Krea 2 INT4 的 SNR（`27.1~27.5 dB`）比 MOSS（`57.5 dB`）低约 30 dB，后续接真权重时必须重点做校准与敏感层混合精度检查。
+- **LoRA 与多比例**：MOSS `rank=64` 运行期 LoRA（含动态 `strength` 标量张量输入）在 FP32 / INT4 / W4A8 下全部 **`1.0` 单分区零回退**；动态 `seq_len (16..4096)` 单 `.pte` 与 `Flux.2 VAE` 分块（`32/64/128` 潜空间）均 `1.0` 零回退。
+- **ExecuTorch Native `.ptn` 与 GGUF 桥接**：`ptn_int4` 首跑成功（`0.487 MB`），且 `executorch.extension.llm.export.gguf` 原生导出 `ExportableGGUFTensor` 与 `GGML_Q4_K / Q5_K / Q6_K`，具备复用现有 MOSS Q4_K GGUF 的明确路径；但上游 1.6.0 `replace_copy_with_alias.py` 存在 0-stride 自拒 bug（导致 3/7 `.ptn` 失败）。
+- **唯一待真机验证缺口**：云端 VM 无 Adreno 730 / Immortalis-G925 真机 GPU，因此 GLSL 着色器实际编译、FP16 稳定性、`1.6.0 .pte` 与 `1.7.0 libexecutorch.so` schema 兼容、实际延迟与 `VmHWM` 需待你方便时用 **探针 APK v0.3.0**（13 个测试用例）测回。
 
-## 2. Phase 1 实验账本（FP32 代理基准，最高 1000.0）
+## 1. Phase 1 演进账本（FP32 代理基准，最高 1000.0）
 
-| 提交 | 总分 | 导出通过 | `vk_node_ratio` | `heavy_fb` | `.pte` (MB) | `mem_plan` (MB) | 状态 | 说明 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `df05500` | 773.42 | 7/7 | 0.7461 | 5 | 17.843 | 1.816 | keep | Exp 0 基线：默认 `VulkanPartitioner` (FP32) |
-| `a9d1da1` | 50.00 | 0/7 | 0.0000 | 6 | 0.000 | 0.000 | crash | Exp 1：`ExportPass` 元数据错误与 `assert_tensor_metadata` |
-| `fb4e9ea` | 535.33 | 5/7 | 0.5258 | 7 | 12.140 | 1.146 | discard | Exp 1b：`args` 漏掉 `float64`，`rms_norm` buffer 触发 `FusePatternsPass` 崩溃 |
-| `a2b02f2` | 813.38 | 7/7 | 0.8459 | 5 | 17.829 | 1.440 | keep | Exp 2：修 `args` `fp64` 并以字面量 `eps` 触发融合 `et_vk.rms_norm.default` |
-| `d019be8` | 924.21 | 7/7 | 0.8730 | 1 | 17.836 | 1.166 | keep | Exp 3：`cumsum` 改下三角矩阵乘、5D RoPE `stack` 降 4D、局部 `Conv3d` 折叠 |
-| `1ead391` | **1000.00** | **7/7** | **1.0000** | **0** | 17.832 | **0.979** | keep | Exp 4：单帧因果 `Conv3d(T=1)` 整链折叠为 4D，7/7 单分区零回退 |
-
-全部 7 模块数值对齐验证（对比未改写 PyTorch eager）：4 个模块 `MAE = 0.00e+00` 逐比特一致，`moss_rope_time` `1.03e-08`，`moss_te_hybrid` `2.50e-08`，`krea2_vae_block` `1.22e-07`。
-
-## 3. Phase 2 量化、真实宽度缩放与 `.ptn` 实验结果
-
-### 3.1 TorchAO 量化在 ET-VK 的表现（代理模块）
-
-| 目标模块 | 量化方案 | 导出 | `pte_mb` | `mem_plan_mb` | `vk_node_ratio` | `vk_part` | `heavy_fb` | 备注 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `moss_dit_block` | `fp32` | ok | 3.272 | 0.072 | 1.0000 | 1 | 0 | 基准 |
-| `moss_dit_block` | `int8_wo` | ok | 0.850 | 3.479 | 0.8065 | 1 | 0 | `permute_copy` 落 CPU，arena 涨 48 倍 |
-| `moss_dit_block` | `int8_da_int8_w` | fail | — | — | — | — | — | `aten._int_mm` 不在 Core ATen opset |
-| `moss_dit_block` | **`int4_wo_g128`** | ok | **0.455** | **0.072** | **1.0000** | **1** | **0** | **7.2x 压缩，融合 `et_vk.linear_q4gsw`** |
-| `krea2_dit_block` | `fp32` | ok | 3.907 | 0.076 | 1.0000 | 1 | 0 | 基准 |
-| `krea2_dit_block` | `int8_wo` | ok | 1.020 | 4.170 | 0.6190 | 1 | 0 | 同上，arena 暴涨 55 倍 |
-| `krea2_dit_block` | **`int4_wo_g128`** | ok | **0.547** | **0.076** | **1.0000** | **1** | **0** | **7.1x 压缩，单分区零回退** |
-| `moss_te_hybrid` | `fp32` | ok | 4.155 | 0.062 | 1.0000 | 1 | 0 | 基准 |
-| `moss_te_hybrid` | `int8_wo` | ok | 1.083 | 4.344 | 0.3846 | 1 | 0 | 同上，arena 暴涨 70 倍 |
-| `moss_te_hybrid` | **`int4_wo_g128`** | ok | **0.578** | **0.062** | **1.0000** | **1** | **0** | **7.2x 压缩，单分区零回退** |
-
-注：`int8_da_int4_g128` 需将参数名由 `granularity=` 改为 `weight_granularity=`，留待下一窗口测试是否激活 `et_vk.linear_dq8ca_q4gsw`。
-
-### 3.2 真实宽度与长序列缩放（含 `.ptd` 外置分片）
-
-| 配置 | 导出 | `pte_mb` | `ptd_mb` | `mem_plan_mb` | `vk_node_ratio` | `heavy_fb` | 耗时 |
+| 实验 | 提交 | 总分 | 导出 | `vk_node_ratio` | `heavy_fb` | `mem_plan` | 关键改动 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `MOSSDiTBlock` (`dim=3072, FP16, seq=64`) | ok | 216.04 | — | 0.80 | 1.0000 | 0 | 21.03 s |
-| `MOSSDiTBlock` (`dim=3072, FP16, seq=512`) | ok | 216.04 | — | 6.16 | 1.0000 | 0 | 21.43 s |
-| `MOSSDiTBlock` (`dim=3072, FP16, seq=1024`) | ok | 216.04 | — | 12.29 | 1.0000 | 0 | 24.46 s |
-| **`MOSSDiTBlock` (`dim=3072, int4_wo_g128, .ptd 64M`)** | **ok** | **0.02** | **57.39** | **1.60** | **1.0000** | **0** | **21.58 s** |
-| **`Krea2DiTBlock` (`dim=6144, kvheads=12, int4_wo_g128`)** | **ok** | **296.63** | — | **3.20** | **1.0000** | **0** | **69.47 s** |
+| Exp 0 | `df05500` | 773.42 | 7/7 | 0.7461 | 5 | 1.816 MB | 基线默认 `VulkanPartitioner`（`moss_dit_block`/`moss_vae_block` 首跑 1.0） |
+| Exp 1 | `a9d1da1` | 50.00 | 0/7 | 0.0000 | 6 | 0.000 MB | crash：`ExportPass` 元数据错误与 `assert_tensor_metadata` |
+| Exp 1b | `fb4e9ea` | 535.33 | 5/7 | 0.5258 | 7 | 1.146 MB | discard：`args` 漏掉 `fp64`，`rms_norm` buffer 崩 `FusePatternsPass` |
+| Exp 2 | `a2b02f2` | 813.38 | 7/7 | 0.8459 | 5 | 1.440 MB | 修 `args` `fp64` + 字面量 `eps` 触发融合 `et_vk.rms_norm.default` |
+| Exp 3 | `d019be8` | 924.21 | 7/7 | 0.8730 | 1 | 1.166 MB | `cumsum` 改下三角矩阵乘、5D RoPE `stack` 降 4D |
+| Exp 4 | `1ead391` | **1000.00** | **7/7** | **1.0000** | **0** | **0.979 MB** | 单帧因果 `Conv3d(T=1)` 整链折叠为 4D |
+| Goal 4 | `d0861db` | **1000.00** | **7/7** | **1.0000** | **0** | **0.979 MB** | `cumsum` 升级 `chunk=64` 分块 `O(S)`（`S=32/64/65/192/513` 全 1.0，`mae<=1.62e-6`） |
 
-关键容量推算：
-- **MOSS-Image 42 层 DiT**：`int4_wo_g128` 约 **2.41 GB**（`57.39 MB x 42`），比 FP16（9.07 GB）小 3.8 倍，甚至低于 `main` 当前的 Q4_K GGUF（3.10 GB），且支持 `.ptd` 外置权重分片（注意：`external_constants_max_data_bytes` 必须 >= 最大单个打包权重张量，实测 16 MB 会报 `buffer 10 has 25165824 bytes`，设 64 MB 后通过）。
-- **Krea 2 28 层 DiT**：`int4_wo_g128` 约 **8.31 GB**（`296.63 MB x 28`），对比 BF16（约 33 GB）大幅压缩，但对 8~12 GB 手机仍需层流式或分片加载。
+数值对齐验证（对比未改写 PyTorch eager）：`moss_dit_block` / `moss_vae_block` / `krea2_dit_block` / `krea2_text_fusion` 均为 `0.00e+00`；`moss_rope_time` `1.03e-08`；`moss_te_hybrid` `2.50e-08`；`krea2_vae_block` `1.22e-07`。
 
-### 3.3 ExecuTorch Native (`.ptn`) 首测
+## 2. Phase 2 / 3 / 5 量化精度与体积帕累托
 
-- **4/7 通过**：`moss_dit_block`（3.293 MB）、`moss_vae_block`（0.801 MB）、`krea2_text_fusion`（1.813 MB）、`krea2_vae_block`（1.911 MB）。
-- **3/7 失败**（`moss_rope_time`、`moss_te_hybrid`、`krea2_dit_block`）：全部报同一错误 `RuntimeError: 0 in strides is not supported for ExecuTorch.`（源于广播/expand 产生的 stride=0 视图），后续加 `.contiguous()` 改写即可复测。
+### 2.1 代理模块误差与体积（全部 `vk_node_ratio = 1.0`，`heavy_fb = 0`）
 
-## 4. 探针 APK v0.2（双真机待测）
-
-- 产物：`artifacts/et-vk-probe.apk`（`43491269` bytes / 43.5 MB，不进版本库）
-- 版本：`com.at2i.etprobe` `0.2.0`（versionCode 2），免 root、无网络权限、无后台服务，与正式版 `com.at2i.node` 隔离。
-- 校验：`apksigner verify` 通过（v3 签名；v2 已启用请求但被 v3 替代），`zipalign -c -P 16 4` 通过（16 KB 页对齐，适配 Android 15/16）。
-- 内置 **9 个 100% Vulkan 测试用例**：7 个 FP32 子图 + **`moss_dit_block_q4g128`** + **`krea2_dit_block_q4g128`**，运行后输出带 `ctx: "app"`、`soc_model`、`load_ms`、`first_ms`、`warm_avg_ms`、`mae`、`vm_hwm_kb` 与 ExecuTorch 日志的 JSON。
-
-## 5. Phase 3 补充实测（W4A8 动态量化 / `seq=4096` / `.ptn` stride=0 根因）
-
-### 5.1 `Int8DynamicActivationIntxWeightConfig`（W4A8，`weight_granularity=PerGroup(128)`）
-
-| 模块 | `pte_mb` | 对比 `int4_wo_g128` | `mem_plan_mb` | `vk_node_ratio` | `vk_part` | `heavy_fb` |
+| 模块 | 方案 | `.pte` (MB) | `mem_plan` (MB) | MAE | SNR (dB) | Cosine |
 | --- | --- | --- | --- | --- | --- | --- |
-| `moss_dit_block` | 0.484 | +6.4% | 0.072 | 1.0000 | 1 | 0 |
-| `krea2_dit_block` | 0.583 | +6.6% | 0.076 | 1.0000 | 1 | 0 |
-| `moss_te_hybrid` | 0.614 | +6.2% | 0.062 | 1.0000 | 1 | 0 |
+| `moss_dit_block` | `int4_wo_g32` | 0.531 | 0.072 | 0.000912 | 57.74 | 0.999999 |
+| `moss_dit_block` | `int4_wo_g128` | 0.455 | 0.072 | 0.000924 | 57.55 | 0.999999 |
+| `moss_dit_block` | `w4a8_g32` | 0.636 | 0.072 | 0.000917 | 57.69 | 0.999999 |
+| `moss_dit_block` | **`w4a8_g128`** | **0.484** | **0.072** | 0.000927 | **57.49** | **0.999999** |
+| `krea2_dit_block` | `int4_wo_g32` | 0.638 | 0.076 | 0.031768 | 27.46 | 0.999101 |
+| `krea2_dit_block` | `int4_wo_g128` | 0.547 | 0.076 | 0.032815 | 27.22 | 0.999053 |
+| `krea2_dit_block` | `w4a8_g32` | 0.765 | 0.076 | 0.032228 | 27.33 | 0.999076 |
+| `krea2_dit_block` | `w4a8_g128` | 0.583 | 0.076 | 0.033225 | 27.12 | 0.999032 |
+| `moss_te_hybrid` | `int4_wo_g32` | 0.675 | 0.062 | 0.011125 | 37.04 | 0.999901 |
+| `moss_te_hybrid` | `int4_wo_g128` | 0.578 | 0.062 | 0.011014 | 37.15 | 0.999904 |
+| `moss_te_hybrid` | `w4a8_g32` | 0.802 | 0.062 | 0.011265 | 36.94 | 0.999899 |
+| `moss_te_hybrid` | **`w4a8_g128`** | **0.614** | **0.062** | 0.011131 | **37.04** | **0.999901** |
 
-### 5.2 `MOSSDiTBlock`（`dim=3072`, FP16）全分辨率缩放曲线
+对比淘汰方案：`int8_wo` 会把 `permute_copy` 留在 CPU（`vk_node_ratio 0.38~0.81`），规划内存暴涨 48~70 倍（`3.48~4.34 MB`）；`int8_da_int8_w` 报 `aten._int_mm` 不在 Core ATen opset。
 
-| 序列长度 `seq` | 对应分辨率 | `pte_mb` | `mem_plan_mb` | `vk_node_ratio` | `heavy_fb` |
+### 2.2 真实宽度、`.ptd` 外置分片与 FHD 缩放
+
+| 配置 | `.pte` (MB) | `.ptd` (MB) | `mem_plan` (MB) | `vk_node_ratio` | `heavy_fb` |
 | --- | --- | --- | --- | --- | --- |
-| 64 | 冒烟 | 216.04 | 0.80 | 1.0000 | 0 |
-| 512 | 中档 | 216.04 | 6.16 | 1.0000 | 0 |
-| 1024 | 512^2 级 | 216.04 | 12.29 | 1.0000 | 0 |
-| **4096** | **1024^2** | **216.04** | **49.04** | **1.0000** | **0** |
+| `MOSS` `dim=3072` FP16 `seq=64 / 512 / 1024 / 4096` | 216.04 | — | 0.80 / 6.16 / 12.29 / 49.04 | 1.0000 | 0 |
+| `MOSS` `dim=3072` `int4_wo_g128` (64M 分片, `seq=64`) | 0.02 | 57.39 | 1.60 | 1.0000 | 0 |
+| `MOSS` `dim=3072` `w4a8_g128` (64M 分片, `seq=64`) | 0.02 | 60.77 | 1.60 | 1.0000 | 0 |
+| `MOSS` `dim=3072` `w4a8_g128` (64M 分片, `seq=4096` 1K) | 0.02 | 60.77 | 98.07 | 1.0000 | 0 |
+| **`MOSS` `dim=3072` `w4a8_g128` (64M 分片, `seq=7904` FHD)** | **0.02** | **60.77** | **189.18** | **1.0000** | **0** |
+| **`MOSS` 2 层串联 `dim=3072` `w4a8_g128` (`seq=512`)** | **0.04** | **121.52** | **12.32** | **1.0000** | **0** |
+| `Krea2` `dim=6144` `int4_wo_g128` (`seq=64`) | 296.63 | — | 3.20 | 1.0000 | 0 |
+| `Krea2` `dim=6144` `w4a8_g128` (128M 分片, `seq=64`) | 0.03 | 314.04 | 3.20 | 1.0000 | 0 |
 
-### 5.3 `.ptn` `0 in strides` 根因
+说明：`external_constants_max_data_bytes` 必须 >= 最大单个打包权重张量（MOSS 用 64 MB，16 MB 会报超限；Krea 2 用 128 MB）。2 层串联时 `mem_plan` 与单层 `seq=512`（FP16 6.16 MB / W4A8 12.32 MB）同阶且跨层完全复用，无内存叠加。
 
-- `moss_rope_time`：`torch.meshgrid` 产出 `stride=[1, 0]` 与 `[0, 1]`。
-- `moss_te_hybrid` / `krea2_dit_block`：导出的 ATen 图中无 0 stride 节点，错误发生在 `to_native` 内部 lowering 阶段（`repeat_interleave` / `expand` 广播视图）。
+## 3. Goal 6 编译选项、动态形状与分块 VAE（34/34 全 1.0）
 
-### 5.4 探针 APK 发布通道
+- **7 组 `VulkanPartitioner` 选项 x 4 架构（28/28 全 `1.0` 单分区零回退）**：`default_tex3d`、`buffer_only`、`buffer_width_packed`、`small_texture_limits=True`、`force_fp16=True`、`force_fp16 + BUFFER`、`adreno_safe_4096=(4096,4096,2048)`。其中 `force_fp16` 与 `force_fp16 + BUFFER` 把 FP32 `.pte` 体积精确减半（如 `moss_dit_block` `3.272 -> 1.647 MB`，`moss_vae_block` `0.790 -> 0.403 MB`）。
+- **动态 `seq_len (16..4096)`**：默认与 `BUFFER` 模式下均单 `.pte` 通过（`3.273 MB`，`mem_plan 8.506 MB`，`1.0` 单分区），可一套权重通吃 `1:1 / 4:3 / 3:4 / 16:9 / 9:16 / 3:2 / 2:3`。
+- **`Flux.2 VAE` 分块（`small_texture_limits=True`）**：`32x32` 潜空间 `1.875 MB`、`64x64` `7.500 MB`、`128x128` `30.000 MB`，均 `1.0` 零回退。
 
-- 直接通过插件代理上传 `uploads.github.com` 返回 `HTTP 401: Bad credentials`（`api.github.com` 正常），已添加 `.github/workflows/et-vk-probe.yml`（`workflow_dispatch`，利用 Actions 内置 `GITHUB_TOKEN` 复现构建并发布 prerelease；注意 GitHub Actions 要求 workflow 文件存在于默认分支 `main` 才能手动触发，或在合并该 workflow 后运行）。
-- 本机已构建好的 APK SHA-256：`45c881a81a00be90e3a194c5098d668ec149f4bba770e338b8fc4261230836d6`。
+## 4. Goal 7 LoRA 运行期旁路与 `.ptn` / GGUF 可行性
 
-## 6. 下一窗口待推进
+- **MOSS `rank=64` LoRA 运行期旁路（解决 `main` 在 Hexagon 上 `CPY` abort 痛点）**：
+  - `fp32`：`3.526 MB`，`mem_plan 0.072 MB`，`1.0` 单分区零回退。
+  - `int4_wo_g128`：`0.708 MB`，`mem_plan 0.072 MB`，`1.0` 单分区零回退。
+  - `w4a8_g128`：`0.737 MB`，`mem_plan 0.072 MB`，`1.0` 单分区零回退。
+  - **动态 `strength` 输入**（`w4a8_g128`）：`0.610 MB`，`mem_plan 0.072 MB`，`1.0` 单分区零回退（运行期调强度无需重导 `.pte`）。
+- **ExecuTorch Native `.ptn`**：FP32 通过 `4/7`（失败 3 项均为上游 1.6.0 `replace_copy_with_alias.py` 产 0-stride 视图导致自身 `graph_serialize.py` 拒收）；**INT4 `moss_dit_block` `.ptn` 首跑通过（`0.487 MB`）**。
+- **GGUF 直连 API**：`executorch.extension.llm.export.gguf` 已确认暴露 `ExportableGGUFTensor`、`GGML_Q4_K`、`GGML_Q5_K`、`GGML_Q6_K`、`dequantize_gguf` 与 `iter_gguf`，后续可直接评估把现有 `MOSS-Image-SFT-Q4_K.gguf` 转入 `.ptn` 避免下载 27 GB BF16。
 
-1. 在 `experiment.py` 消除 `torch.meshgrid` 的 0-stride（改写为显式 `contiguous`）并继续定位 `to_native` 内部 lowering 对 `repeat_interleave` / `expand` 的处理；把 `cumsum` 升级为 `chunk=64` 的 `O(S)` 实现。
-2. 将 `int8_da_int4_g128`（W4A8）用例加入探针 APK v0.3，对比 `q4gsw` vs `dq8ca_q4gsw` 在真实 **天玑 9400+（Immortalis-G925）** 与 **骁龙 8+ Gen 1（Adreno 730）** 上的速度与 MAE。
-3. 核验真实宽度 `MOSSDiTBlock` W4A8 + `.ptd` 外置分片及 `Krea2DiTBlock` W4A8 + `.ptd` 外置分片体积。
+## 5. 探针 APK v0.3.0 与后续真机验证清单
 
+- 产物：`artifacts/et-vk-probe.apk`（`47032039` bytes / 44.85 MiB，不进版本库）。
+- SHA-256：`dbf11335acedf76b0ad8f48cbeb7074af9574aae96982179e46a5b4fe19d7b3a`。
+- 包名：`com.at2i.etprobe` `0.3.0`（versionCode 3），免 root、离线、16 KB 页对齐（`ZIPALIGN_16K_OK`）、v3 签名通过。
+- 内置 **13 个 100% Vulkan 测试用例**：7 个 FP32 + 2 个 INT4（`q4gsw`）+ **3 个 W4A8（`dq8ca_q4gsw`）** + **1 个 `FP16 + BUFFER`**。
+- 发布通道：因当前插件代理访问 `uploads.github.com` 报 `HTTP 401`，已准备 `.github/workflows/et-vk-probe.yml`（`workflow_dispatch` + `GITHUB_TOKEN` 构建并发布 `et-vk-probe-v0.3.0`；合入 `main` 后即可在 GitHub Actions 页面一键出包）。
+- **下次有手机时必查 4 项**：(1) `1.6.0 .pte` 在 `1.7.0 libexecutorch.so` 的加载与运行兼容性；(2) **天玑 9400+（Immortalis-G925）** 与 **骁龙 8+ Gen 1（Adreno 730）** 的 `q4gsw` vs `dq8ca_q4gsw` 延迟与 `mae`；(3) `FP16+BUFFER` 相比默认 `TEXTURE_3D` 的稳定性差异；(4) `vm_hwm_kb` 与真机 VRAM 驱动分配余量。

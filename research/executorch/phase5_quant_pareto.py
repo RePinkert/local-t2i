@@ -54,8 +54,10 @@ def _metrics(ref, got):
 
 def bench_pareto():
     suite = {n: (m, i) for n, m, i, _ in build_proxy_suite()}
-    schemes = ["int4_wo_g32", "int4_wo_g64", "int4_wo_g128", "w4a8_g32", "w4a8_g64", "w4a8_g128"]
+    schemes = ["int4_wo_g32", "int4_wo_g128", "w4a8_g32", "w4a8_g128"]
     out = []
+    jl = ROOT / "artifacts" / "et_phase5.jsonl"
+    jl.parent.mkdir(parents=True, exist_ok=True)
     for tname in ("moss_dit_block", "krea2_dit_block", "moss_te_hybrid"):
         base_m, inp = suite[tname]
         with torch.no_grad():
@@ -88,15 +90,19 @@ def bench_pareto():
                 rec["error"] = f"{type(exc).__name__}: {str(exc)[:180]}"
             rec["elapsed_s"] = round(time.time() - t0, 2)
             out.append(rec)
-            print("PARETO:", json.dumps(rec))
+            line = "PARETO: " + json.dumps(rec)
+            print(line, flush=True)
+            with open(jl, "a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
             gc.collect()
     return out
 
 
 def bench_realwidth_w4a8_and_fhd():
     out = []
+    jl = ROOT / "artifacts" / "et_phase5.jsonl"
     m_moss = MossDiTBlock(dim=3072, ffn_dim=8192, heads=24).eval()
-    for sc, seq in (("w4a8_g128", 64), ("w4a8_g32", 64), ("int4_wo_g128", 4096), ("w4a8_g128", 4096), ("w4a8_g128", 7904)):
+    for sc, seq in (("w4a8_g128", 64), ("w4a8_g128", 4096), ("w4a8_g128", 7904)):
         t0 = time.time()
         rec = {"target": f"moss_3072_{sc}_s{seq}", "ok": False}
         try:
@@ -128,7 +134,10 @@ def bench_realwidth_w4a8_and_fhd():
             rec["error"] = f"{type(exc).__name__}: {str(exc)[:180]}"
         rec["elapsed_s"] = round(time.time() - t0, 2)
         out.append(rec)
-        print("REAL_MOSS_P5:", json.dumps(rec))
+        line = "REAL_MOSS_P5: " + json.dumps(rec)
+        print(line, flush=True)
+        with open(jl, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
         gc.collect()
     del m_moss
     gc.collect()
@@ -168,7 +177,10 @@ def bench_realwidth_w4a8_and_fhd():
         krec["error"] = f"{type(exc).__name__}: {str(exc)[:180]}"
     krec["elapsed_s"] = round(time.time() - t0, 2)
     out.append(krec)
-    print("REAL_KREA2_P5:", json.dumps(krec))
+    line = "REAL_KREA2_P5: " + json.dumps(krec)
+    print(line, flush=True)
+    with open(jl, "a", encoding="utf-8") as fh:
+        fh.write(line + "\n")
     gc.collect()
     return out
 

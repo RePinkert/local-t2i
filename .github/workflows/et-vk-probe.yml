@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: Publish prerelease et-vk-probe-v0.2.0
+        description: Publish prerelease et-vk-probe-v0.3.0
         required: false
         default: "true"
         type: string
@@ -45,22 +45,22 @@ jobs:
           python3 research/executorch/build_probe_apk.py
           /opt/android-sdk/build-tools/35.0.0/apksigner verify --verbose artifacts/et-vk-probe.apk | head -n 10
           /opt/android-sdk/build-tools/35.0.0/zipalign -c -P 16 4 artifacts/et-vk-probe.apk
-          sha256sum artifacts/et-vk-probe.apk > artifacts/et-vk-probe-v0.2.0.sha256
+          sha256sum artifacts/et-vk-probe.apk > artifacts/et-vk-probe-v0.3.0.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: et-vk-probe-v0.2.0
+          name: et-vk-probe-v0.3.0
           path: |
             artifacts/et-vk-probe.apk
-            artifacts/et-vk-probe-v0.2.0.sha256
+            artifacts/et-vk-probe-v0.3.0.sha256
       - name: Publish prerelease
         if: inputs.publish_release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete et-vk-probe-v0.2.0 --yes 2>/dev/null || true
-          gh release create et-vk-probe-v0.2.0 \
+          gh release delete et-vk-probe-v0.3.0 --yes 2>/dev/null || true
+          gh release create et-vk-probe-v0.3.0 \
             --target "${{ github.sha }}" \
             --prerelease \
-            --title "ET-VK Probe v0.2.0 (autoresearch)" \
-            --notes "Built by GitHub Actions from autoresearch/executorch-gpu. Separate package com.at2i.etprobe, non-root, offline, 16KB page aligned, v3 signed. Contains 9 Vulkan test cases (7 FP32 + 2 INT4 q4g128)." \
-            artifacts/et-vk-probe.apk artifacts/et-vk-probe-v0.2.0.sha256
+            --title "ET-VK Probe v0.3.0 (autoresearch)" \
+            --notes "Built by GitHub Actions from autoresearch/executorch-gpu. Separate package com.at2i.etprobe, non-root, offline, 16KB page aligned, v3 signed. Contains 13 Vulkan test cases (7 FP32 + 2 INT4 q4g128 + 3 W4A8 dq8ca_q4gsw + 1 FP16+BUFFER)." \
+            artifacts/et-vk-probe.apk artifacts/et-vk-probe-v0.3.0.sha256

@@ -17,15 +17,27 @@ OUT_DIR = ROOT / "artifacts" / "probe_build"
 FINAL_APK = ROOT / "artifacts" / "et-vk-probe.apk"
 
 
-def _append_case(assets_dir, cases, name, model, inputs):
+def _append_case(assets_dir, cases, name, model, inputs, compile_options=None):
     import torch
     import experiment
+    from executorch.exir import to_edge_transform_and_lower
+    from executorch.backends.vulkan.partitioner.vulkan_partitioner import VulkanPartitioner
 
     with torch.no_grad():
         ref = model(*inputs)
-    res = experiment.export_and_lower(name, model, inputs)
+    if compile_options is not None:
+        ep = torch.export.export(model, inputs)
+        gm = ep.module()
+        if experiment.rewrite_aten_gm(gm):
+            ep = torch.export.export(gm, inputs)
+        edge = to_edge_transform_and_lower(ep, partitioner=[VulkanPartitioner(compile_options=compile_options)])
+        et = edge.to_executorch()
+        buf = et.buffer
+    else:
+        res = experiment.export_and_lower(name, model, inputs)
+        buf = res["et_program"].buffer
     pte_name = f"{name}.pte"
-    (assets_dir / pte_name).write_bytes(res["et_program"].buffer)
+    (assets_dir / pte_name).write_bytes(buf)
     in_specs = []
     for idx, t in enumerate(inputs):
         t_cpu = t.detach().cpu().contiguous()
@@ -57,8 +69,13 @@ def _append_case(assets_dir, cases, name, model, inputs):
 def export_probe_assets(assets_dir):
     import copy
     import torch
-    from torchao.quantization import quantize_, IntxWeightOnlyConfig
+    from torchao.quantization import (
+        quantize_,
+        IntxWeightOnlyConfig,
+        Int8DynamicActivationIntxWeightConfig,
+    )
     from torchao.quantization.granularity import PerGroup
+    from executorch.backends.vulkan.utils import VkStorageType
     from models import build_proxy_suite
 
     if assets_dir.exists():
@@ -73,6 +90,19 @@ def export_probe_assets(assets_dir):
             qm = copy.deepcopy(model).eval()
             quantize_(qm, IntxWeightOnlyConfig(weight_dtype=torch.int4, granularity=PerGroup(128)))
             _append_case(assets_dir, cases, f"{name}_q4g128", qm, inputs)
+        if name in ("moss_dit_block", "krea2_dit_block", "moss_te_hybrid"):
+            qm2 = copy.deepcopy(model).eval()
+            quantize_(qm2, Int8DynamicActivationIntxWeightConfig(weight_dtype=torch.int4, weight_granularity=PerGroup(128)))
+            _append_case(assets_dir, cases, f"{name}_w4a8_g128", qm2, inputs)
+        if name == "moss_dit_block":
+            _append_case(
+                assets_dir,
+                cases,
+                "moss_dit_block_fp16_buf",
+                model,
+                inputs,
+                compile_options={"force_fp16": True, "storage_type_override": VkStorageType.BUFFER},
+            )
     (assets_dir / "manifest.json").write_text(json.dumps({"cases": cases}, indent=2), encoding="utf-8")
 
 

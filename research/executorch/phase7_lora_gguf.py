@@ -27,6 +27,10 @@ class LoRALinear(nn.Module):
         self.lora_b = nn.Parameter(torch.randn(out_f, rank) * 0.01)
         self.scale = scale
 
+    @property
+    def weight(self):
+        return self.base.weight
+
     def forward(self, x):
         return self.base(x) + (x @ self.lora_a.t() @ self.lora_b.t()) * self.scale
 
@@ -37,11 +41,8 @@ class DynamicLoRAMossBlock(nn.Module):
         self.block = MossDiTBlock(dim=dim, ffn_dim=ffn_dim, heads=heads)
         self.q_a = nn.Parameter(torch.randn(dim, rank) * 0.01)
         self.q_b = nn.Parameter(torch.randn(rank, dim) * 0.01)
-        self.block.proj["q"] = LoRALinear(self.block.proj["q"], rank=rank, scale=1.0)
-        self.block.proj["v"] = LoRALinear(self.block.proj["v"], rank=rank, scale=1.0)
 
     def forward(self, x, rope, mod, strength):
-        self.block.proj["q"].scale = 1.0
         out = self.block(x, rope, mod)
         return out + (x @ self.q_a @ self.q_b) * strength
 
@@ -87,7 +88,32 @@ def bench_lora():
         except Exception as exc:
             rec["error"] = f"{type(exc).__name__}: {str(exc)[:180]}"
         out.append(rec)
-        print("LORA:", json.dumps(rec))
+        print("LORA:", json.dumps(rec), flush=True)
+    dm = DynamicLoRAMossBlock(dim=256, ffn_dim=768, heads=8, rank=64).eval()
+    quantize_(dm.block, Int8DynamicActivationIntxWeightConfig(weight_dtype=torch.int4, weight_granularity=PerGroup(128)))
+    dinp = (torch.randn(1, 32, 256), torch.randn(1, 32, 32), torch.randn(1, 6, 256), torch.tensor([0.75]))
+    drec = {"target": "moss_lora_r64_dynamic_strength", "scheme": "w4a8_g128", "ok": False}
+    try:
+        ep = torch.export.export(dm, dinp)
+        gm = ep.module()
+        if experiment.rewrite_aten_gm(gm):
+            ep = torch.export.export(gm, dinp)
+        edge = to_edge_transform_and_lower(ep, partitioner=[VulkanPartitioner()])
+        et = edge.to_executorch()
+        audit = eval_harness.inspect_lowered(edge, 60)
+        drec.update({
+            "ok": True,
+            "pte_mb": round(len(et.buffer) / 1048576.0, 3),
+            "mem_plan_mb": round(eval_harness.extract_mem_plan_bytes(et) / 1048576.0, 3),
+            "vk_node_ratio": audit["vk_node_ratio"],
+            "vk_part": audit["delegated_vk_partitions"],
+            "heavy_fb": audit["heavy_fallback_count"],
+            "outside_ops": audit["outside_ops"][:6],
+        })
+    except Exception as exc:
+        drec["error"] = f"{type(exc).__name__}: {str(exc)[:180]}"
+    out.append(drec)
+    print("LORA:", json.dumps(drec), flush=True)
     return out
 
 
