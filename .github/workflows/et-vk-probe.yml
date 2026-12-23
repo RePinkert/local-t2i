@@ -1,9 +1,18 @@
 name: et-vk-probe
 on:
+  push:
+    branches:
+      - autoresearch/executorch-gpu
+    paths:
+      - .github/workflows/et-vk-probe.yml
+      - research/executorch/probe_apk/**
+      - research/executorch/build_probe_apk.py
+      - research/executorch/models.py
+      - research/executorch/experiment.py
   workflow_dispatch:
     inputs:
       publish_release:
-        description: Publish prerelease et-vk-probe-v0.3.0
+        description: Publish prerelease et-vk-probe-v0.3.1
         required: false
         default: "true"
         type: string
@@ -32,7 +41,7 @@ jobs:
           fi
       - name: Install Python export dependencies
         run: |
-          pip install --quiet "executorch==1.6.0" "torchao==0.18.0"
+          pip install --quiet --extra-index-url https://download.pytorch.org/whl/cpu "executorch==1.6.0" "torchao==0.18.0" pyyaml
       - name: Download ExecuTorch Vulkan AAR and deps
         run: |
           mkdir -p artifacts/aar/deps
@@ -45,22 +54,23 @@ jobs:
           python3 research/executorch/build_probe_apk.py
           /opt/android-sdk/build-tools/35.0.0/apksigner verify --verbose artifacts/et-vk-probe.apk | head -n 10
           /opt/android-sdk/build-tools/35.0.0/zipalign -c -P 16 4 artifacts/et-vk-probe.apk
-          sha256sum artifacts/et-vk-probe.apk > artifacts/et-vk-probe-v0.3.0.sha256
+          cp artifacts/et-vk-probe.apk artifacts/et-vk-probe-v0.3.1.apk
+          sha256sum artifacts/et-vk-probe-v0.3.1.apk > artifacts/et-vk-probe-v0.3.1.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: et-vk-probe-v0.3.0
+          name: et-vk-probe-v0.3.1
           path: |
-            artifacts/et-vk-probe.apk
-            artifacts/et-vk-probe-v0.3.0.sha256
+            artifacts/et-vk-probe-v0.3.1.apk
+            artifacts/et-vk-probe-v0.3.1.sha256
       - name: Publish prerelease
-        if: inputs.publish_release == 'true'
+        if: github.event_name == 'push' || inputs.publish_release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete et-vk-probe-v0.3.0 --yes 2>/dev/null || true
-          gh release create et-vk-probe-v0.3.0 \
+          gh release delete et-vk-probe-v0.3.1 --yes 2>/dev/null || true
+          gh release create et-vk-probe-v0.3.1 \
             --target "${{ github.sha }}" \
             --prerelease \
-            --title "ET-VK Probe v0.3.0 (autoresearch)" \
-            --notes "Built by GitHub Actions from autoresearch/executorch-gpu. Separate package com.at2i.etprobe, non-root, offline, 16KB page aligned, v3 signed. Contains 13 Vulkan test cases (7 FP32 + 2 INT4 q4g128 + 3 W4A8 dq8ca_q4gsw + 1 FP16+BUFFER)." \
-            artifacts/et-vk-probe.apk artifacts/et-vk-probe-v0.3.0.sha256
+            --title "ET-VK Probe v0.3.1 (13/13 Krea 2 TensorRef fixed)" \
+            --notes "Built by GitHub Actions from autoresearch/executorch-gpu. Separate package com.at2i.etprobe v0.3.1 (versionCode 4), non-root, offline, 16KB page aligned, v2/v3 signed. Contains 13 Vulkan test cases (7 FP32 + 2 INT4 q4g128 + 3 W4A8 dq8ca_q4gsw + 1 FP16+BUFFER) with Krea 2 constant-folded TensorRef fix verified 13/13 on Linux v1.7.0 Vulkan runtime." \
+            artifacts/et-vk-probe-v0.3.1.apk artifacts/et-vk-probe-v0.3.1.sha256

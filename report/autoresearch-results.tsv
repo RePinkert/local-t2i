@@ -15,3 +15,4 @@ goal5	1000.00	12/12	1.0000	0	1.681	keep	Pareto w4a8_g128: MOSS 57.49dB/cos 0.999
 goal5	1000.00	4/4	1.0000	0	374.860	keep	real-width W4A8 .ptd: MOSS 60.77MB/L (FHD s7904 arena 189.18MB), Krea2 314.04MB/L
 goal6	1000.00	34/34	1.0000	0	0.000	keep	BUFFER/TEXTURE_3D/small_tex/adreno_4096/force_fp16/dyn_seq/VAE-tile/2-block MOSS all 1.0
 goal7	1000.00	4/4	1.0000	0	2.581	keep	rank-64 LoRA runtime bypass (fp32/int4/w4a8/dyn-strength) all 1.0 single partition, ptn_int4 0.487MB
+vk_tref	1000.00	7/7	1.0000	0	16.561	keep	fold const scalar affine ops and conv3d weight slices into TensorRef buffers; Linux v1.7.0 Vulkan probe 13/13 ok (VmHWM 223552 kB)

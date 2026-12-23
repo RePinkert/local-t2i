@@ -80,43 +80,40 @@
 - **ExecuTorch Native `.ptn`**：FP32 通过 `4/7`（失败 3 项均为上游 1.6.0 `replace_copy_with_alias.py` 产 0-stride 视图导致自身 `graph_serialize.py` 拒收）；**INT4 `moss_dit_block` `.ptn` 首跑通过（`0.487 MB`）**。
 - **GGUF 直连 API**：`executorch.extension.llm.export.gguf` 已确认暴露 `ExportableGGUFTensor`、`GGML_Q4_K`、`GGML_Q5_K`、`GGML_Q6_K`、`dequantize_gguf` 与 `iter_gguf`，后续可直接评估把现有 `MOSS-Image-SFT-Q4_K.gguf` 转入 `.ptn` 避免下载 27 GB BF16。
 
-## 5. 探针 APK v0.3.0 与后续真机验证清单
+## 5. 探针 APK v0.3.1 与后续真机验证清单
 
-- 产物：`artifacts/et-vk-probe.apk`（`47032039` bytes / 44.85 MiB，不进版本库）。
-- SHA-256：`dbf11335acedf76b0ad8f48cbeb7074af9574aae96982179e46a5b4fe19d7b3a`。
-- 包名：`com.at2i.etprobe` `0.3.0`（versionCode 3），免 root、离线、16 KB 页对齐（`ZIPALIGN_16K_OK`）、v3 签名通过。
-- 内置 **13 个 100% Vulkan 测试用例**：7 个 FP32 + 2 个 INT4（`q4gsw`）+ **3 个 W4A8（`dq8ca_q4gsw`）** + **1 个 `FP16 + BUFFER`**。
-- 发布通道：因当前插件代理访问 `uploads.github.com` 报 `HTTP 401`，已准备 `.github/workflows/et-vk-probe.yml`（`workflow_dispatch` + `GITHUB_TOKEN` 构建并发布 `et-vk-probe-v0.3.0`；合入 `main` 后即可在 GitHub Actions 页面一键出包）。
-- **下次有手机时必查 4 项**：(1) `1.6.0 .pte` 在 `1.7.0 libexecutorch.so` 的加载与运行兼容性（MOSS 8/8 已在 Linux `v1.7.0` 提前通过，Krea 2 5/5 提前暴露 `TensorRef` 初始化故障，见第 6 节）；(2) **天玑 9400+（Immortalis-G925）** 与 **骁龙 8+ Gen 1（Adreno 730）** 的 `q4gsw` vs `dq8ca_q4gsw` 延迟与 `mae`；(3) `FP16+BUFFER` 相比默认 `TEXTURE_3D` 的稳定性差异；(4) `vm_hwm_kb` 与真机 VRAM 驱动分配余量。
+- 包名：`com.at2i.etprobe` `0.3.1`（versionCode 4），免 root、离线、16 KB 页对齐（`zipalign -c -P 16 4`）、v2/v3 签名。
+- 内置 **13 个 100% Vulkan 测试用例**：7 个 FP32 + 2 个 INT4（`q4gsw`）+ **3 个 W4A8（`dq8ca_q4gsw`）** + **1 个 `FP16 + BUFFER`**（已包含 Krea 2 常量折叠 `TensorRef` 修复，Linux `v1.7.0` 实测 `13/13 ok`）。
+- 发布通道：`.github/workflows/et-vk-probe.yml` 已启用 `autoresearch/executorch-gpu` `push` 触发，自动构建并发布 prerelease `et-vk-probe-v0.3.1`（`et-vk-probe-v0.3.1.apk` + `.sha256`）。
+- **真机验证项**：(1) `1.6.0 .pte` 在 `1.7.0 libexecutorch.so` 的加载与运行兼容性（Linux `v1.7.0` 已验证 **13/13 ok**）；(2) **骁龙 8+ Gen 1（Adreno 730）** 与 **天玑 9400+（Immortalis-G925）** 的 `q4gsw` vs `dq8ca_q4gsw` 延迟与 `mae`；(3) `FP16+BUFFER` 相比默认 `TEXTURE_3D` 的稳定性差异；(4) `vm_hwm_kb` 与真机 VRAM 驱动分配余量。
 
 ## 6. Linux / Colab Vulkan 运行时（`v1.7.0`）与跨版本实测
 
-- **新增工具链（仅位于 `research/executorch/`，不触碰 `main`）**：
-  - `setup_vk_runtime.sh`：一键安装 Vulkan 依赖、按需拉取 LunarG SDK `1.4.341.1` `glslc`、浅克隆 `pytorch/executorch` `v1.7.0`、编译并安装 Vulkan 运行时与 `vk_probe_runner`（默认开启 `EXECUTORCH_ENABLE_LOGGING=ON`）。
+- **新增工具链（仅位于 `research/executorch/` 与 `.github/workflows/`，不触碰 `main`）**：
+  - `setup_vk_runtime.sh`：安装 Vulkan 依赖、按需拉取 LunarG SDK `1.4.341.1` `glslc`、浅克隆 `pytorch/executorch` `v1.7.0`（目录固定名 `executorch`）、开启 `EXECUTORCH_ENABLE_LOGGING=ON`，打包自包含 `libexecutorch_vulkan_shared_runtime.so`（`RUNPATH=$ORIGIN`）。
   - `vk_runtime/CMakeLists.txt` 与 `vk_runtime/vk_probe_runner.cpp`：复用 `MainActivity.java` 的 `manifest.json` 契约，以 `Module::LoadMode::Mmap` 加载 `.pte`，输出 `vulkan_backend_registered`、`vulkan_backend_available`、`load_ms`、`first_ms`、`warm_avg_ms`、`mae` 与 `VmHWM`。
-  - `run_vk_probe.py`：调用 `build_probe_apk.export_probe_assets` 导出 13 个 `1.6.0 .pte` 用例，支持 `--icd auto|nvidia|lavapipe` 并输出报告 `artifacts/et_vk_probe_linux_report.json`。
-  - `colab_vk_runtime.ipynb`：Colab 一键运行 Notebook（含 NVIDIA Vulkan ICD 补齐、无硬件 GPU 时自动切 Lavapipe、结果 JSON 下载）。
-- **构建踩坑记录**：(1) Ubuntu apt 的 `glslc`（shaderc `2023.8`）缺少 `GL_EXT_integer_dot_product`，必须用 LunarG SDK `1.4.341.1` 的 `glslc` 并显式传 `-DGLSLC_PATH`（避免 CMake 优先缓存系统 `/bin/glslc`）；(2) ExecuTorch 源码目录名必须为 `executorch`；(3) 即使 `EXECUTORCH_BUILD_XNNPACK=OFF`，仍需初始化 `FP16 / FXdiv / cpuinfo / pthreadpool` 子模块；(4) `vulkan_backend` 与 `portable_ops_lib` 已自带 whole-archive 链接选项，下游不可再包 `$<LINK_LIBRARY:WHOLE_ARCHIVE,...>`。
-- **实测结果（`executorch==1.6.0` `.pte` -> `v1.7.0` Linux Vulkan 运行时，Lavapipe `llvmpipe` Mesa `25.2.8` / Vulkan `1.4.318`，`vulkan_backend_registered=true`，`vulkan_backend_available=true`，峰值 `VmHWM=218768 kB`）**：
+  - `.github/workflows/et-vk-runtime-linux.yml`：在 `ubuntu-22.04` 预编译并发布 `et-vk-linux-v1.7.0`（`vk-probe-linux-v1.7.0-x86_64.tar.gz` + `probe-assets-1.6.0.tar.gz` + `et_vk_probe_ci_lavapipe.json`）。
+  - `colab_vk_runtime.ipynb`：免编译 3 cell 版，直接拉取 Release 包约 30 秒出表并下载 JSON（避免 Colab 编译/重导出断连）。
+- **修复前基线（三端复现 8/13）**：devbox（`VmHWM=218768 kB`）、CI `ubuntu-22.04`（`VmHWM=226632 kB`）与 Colab Lavapipe（`VmHWM=194256 kB`）均复现 MOSS `8/8 ok`、Krea 2 `0/5 err`：
+  - 4 个 Krea 2 DiT / TextFusion 用例报 `prepack_standard at Staging.cpp:243: (graph.val_is_tref(tensor_data)) is false!`（`Krea2RMSNorm` 传了 `self.weight + 1.0` 动态张量进 `et_vk.rms_norm.default`，而 `RmsNorm.cpp:56` 要求静态 `TensorRef`）。
+  - `krea2_vae_block` 报 `toTensorRef at Value.h:262: (isTensorRef()) is false!`（`_fold_t1_conv3d_graph` 传了运行时 `aten.select.int(weight, 2, kt - 1)` 进 `conv2d`）。
+- **修复方案（`experiment.py`，通用无模型名分支）**：新增 `_get_const_tensor` 与 `_try_fold_const_scalar_op` 将浮点常量 `add/sub/mul` 标量预计算为 buffer；在 `_fold_t1_conv3d_graph` 中将常量 `conv3d` 权重提前切片为 4D buffer。`eval_harness.py` 维持 `1000.0`（`7/7`、`vk_node_ratio=1.0000`、`heavy_fb=0`），总 `.pte` 由 `17.832 MB` 降至 `16.561 MB`（`krea2_vae_block` `1.952 -> 0.640 MB`）。
+- **修复后实测（`executorch==1.6.0` `.pte` -> `v1.7.0` Linux Vulkan 运行时，Lavapipe `1.4.318`，`vulkan_backend_registered=true`，`available=true`，峰值 `VmHWM=223552 kB`，13/13 ok）**：
 
 | 用例 | `.pte` (KB) | `load_ms` | `first_ms` | `warm_avg_ms` | `mae` | 状态 |
-| --- | --- | --- | --- | --- | --- | --- |
-| `moss_dit_block` | 3351.0 | 834.8 | 2165.3 | 29.3 | `9.341e-09` | ok |
-| `moss_rope_time` | 2069.0 | 335.9 | 2068.0 | 7.4 | `1.959e-08` | ok |
-| `moss_te_hybrid` | 4254.6 | 292.3 | 2946.2 | 38.1 | `5.725e-08` | ok |
-| `moss_vae_block` | 809.2 | 590.8 | 1363.6 | 51.0 | `2.718e-07` | ok |
-| `moss_dit_block_q4g128` | 465.6 | 118.0 | 162.0 | 23.2 | `1.045e-08` | ok |
-| `moss_dit_block_w4a8_g128` | 495.8 | 168.7 | 355.4 | 23.2 | `1.126e-04` | ok |
-| `moss_dit_block_fp16_buf` | 1686.6 | 1032.3 | 3004.5 | 33.8 | `2.378e-04` | ok |
-| `moss_te_hybrid_w4a8_g128` | 629.0 | 51.2 | 889.4 | 26.6 | `1.590e-03` | ok |
-| `krea2_dit_block` | 4001.1 | 2.6 | - | - | - | err (`Staging.cpp:243`) |
-| `krea2_text_fusion` | 1823.3 | 1.3 | - | - | - | err (`Staging.cpp:243`) |
-| `krea2_vae_block` | 1952.0 | 0.7 | - | - | - | err (`Value.h:262`) |
-| `krea2_dit_block_q4g128` | 560.4 | 1.1 | - | - | - | err (`Staging.cpp:243`) |
-| `krea2_dit_block_w4a8_g128` | 597.0 | 1.2 | - | - | - | err (`Staging.cpp:243`) |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `moss_dit_block` | 3351.0 | 270.9 | 113.1 | 27.9 | `9.341e-09` | ok |
+| `moss_rope_time` | 2069.0 | 266.7 | 69.0 | 6.2 | `1.959e-08` | ok |
+| `moss_te_hybrid` | 4254.6 | 253.9 | 114.6 | 38.3 | `5.725e-08` | ok |
+| `moss_vae_block` | 809.2 | 140.5 | 122.0 | 52.5 | `2.718e-07` | ok |
+| `krea2_dit_block` | 3999.3 | 36.1 | 376.1 | 41.9 | `1.640e-07` | ok |
+| `krea2_text_fusion` | 1819.8 | 251.6 | 2538.7 | 76.9 | `6.822e-08` | ok |
+| `krea2_vae_block` | 655.2 | 21.6 | 151.4 | 38.4 | `1.244e-07` | ok |
+| `moss_dit_block_q4g128` | 465.6 | 51.6 | 38.7 | 28.5 | `1.045e-08` | ok |
+| `moss_dit_block_w4a8_g128` | 495.8 | 53.5 | 45.1 | 32.7 | `1.126e-04` | ok |
+| `moss_dit_block_fp16_buf` | 1686.6 | 422.7 | 141.7 | 43.4 | `2.378e-04` | ok |
+| `moss_te_hybrid_w4a8_g128` | 629.0 | 71.5 | 53.6 | 32.9 | `1.590e-03` | ok |
+| `krea2_dit_block_q4g128` | 558.5 | 24.6 | 42.1 | 42.7 | `1.639e-07` | ok |
+| `krea2_dit_block_w4a8_g128` | 595.1 | 27.0 | 92.1 | 45.3 | `4.878e-03` | ok |
 
-- **提前暴露的真 bug（此前纯导出打分 `1000.0` 未覆盖 C++ delegate 初始化）**：
-  - 4 个 Krea 2 DiT / TextFusion 用例全部报 `prepack_standard at Staging.cpp:243: (graph.val_is_tref(tensor_data)) is false!`。直接原因是 `Krea2RMSNorm` 在 `models.py` 中传了动态计算的 `weight=self.weight + 1.0` 进入 `et_vk.rms_norm.default`（而非静态常量 `TensorRef`）。
-  - `krea2_vae_block` 报 `toTensorRef at Value.h:262: (isTensorRef()) is false!`，需进一步核查 `experiment.py` 中 `Conv3d -> Conv2d` 折叠后传给卷积/GroupNorm 的权重张量是否为常量引用。
-  - 上述问题在 Android 真机同样会直接 `load_forward` 失败；后续在 `experiment.py` 修复（常量折叠或拆出逐元素乘）后，直接复用 `run_vk_probe.py` 回归即可，不必等真机。
-- **边界声明**：本机 Lavapipe（CPU 仿真 Vulkan）仅用于验证 schema、delegate 初始化与参考数值误差；延迟、FP16 驱动坑、`BUFFER` vs `TEXTURE_3D` 稳定性与统一内存 `VmHWM` 仍待 Colab GPU 或真机（Adreno 730 / Immortalis-G925）验证。
+- **边界声明**：本机 Lavapipe（CPU 仿真 Vulkan）仅用于验证 schema、delegate 初始化与参考数值误差；真实着色器编译、FP16 驱动稳定性、延迟与统一内存 `VmHWM` 仍待骁龙 8+ Gen 1（Adreno 730）/ 天玑 9400+（Immortalis-G925）真机用 `et-vk-probe-v0.3.1.apk` 验证。

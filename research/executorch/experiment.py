@@ -70,6 +70,69 @@ def _has_t1_conv3d_pipeline(gm):
     return found_conv
 
 
+def _get_const_tensor(gm, node):
+    if not isinstance(node, torch.fx.Node) or node.op != "get_attr":
+        return None
+    cur = gm
+    for part in str(node.target).split("."):
+        if not hasattr(cur, part):
+            return None
+        cur = getattr(cur, part)
+    if isinstance(cur, torch.Tensor):
+        return cur
+    return None
+
+
+def _try_fold_const_scalar_op(gm, node, bname):
+    tgt = node.target
+    if tgt not in (
+        torch.ops.aten.add.Tensor,
+        torch.ops.aten.sub.Tensor,
+        torch.ops.aten.mul.Tensor,
+    ):
+        return None
+    if len(node.args) != 2:
+        return None
+    a, b = node.args[0], node.args[1]
+    if tgt == torch.ops.aten.add.Tensor and len(node.kwargs) > 0:
+        if any(k != "alpha" for k in node.kwargs):
+            return None
+    alpha = float(node.kwargs.get("alpha", 1)) if node.kwargs else 1.0
+    is_scalar_a = isinstance(a, (int, float)) and not isinstance(a, bool)
+    is_scalar_b = isinstance(b, (int, float)) and not isinstance(b, bool)
+    if is_scalar_b:
+        t = _get_const_tensor(gm, a)
+        if t is None or not t.is_floating_point():
+            return None
+        base = t.detach().clone()
+        s = float(b)
+        if tgt == torch.ops.aten.add.Tensor:
+            out = base + s * alpha
+        elif tgt == torch.ops.aten.sub.Tensor:
+            out = base - s * alpha
+        else:
+            out = base * s
+    elif is_scalar_a:
+        t = _get_const_tensor(gm, b)
+        if t is None or not t.is_floating_point():
+            return None
+        base = t.detach().clone()
+        s = float(a)
+        if tgt == torch.ops.aten.add.Tensor:
+            out = s + base * alpha
+        elif tgt == torch.ops.aten.sub.Tensor:
+            out = s - base * alpha
+        else:
+            out = s * base
+    else:
+        return None
+    val = node.meta.get("val")
+    if val is not None and isinstance(val, torch.Tensor) and out.dtype != val.dtype:
+        out = out.to(val.dtype)
+    _register_buf(gm, bname, out.contiguous())
+    return bname
+
+
 def _fold_t1_conv3d_graph(gm):
     if not _has_t1_conv3d_pipeline(gm):
         return False
@@ -97,6 +160,7 @@ def _fold_t1_conv3d_graph(gm):
         if node.op == "call_function" and node.target == torch.ops.aten.pad.default and _is_causal_t1_pad(node):
             node.replace_all_uses_with(node.args[0])
             gm.graph.erase_node(node)
+    w_counter = 0
     for node in list(gm.graph.nodes):
         if node.op == "call_function" and node.target == torch.ops.aten.conv3d.default:
             inp, weight = node.args[0], node.args[1]
@@ -106,8 +170,16 @@ def _fold_t1_conv3d_graph(gm):
             dilation = list(node.args[5]) if len(node.args) > 5 else [1, 1, 1]
             groups = int(node.args[6]) if len(node.args) > 6 else 1
             kt = int(weight.meta["val"].shape[2])
+            w_const = _get_const_tensor(gm, weight)
             with gm.graph.inserting_before(node):
-                w_sel = gm.graph.call_function(torch.ops.aten.select.int, (weight, 2, kt - 1))
+                if w_const is not None:
+                    wname = f"_et_c2dw_{w_counter}"
+                    w_counter += 1
+                    w4 = w_const.detach().select(2, kt - 1).clone().contiguous()
+                    _register_buf(gm, wname, w4)
+                    w_sel = gm.graph.get_attr(wname)
+                else:
+                    w_sel = gm.graph.call_function(torch.ops.aten.select.int, (weight, 2, kt - 1))
                 y4 = gm.graph.call_function(
                     torch.ops.aten.conv2d.default,
                     (inp, w_sel, bias, stride[1:], padding[1:], dilation[1:], groups),
@@ -155,6 +227,15 @@ def rewrite_aten_gm(gm):
         if "double" in tstr:
             with gm.graph.inserting_before(node):
                 rep = gm.graph.call_function(torch.ops.aten._to_copy.default, (node.args[0],), {"dtype": torch.float32})
+            node.replace_all_uses_with(rep)
+            gm.graph.erase_node(node)
+            changed = True
+            continue
+        folded_name = _try_fold_const_scalar_op(gm, node, f"_et_cf_{counter}")
+        if folded_name is not None:
+            counter += 1
+            with gm.graph.inserting_before(node):
+                rep = gm.graph.get_attr(folded_name)
             node.replace_all_uses_with(rep)
             gm.graph.erase_node(node)
             changed = True
