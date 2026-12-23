@@ -91,7 +91,7 @@ def _fold_t1_conv3d_graph(gm):
                 with gm.graph.inserting_after(node):
                     sq = gm.graph.call_function(torch.ops.aten.squeeze.dim, (node, 2))
                 for user in list(node.users.keys()):
-                    if user is not sq:
+                    if user is not sq and not (user.op == "call_module" and "guard" in str(user.target)):
                         user.replace_input_with(node, sq)
     for node in list(gm.graph.nodes):
         if node.op == "call_function" and node.target == torch.ops.aten.pad.default and _is_causal_t1_pad(node):

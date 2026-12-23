@@ -4,3 +4,4 @@ a9d1da1	50.00	0/7	0.0000	6	0.000	crash	ExportPass add.Scalar meta error and asse
 fb4e9ea	535.33	5/7	0.5258	7	12.140	discard	fp64 args missed and rms_norm FakeTensor eps crashed FusePatternsPass
 a2b02f2	813.38	7/7	0.8459	5	17.829	keep	fused et_vk.rms_norm and full fp64 downcast (moss_rope_time and krea2_text_fusion 1.0)
 d019be8	924.21	7/7	0.8730	1	17.836	keep	cumsum-to-tril, 5D RoPE cat-to-4D, partial Conv3d-to-Conv2d (6/7 modules at 1.0)
+1ead391	1000.00	7/7	1.0000	0	17.832	keep	fold full T=1 causal Conv3d pipeline into 4D (7/7 single Vulkan partition, 0 fallback)
