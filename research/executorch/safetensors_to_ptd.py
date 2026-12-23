@@ -29,6 +29,8 @@ DTYPE_BYTES = {
 }
 
 KNOWN_PREFIXES = ("model.diffusion_model.", "diffusion_model.", "")
+BLOCK_MARKERS = (("moss", "layers."), ("krea2_comfy", "blocks."), ("krea2_diffusers", "transformer_blocks."))
+_HAD_CACHE = {}
 
 
 def _is_url(src):
@@ -89,11 +91,23 @@ def read_safetensors_header(src):
     return header, 8 + hdr_len
 
 
-def _detect_prefix(keys):
-    for pfx in KNOWN_PREFIXES:
-        if any(k.startswith(f"{pfx}layers.0.") for k in keys):
-            return pfx
-    return ""
+def _detect_arch_and_prefix(keys):
+    if any("lora_down" in k or "lora_up" in k or "lora_A" in k or "lora_B" in k for k in keys):
+        for pfx in KNOWN_PREFIXES:
+            if any(k.startswith(f"{pfx}layers.") for k in keys):
+                return "lora", pfx
+        if any(k.startswith("lora_unet_") for k in keys):
+            return "lora", "lora_unet_"
+        return "lora", ""
+    for arch, marker in BLOCK_MARKERS:
+        for pfx in KNOWN_PREFIXES:
+            if any(k.startswith(f"{pfx}{marker}0.") for k in keys):
+                return arch, pfx
+    for arch, marker in BLOCK_MARKERS:
+        for pfx in KNOWN_PREFIXES:
+            if any(k.startswith(f"{pfx}{marker}") for k in keys):
+                return arch, pfx
+    return "unknown", ""
 
 
 def _parse_json_str(val):
@@ -115,24 +129,70 @@ def _decode_u8_json(src, info, data_base):
     return _parse_json_str(raw.decode("utf-8", errors="replace"))
 
 
+def _build_regular_hadamard(size):
+    import torch
+
+    if size in _HAD_CACHE:
+        return _HAD_CACHE[size]
+    if size < 4 or (size & (size - 1)) != 0 or math.log(size, 4) % 1 != 0:
+        raise ValueError(f"Regular Hadamard group size must be a power of 4, got {size}")
+    h4 = torch.tensor(
+        [[1, 1, 1, -1], [1, 1, -1, 1], [1, -1, 1, 1], [-1, 1, 1, 1]],
+        dtype=torch.float32,
+    )
+    h = h4
+    cur = 4
+    while cur < size:
+        h = torch.kron(h, h4)
+        cur *= 4
+    h_norm = h / math.sqrt(float(size))
+    _HAD_CACHE[size] = h_norm
+    return h_norm
+
+
+def _inverse_convrot(weight, group_size):
+    import torch
+
+    out_f, in_f = weight.shape
+    if in_f % group_size != 0:
+        raise ValueError(f"in_features {in_f} not divisible by convrot_groupsize {group_size}")
+    h = _build_regular_hadamard(group_size)
+    n_groups = in_f // group_size
+    w_rot = weight.float().reshape(out_f, n_groups, group_size)
+    return torch.matmul(w_rot, h).reshape(out_f, in_f).contiguous()
+
+
 def inspect_quant_metadata(src, header, data_base):
     meta = header.get("__metadata__") or {}
     qmeta = _parse_json_str(meta.get("_quantization_metadata"))
     tensor_keys = [k for k in header if k != "__metadata__"]
-    prefix = _detect_prefix(tensor_keys)
+    arch, prefix = _detect_arch_and_prefix(tensor_keys)
+    marker = next((m for a, m in BLOCK_MARKERS if a == arch), "layers.")
     dtype_counts = {}
     layer_ids = set()
     comfy_quant_keys = []
+    top_prefixes = {}
+    has_qdata = False
+    has_weight_scale = False
+    has_scale_2 = False
     for k in tensor_keys:
+        top = k.split(".")[0]
+        top_prefixes[top] = top_prefixes.get(top, 0) + 1
         dt = header[k]["dtype"]
         dtype_counts[dt] = dtype_counts.get(dt, 0) + 1
         if k.endswith(".comfy_quant"):
             comfy_quant_keys.append(k)
+        if k.endswith("._weight_qdata"):
+            has_qdata = True
+        if k.endswith(".weight_scale") or k.endswith("._weight_scale"):
+            has_weight_scale = True
+        if k.endswith(".weight_scale_2"):
+            has_scale_2 = True
         rel = k[len(prefix) :] if prefix and k.startswith(prefix) else k
-        if rel.startswith("layers."):
-            parts = rel.split(".")
-            if len(parts) > 1 and parts[1].isdigit():
-                layer_ids.add(int(parts[1]))
+        if rel.startswith(marker):
+            parts = rel[len(marker) :].split(".")
+            if parts and parts[0].isdigit():
+                layer_ids.add(int(parts[0]))
 
     quant_format = None
     convrot = False
@@ -168,18 +228,53 @@ def inspect_quant_metadata(src, header, data_base):
                 convrot = True
                 convrot_groupsize = val.get("convrot_groupsize", convrot_groupsize)
 
-    if quant_format is None and dtype_counts.get("F8_E4M3", 0) > 0:
-        quant_format = "float8_e4m3fn"
+    torchao_types = sorted({
+        obj["_type"]
+        for v in meta.values()
+        for obj in [_parse_json_str(v)]
+        if isinstance(obj, dict) and obj.get("_type") in ("Int8Tensor", "Float8Tensor")
+    })
+    if quant_format is None:
+        if has_scale_2:
+            quant_format = "nvfp4"
+        elif dtype_counts.get("F8_E4M3", 0) > 0 and dtype_counts.get("U8", 0) > 0 and has_weight_scale:
+            quant_format = "mxfp8"
+        elif dtype_counts.get("F8_E4M3", 0) > 0:
+            quant_format = "float8_e4m3fn" if has_weight_scale else "float8_e4m3fn_unscaled"
+        elif torchao_types:
+            quant_format = f"torchao_{torchao_types[0]}"
+
+    qkv_layout = "unknown"
+    if arch == "moss":
+        if f"{prefix}layers.0.proj.qkv.weight" in header:
+            qkv_layout = "fused"
+        elif f"{prefix}layers.0.proj.q.weight" in header or f"{prefix}layers.0.proj.q._weight_qdata" in header:
+            qkv_layout = "separate"
+
+    is_aio = "vae" in top_prefixes and ("text_encoders" in top_prefixes or "text_encoder" in top_prefixes)
+    unmarked_convrot_risk = bool(
+        "torchao_Int8Tensor" == quant_format
+        and not convrot
+        and "convrot" in src.lower()
+    )
 
     sample_layer0 = {}
-    l0_pfx = f"{prefix}layers.0."
+    l0_pfx = f"{prefix}{marker}0."
     for k in sorted(tensor_keys):
         if k.startswith(l0_pfx):
             sample_layer0[k] = {"dtype": header[k]["dtype"], "shape": header[k]["shape"]}
 
     return {
         "source": src,
+        "arch": arch,
         "prefix": prefix,
+        "qkv_layout": qkv_layout,
+        "is_aio": is_aio,
+        "top_prefixes": top_prefixes,
+        "has_torchao_qdata": has_qdata,
+        "torchao_types": torchao_types,
+        "has_weight_scale": has_weight_scale,
+        "unmarked_convrot_risk": unmarked_convrot_risk,
         "tensor_count": len(tensor_keys),
         "layer_count": len(layer_ids),
         "dtype_counts": dtype_counts,
@@ -256,29 +351,62 @@ def _tensor_stats(t):
     }
 
 
-def _check_convrot_rejected(meta, allow_convrot):
-    if meta.get("convrot") and not allow_convrot:
-        gs = meta.get("convrot_groupsize")
-        raise ValueError(
-            f"Unsupported quantization format: {meta.get('quant_format')} "
-            f"(convrot=true, convrot_groupsize={gs}). Inverse group rotation "
-            f"must be applied before dequantizing weights."
-        )
-
-
-def _load_dequant_weight(src, header, data_base, base_key, allow_convrot=False):
-    import torch
-
-    wkey = f"{base_key}.weight"
-    skey = f"{base_key}.weight_scale"
+def _layer_quant_cfg(src, header, data_base, meta, base_key):
     qkey = f"{base_key}.comfy_quant"
     if qkey in header:
         qcfg = _decode_u8_json(src, header[qkey], data_base)
-        if isinstance(qcfg, dict) and qcfg.get("convrot") and not allow_convrot:
-            raise ValueError(
-                f"Unsupported layer quantization at {qkey}: {qcfg}. "
-                f"Inverse group rotation required."
-            )
+        if isinstance(qcfg, dict):
+            return qcfg
+    qmeta = _parse_json_str(meta.get("raw_quantization_metadata"))
+    if isinstance(qmeta, dict) and isinstance(qmeta.get("layers"), dict):
+        if base_key in qmeta["layers"] and isinstance(qmeta["layers"][base_key], dict):
+            return qmeta["layers"][base_key]
+    return None
+
+
+def _check_convrot_policy(meta, decode_convrot, allow_convrot):
+    if meta.get("convrot") and not (decode_convrot or allow_convrot):
+        gs = meta.get("convrot_groupsize")
+        raise ValueError(
+            f"Unsupported quantization format: {meta.get('quant_format')} "
+            f"(convrot=true, convrot_groupsize={gs}). Pass --decode-convrot to apply "
+            f"exact regular-Hadamard inverse rotation before dequantizing weights."
+        )
+
+
+def _load_dequant_weight(
+    src,
+    header,
+    data_base,
+    meta,
+    base_key,
+    decode_convrot=False,
+    convrot_groupsize_override=None,
+    allow_convrot=False,
+):
+    wkey = f"{base_key}.weight"
+    skey = f"{base_key}.weight_scale"
+    zkey = None
+    is_torchao = False
+    if wkey not in header and f"{base_key}._weight_qdata" in header:
+        wkey = f"{base_key}._weight_qdata"
+        skey = f"{base_key}._weight_scale"
+        if f"{base_key}._weight_zero_point" in header:
+            zkey = f"{base_key}._weight_zero_point"
+        is_torchao = True
+
+    lcfg = _layer_quant_cfg(src, header, data_base, meta, base_key)
+    use_convrot = bool(lcfg.get("convrot")) if isinstance(lcfg, dict) else False
+    gs = lcfg.get("convrot_groupsize") if isinstance(lcfg, dict) else None
+    if convrot_groupsize_override is not None:
+        use_convrot = True
+        gs = int(convrot_groupsize_override)
+    if use_convrot and not (decode_convrot or allow_convrot):
+        raise ValueError(
+            f"Unsupported layer quantization at {base_key}: convrot=true, convrot_groupsize={gs}. "
+            f"Pass --decode-convrot to apply inverse rotation."
+        )
+
     info = header[wkey]
     raw_dtype = info["dtype"]
     w = fetch_tensor(src, header, data_base, wkey)
@@ -288,49 +416,143 @@ def _load_dequant_weight(src, header, data_base, base_key, allow_convrot=False):
             raise ValueError(f"Missing weight_scale tensor for quantized weight {wkey}")
         sc = fetch_tensor(src, header, data_base, skey).float()
         w_out = w.float() * sc
-        scale_info = {"dtype": header[skey]["dtype"], "shape": header[skey]["shape"], "val_mean": float(sc.mean().item())}
+        scale_info = {
+            "dtype": header[skey]["dtype"],
+            "shape": header[skey]["shape"],
+            "val_mean": float(sc.mean().item()),
+        }
     elif raw_dtype == "I8":
-        if not allow_convrot:
+        if not (decode_convrot or allow_convrot or is_torchao):
             raise ValueError(f"Unsupported I8 weight at {wkey} without dequantization rule")
         if skey not in header:
             raise ValueError(f"Missing weight_scale tensor for I8 weight {wkey}")
         sc = fetch_tensor(src, header, data_base, skey).float()
-        w_out = w.float() * sc
-        scale_info = {"dtype": header[skey]["dtype"], "shape": header[skey]["shape"], "val_mean": float(sc.mean().item())}
+        wf = w.float()
+        if zkey is not None:
+            zp = fetch_tensor(src, header, data_base, zkey).float()
+            wf = wf - zp
+        w_out = wf * sc
+        scale_info = {
+            "dtype": header[skey]["dtype"],
+            "shape": header[skey]["shape"],
+            "val_mean": float(sc.mean().item()),
+            "torchao": is_torchao,
+            "has_zero_point": zkey is not None,
+        }
     else:
         w_out = w.float()
-    return w_out.contiguous(), {"raw_dtype": raw_dtype, "scale": scale_info}
+
+    inv_rotated = False
+    if use_convrot and decode_convrot:
+        w_out = _inverse_convrot(w_out, int(gs or 256))
+        inv_rotated = True
+
+    return w_out.contiguous(), {
+        "raw_dtype": raw_dtype,
+        "wkey": wkey,
+        "scale": scale_info,
+        "convrot_flag": bool(lcfg.get("convrot")) if isinstance(lcfg, dict) else False,
+        "convrot_groupsize": gs,
+        "inverse_rotated": inv_rotated,
+    }
 
 
-def load_moss_layer(src, layer_idx, allow_convrot=False):
+def _has_weight_or_qdata(header, base_key):
+    return f"{base_key}.weight" in header or f"{base_key}._weight_qdata" in header
+
+
+def load_moss_layer(
+    src,
+    layer_idx,
+    decode_convrot=False,
+    convrot_groupsize_override=None,
+    allow_convrot=False,
+    allow_unmarked_int8=False,
+):
     header, data_base = read_safetensors_header(src)
     meta = inspect_quant_metadata(src, header, data_base)
-    _check_convrot_rejected(meta, allow_convrot)
+    if meta["arch"] != "moss":
+        raise ValueError(f"Expected MOSS layers.* layout, got arch={meta['arch']} in {src}")
+    if meta.get("unmarked_convrot_risk") and not (decode_convrot and convrot_groupsize_override is not None) and not allow_unmarked_int8:
+        raise ValueError(
+            "Filename suggests ConvRot INT8 but safetensors metadata omits convrot flag. "
+            "Pass --decode-convrot --convrot-groupsize 256 (if rotated) or --allow-unmarked-int8 (if unrotated)."
+        )
+    if convrot_groupsize_override is None:
+        _check_convrot_policy(meta, decode_convrot, allow_convrot)
+
     pfx = meta["prefix"]
     lpfx = f"{pfx}layers.{layer_idx}"
-    required = ("norm1", "norm2", "q_norm", "k_norm", "proj.qkv", "proj.o", "proj.ffn_up_gate", "proj.ffn_down")
-    for name in required:
-        if f"{lpfx}.{name}.weight" not in header:
-            raise KeyError(f"Missing tensor {lpfx}.{name}.weight in {src}")
+    common_req = ("norm1", "norm2", "q_norm", "k_norm", "proj.o", "proj.ffn_up_gate", "proj.ffn_down")
+    for name in common_req:
+        if not _has_weight_or_qdata(header, f"{lpfx}.{name}"):
+            raise KeyError(f"Missing tensor {lpfx}.{name}.weight/_weight_qdata in {src}")
+
+    fused_qkv = _has_weight_or_qdata(header, f"{lpfx}.proj.qkv")
+    sep_qkv = all(_has_weight_or_qdata(header, f"{lpfx}.proj.{p}") for p in ("q", "k", "v"))
+    if not fused_qkv and not sep_qkv:
+        raise KeyError(f"Missing both fused proj.qkv and separate proj.q/k/v at {lpfx} in {src}")
 
     state = {}
     tensor_meta = {}
     for name in ("norm1", "norm2", "q_norm", "k_norm"):
-        t, tm = _load_dequant_weight(src, header, data_base, f"{lpfx}.{name}", allow_convrot=allow_convrot)
+        t, tm = _load_dequant_weight(
+            src,
+            header,
+            data_base,
+            meta,
+            f"{lpfx}.{name}",
+            decode_convrot=decode_convrot,
+            convrot_groupsize_override=None,
+            allow_convrot=allow_convrot,
+        )
         state[f"{name}.weight"] = t
         tensor_meta[name] = tm
 
-    qkv, tm_qkv = _load_dequant_weight(src, header, data_base, f"{lpfx}.proj.qkv", allow_convrot=allow_convrot)
-    if qkv.shape[0] % 3 != 0:
-        raise ValueError(f"Expected qkv rows divisible by 3, got {list(qkv.shape)}")
-    q, k, v = qkv.chunk(3, dim=0)
-    state["proj.q.weight"] = q.contiguous()
-    state["proj.k.weight"] = k.contiguous()
-    state["proj.v.weight"] = v.contiguous()
-    tensor_meta["proj.qkv"] = tm_qkv
+    if fused_qkv:
+        qkv, tm_qkv = _load_dequant_weight(
+            src,
+            header,
+            data_base,
+            meta,
+            f"{lpfx}.proj.qkv",
+            decode_convrot=decode_convrot,
+            convrot_groupsize_override=convrot_groupsize_override,
+            allow_convrot=allow_convrot,
+        )
+        if qkv.shape[0] % 3 != 0:
+            raise ValueError(f"Expected qkv rows divisible by 3, got {list(qkv.shape)}")
+        q, k, v = qkv.chunk(3, dim=0)
+        state["proj.q.weight"] = q.contiguous()
+        state["proj.k.weight"] = k.contiguous()
+        state["proj.v.weight"] = v.contiguous()
+        tensor_meta["proj.qkv"] = tm_qkv
+    else:
+        for p in ("q", "k", "v"):
+            t, tm = _load_dequant_weight(
+                src,
+                header,
+                data_base,
+                meta,
+                f"{lpfx}.proj.{p}",
+                decode_convrot=decode_convrot,
+                convrot_groupsize_override=convrot_groupsize_override,
+                allow_convrot=allow_convrot,
+            )
+            state[f"proj.{p}.weight"] = t
+            tensor_meta[f"proj.{p}"] = tm
 
     for name in ("proj.o", "proj.ffn_up_gate", "proj.ffn_down"):
-        t, tm = _load_dequant_weight(src, header, data_base, f"{lpfx}.{name}", allow_convrot=allow_convrot)
+        t, tm = _load_dequant_weight(
+            src,
+            header,
+            data_base,
+            meta,
+            f"{lpfx}.{name}",
+            decode_convrot=decode_convrot,
+            convrot_groupsize_override=convrot_groupsize_override,
+            allow_convrot=allow_convrot,
+        )
         state[f"{name}.weight"] = t
         tensor_meta[name] = tm
 
@@ -342,8 +564,12 @@ def load_moss_layer(src, layer_idx, allow_convrot=False):
         "meta": {
             "source": src,
             "prefix": pfx,
+            "qkv_layout": "fused" if fused_qkv else "separate",
+            "is_aio": meta["is_aio"],
             "quant_format": meta["quant_format"],
             "convrot": meta["convrot"],
+            "convrot_groupsize": meta["convrot_groupsize"],
+            "decode_convrot": decode_convrot,
             "tensor_meta": tensor_meta,
         },
     }
@@ -525,8 +751,6 @@ def _write_ptd_from_entries(entries, out_path, data_serializer, max_bytes):
 
 
 def _save_tensor_bin(path, t):
-    import numpy as np
-
     arr = t.detach().cpu().contiguous().float().numpy()
     arr.tofile(path)
     return {"file": path.name, "dtype": "float32", "shape": list(t.shape)}
@@ -551,7 +775,14 @@ def cmd_inspect(args):
 def cmd_fetch_layer(args):
     import torch
 
-    payload = load_moss_layer(args.src, args.layer, allow_convrot=args.allow_convrot)
+    payload = load_moss_layer(
+        args.src,
+        args.layer,
+        decode_convrot=args.decode_convrot,
+        convrot_groupsize_override=args.convrot_groupsize,
+        allow_convrot=args.allow_convrot,
+        allow_unmarked_int8=args.allow_unmarked_int8,
+    )
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     torch.save(payload, out_path)
@@ -679,13 +910,14 @@ def cmd_export_hotswap(args):
         remapped_ptd_name = f"{sname}_remapped.ptd"
         remap_info = _write_ptd_from_entries(remapped_entries, out_dir / remapped_ptd_name, data_serializer, args.max_bytes)
 
-        cases.append({
-            "name": f"{sname}_naive_expect_fail",
-            "pte": pte_name,
-            "data_map": naive_ptd_name,
-            "inputs": in_specs,
-            "outputs": [s_out_spec["file"]],
-        })
+        if args.include_naive:
+            cases.append({
+                "name": f"{sname}_naive_expect_fail",
+                "pte": pte_name,
+                "data_map": naive_ptd_name,
+                "inputs": in_specs,
+                "outputs": [s_out_spec["file"]],
+            })
         cases.append({
             "name": f"{sname}_remapped_vs_own_ref",
             "pte": pte_name,
@@ -732,7 +964,10 @@ def main():
     p_fetch.add_argument("--src", required=True)
     p_fetch.add_argument("--layer", type=int, required=True)
     p_fetch.add_argument("--out", required=True)
+    p_fetch.add_argument("--decode-convrot", action="store_true")
+    p_fetch.add_argument("--convrot-groupsize", type=int, default=None)
     p_fetch.add_argument("--allow-convrot", action="store_true")
+    p_fetch.add_argument("--allow-unmarked-int8", action="store_true")
     p_fetch.set_defaults(func=cmd_fetch_layer)
 
     p_q = sub.add_parser("quant-eval")
@@ -751,6 +986,7 @@ def main():
     p_hs.add_argument("--seq", type=int, default=32)
     p_hs.add_argument("--seed", type=int, default=42)
     p_hs.add_argument("--max-bytes", type=int, default=256 * 1024 * 1024)
+    p_hs.add_argument("--include-naive", action="store_true")
     p_hs.set_defaults(func=cmd_export_hotswap)
 
     args = parser.parse_args()

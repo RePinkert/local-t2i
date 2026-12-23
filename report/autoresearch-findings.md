@@ -218,3 +218,34 @@
   - **定位 `w4a8_g128` 误差来源**：相同热替换流程下，`int4_wo_g128` 误差仅 `4.8e-05`（对比 `sft_l0` 与 eager 差异 6 位小数一致），而 `w4a8_g128` 在 Lavapipe 达 `0.671~1.109`（`3.1%~4.2%` 相对 `mean_abs`），证实来自 `linear_dq8ca_q4gsw` 动态 INT8 激活量化 kernel 舍入分叉（与第 8 节 SM8475 比 MT6991 粗 `194~35800` 倍同源）。真机需在双平台实测真实宽度 `w4a8_g128` vs `int4_wo_g128` 精度与延迟后再定默认方案。
 - **未验证边界**：(1) Civitai `V7.2` 直链尚未拉取（需 API Token）；(2) `int8_convrot`（`groupsize=256`）逆旋转加载与运行期激活旋转融合尚未实现；(3) 真实权重 `proj.qkv`（`q,k,v`）与 `ffn_up_gate`（`hidden,gate`）切分顺序待接入全 42 层端到端出图时对照官方 MOSS 参考校验；(4) 双平台真机尚未实测真实宽度 `dim=3072` 的 `.pte` + `.ptd` 延迟、误差与 VRAM。
 
+## 10. Hugging Face 社区生态 23 模型兼容性普查与 7 模型实测矩阵
+
+- **背景与镜像发现**：因 Civitai 直链返回 `401`，在 Hugging Face 普查了 **23 个**公开社区 `.safetensors` 文件（14 个 MOSS-Image 模型/LoRA + 9 个 Krea 2 模型），并在 **`hujuying/Moody_Moss_Image`** 找到免鉴权的 **`Moody-Moss-Mix-V7.2_00001__clean-int8_convrot.safetensors`**（`4.74 GiB`，Civitai `3007871` 同款 V7.2）。
+- **23 模型头部审计暴露的真实格式分化**：
+  - **MOSS 键前缀（3 类）**：`""`（Comfy-Org / Unsloth / Toxicdog / Hinablue R4）、`"model.diffusion_model."`（Moody V4.1/V7.2 / Hinablue R4A / Langzaigg AIO）、`"diffusion_model."`（Lodestones/Thedeoxen LoRA）。
+  - **MOSS 注意力布局（2 类）**：融合 `proj.qkv [9216, 3072]`（`Comfy-Org` / `Moody` / `Hinablue`）与拆分 `proj.q/k/v [3072, 3072]`（`Unsloth` / `Toxicdog` / `Langzaigg`）。
+  - **MOSS 量化与打包形态（6 类）**：纯 BF16（`hinablue_r4_bf16`）、文件级 `_quantization_metadata` `int8_convrot`（`moody_v72` / `toxicdog`）、逐层 `*.comfy_quant` `U8 [72]` `int8_convrot`（`Comfy-Org` / `hinablue_r4a` / `langzaigg`）、`TorchAO` 序列化 `_weight_qdata/_weight_scale/_weight_zero_point`（`unsloth` `Float8Tensor` 与 `Int8Tensor`）、`14.43 GiB` AIO 整合包（`langzaigg_anime_turbo`，含 `vae:251 + model:967 + text_encoders:1409` 张量）、Diffusers 分片（`OpenMOSS-Team` 3 片 BF16，`lodestones` DMD 4 片 FP32）。
+  - **MOSS LoRA 命名分裂（3 类）**：`lodestones_dmd_lora`（`diffusion_model.*`, `lora_down/up` + `alpha`, F32, `rank=128`, 融合 `qkv`）、`hinablue_lora`（Kohya `lora_unet_layers_*`, `lora_down/up` + `alpha`, BF16, `rank=64`）、`thedeoxen_lora`（`diffusion_model.*`, PEFT `lora_A/B`, 无 `alpha`, BF16, `rank=64`, 拆分 `q/k/v`）。
+  - **Krea 2 真实架构修正与 6 种格式**：`Comfy-Org/Krea-2` `krea2_turbo_bf16.safetensors` 实测为 `28` 层（`blocks.0..27`）、`hidden_size=6144`、`num_heads=48`、`num_kv_heads=12`、**真实 `intermediate_size=16384`**（非第 0/2 节假设的 `24576`），单层 `434.16M` 参数（总计 `12.16B`，BF16 全包 `24.48 GiB`），估算 4-bit（`0.55 B/param`）约 **`228 MiB/层` / `6.23 GiB`**（比此前 `8.79 GB` 估算少约 `2.56 GiB`）。此外 Krea 2 社区同时存在 `bf16`、无 `weight_scale` 的 `fp8`、`fp8_scaled`、`int8_convrot`、`mxfp8`（`F8_E4M3` + `U8` 块缩放）、`nvfp4`（`U8` 打包 + `F8_E4M3` 缩放 + `F32` `weight_scale_2`），以及 `unsloth` 的 Diffusers `transformer_blocks.*` `_weight_qdata`。
+- **精确 `ConvRot` 逆旋转验证与 Unsloth 无标记陷阱**：
+  - 按 `comfy-kitchen` 规范实现**正则 Hadamard**（非 Sylvester）逆旋转（`h4=[[1,1,1,-1],[1,1,-1,1],[1,-1,1,1],[-1,1,1,1]]` Kronecker 幂除以 `sqrt(gs)`），在 `sft_l0` `proj.qkv`/`proj.q` 上对照官方 `SFT BF16` 核验：
+    - `comfy_sft_int8_convrot`：未旋转 `rel_l2=1.36920`，Sylvester 逆旋转 `1.41140`，**正则 Hadamard-256 精确还原至 `0.00855`**。
+    - `moody_v72_int8_convrot`：未旋转 `1.36940`，Sylvester `1.41160`，**正则逆旋转还原至 `0.02773`**。
+    - **高危元数据陷阱（`unsloth/MOSS-Image-SFT-FP8`）**：`MOSS-Image-SFT-INT8-ConvRot.safetensors`（`raw=1.36951` -> **正则逆旋转 `0.00869`**）与未旋转版 `MOSS-Image-SFT-INT8.safetensors`（`raw=0.01192` -> 逆旋转 `1.36953`）**头部 `__metadata__` 完全一致、均无 `convrot` 标记**。生产导入器不可仅靠元数据判断，[safetensors_to_ptd.py](research/executorch/safetensors_to_ptd.py) 已对文件名含 `convrot` 但缺少标记的 `TorchAO Int8Tensor` 显式报错拦截。
+- **7 社区模型统一 `sft_l0.pte`（`20,784 B`）兼容性与 `.ptd` 热替换实测（`int4_wo_g128`，`v1.7.0` Lavapipe，`ctx=shell`，`15/15 ok`，峰值 `VmHWM=169,164 kB`）**：
+
+| 模型（L0） | 格式与布局 | vs SFT 投影 `rel_l2` | `w4a8_g128` 整块 SNR / cos | `int4_wo_g128` 整块 SNR | 槽位重合 | 热替换 vs 自身参考 `mae` | 热替换 vs SFT `mae`（eager） |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `moody_v72_l0` | 融合 QKV / 文件级 `int8_convrot` | `0.0232~0.0312` | `11.87 dB` / `0.9678` | `11.93 dB` | `3/19` | `4.891e-05` | `4.0240`（`4.0240`） |
+| `toxicdog_turbo_l0` | 拆分 QKV / 文件级 `int8_convrot` | `0.0085~0.0094` | `11.89 dB` / `0.9678` | `11.93 dB` | `7/19` | `4.833e-05` | `2.5678`（`2.5678`） |
+| `hinablue_r4_bf16_l0` | 融合 QKV / `BF16` | `0.0054~0.0090` | `11.78 dB` / `0.9670` | `11.84 dB` | `5/19` | `4.866e-05` | `1.9054`（`1.9054`） |
+| `hinablue_r4a_l0` | 融合 QKV / `comfy_quant int8_convrot` | `0.0124~0.0177` | `11.70 dB` / `0.9664` | `11.76 dB` | `5/19` | `4.857e-05` | `3.1037`（`3.1037`） |
+| `unsloth_fp8_l0` | 拆分 QKV / TorchAO `Float8Tensor` | `0.0262~0.0265` | `11.84 dB` / `0.9671` | `11.89 dB` | `7/19` | `4.791e-05` | `4.3968`（`4.3968`） |
+| `unsloth_int8_cr_l0` | 拆分 QKV / 无标记 TorchAO `Int8+CR` | `0.0086~0.0096` | `11.76 dB` / `0.9668` | `11.81 dB` | `7/19` | `4.788e-05` | `2.4959`（`2.4959`） |
+| `langzaigg_anime_l0` | 拆分 QKV / `14.43 GiB` AIO `int8_convrot` | `0.0116~0.0215` | `11.72 dB` / `0.9666` | `11.77 dB` | `7/19` | `4.832e-05` | `3.1152`（`3.1152`） |
+
+- **结论与剩余边界**：
+  - 全部 7 个社区模型的 `w4a8_g128` 整块 L0 SNR 均稳定落在 `11.70~11.89 dB`（官方 `SFT BF16` `11.64 dB`），单投影均在 `14.97~19.06 dB`，`ffn_down` 离群峰值均在 `max/rms=103.38~103.77`；同一份 `20,784 B` `.pte` 通过槽位重映射热替换通吃 7 套社区权重（`mae = 4.79e-05~4.89e-05`），证明 **`.safetensors` 社区版本差异可完全收敛到导入转换层，无需为每个微调/量化包重导 `.pte`**。
+  - **仍未实现/未验证**：(1) Krea 2 真实 `blocks.*` / `transformer_blocks.*` 与 `mxfp8` / `nvfp4` / 无缩放 `fp8` 权重转换尚未接入；(2) Diffusers 多分片（`OpenMOSS-Team` / `lodestones`）跨分片索引读取尚未实现；(3) 3 类 MOSS LoRA 合并与动态旁路尚未接入；(4) 全 42 层端到端出图与 SM8475 / MT6991 真机真实宽度 `dim=3072` 基准仍待推进。
+
+
