@@ -118,30 +118,31 @@
 
 - **边界声明**：本机 Lavapipe（CPU 仿真 Vulkan）仅用于验证 schema、delegate 初始化与参考数值误差；真实着色器编译、FP16 驱动稳定性、延迟与统一内存 `VmHWM` 以真机实测为准（骁龙 8+ Gen 1 首批实测见第 7 节）。
 
-## 7. 骁龙 8+ Gen 1 真机实测（`et-vk-probe-v0.3.1`，`ctx=app`）
+## 7. 骁龙 8+ Gen 1 真机实测（`et-vk-probe-v0.3.2`，`ctx=app`，**13/13 ok**）
 
 - 设备：`OnePlus CPH2417`、`hardware=qcom`、`soc_model=SM8475`（Adreno 730）、Android 15（SDK 35）、`MemTotal=15583572 kB`。
-- 内存：`MemAvailable` `6486748 -> 6473580 kB`（差值 `13168 kB`），峰值 **`VmHWM=255888 kB`（约 `249.9 MiB`）**。
-- **结果：可运行项 `9/9` 全部通过（零 Vulkan / Adreno 着色器或 FP16 驱动故障）**：
+- 内存：`MemAvailable` `6377800 -> 6362564 kB`（差值 `15236 kB` / `14.9 MiB`），峰值 **`VmHWM=249024 kB`（约 `243.2 MiB`）**。
+- **结果：`13/13` 全部通过（零 Vulkan / Adreno 着色器、FP16 驱动或 Java 输入故障）**：
 
 | 用例 | `.pte` (KB) | `load_ms` | `first_ms` | `warm_avg_ms` | `warm_min_ms` | `mae` | 状态 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `moss_dit_block` | 3351.0 | 13.1 | 410.4 | 2.3 | 2.2 | `8.232e-09` | ok |
-| `moss_rope_time` | 2069.0 | 0.2 | 403.6 | 0.8 | 0.7 | `4.944e-08` | ok |
-| `moss_te_hybrid` | 4254.6 | 0.2 | 340.9 | 3.7 | 3.6 | `5.678e-08` | ok |
-| `moss_vae_block` | 809.2 | 0.2 | 208.7 | 3.9 | 3.7 | `2.306e-07` | ok |
-| `krea2_vae_block` | 655.2 | 0.2 | 12.7 | 2.1 | 2.0 | `1.270e-07` | ok |
-| `moss_dit_block_q4g128` | 465.6 | 0.2 | 83.2 | 2.8 | 2.7 | `8.566e-09` | ok |
-| `moss_dit_block_w4a8_g128` | 495.8 | 0.2 | 77.2 | 2.7 | 2.6 | `1.126e-04` | ok |
-| `moss_dit_block_fp16_buf` | 1686.6 | 0.3 | 407.7 | 2.1 | 2.0 | `2.308e-04` | ok |
-| `moss_te_hybrid_w4a8_g128` | 629.0 | 0.1 | 117.3 | 3.9 | 3.7 | `1.590e-03` | ok |
-| `krea2_dit_block` | 3999.3 | 0.2 | - | - | - | - | err (Java BOOL) |
-| `krea2_text_fusion` | 1819.8 | 5.0 | - | - | - | - | err (Java BOOL) |
-| `krea2_dit_block_q4g128` | 558.5 | 0.2 | - | - | - | - | err (Java BOOL) |
-| `krea2_dit_block_w4a8_g128` | 595.1 | 0.2 | - | - | - | - | err (Java BOOL) |
+| `moss_dit_block` | 3351.0 | 11.7 | 347.2 | 2.3 | 2.1 | `8.232e-09` | ok |
+| `moss_rope_time` | 2069.0 | 0.2 | 378.2 | 0.8 | 0.7 | `4.944e-08` | ok |
+| `moss_te_hybrid` | 4254.6 | 0.3 | 334.0 | 3.8 | 3.7 | `5.678e-08` | ok |
+| `moss_vae_block` | 809.2 | 0.2 | 204.1 | 4.1 | 4.0 | `2.306e-07` | ok |
+| `krea2_dit_block` | 3999.3 | 0.2 | 49.0 | 3.6 | 3.4 | `1.645e-07` | ok |
+| `krea2_text_fusion` | 1819.8 | 0.3 | 176.0 | 4.3 | 4.1 | `6.306e-08` | ok |
+| `krea2_vae_block` | 655.2 | 0.2 | 12.9 | 2.1 | 2.0 | `1.270e-07` | ok |
+| `moss_dit_block_q4g128` | 465.6 | 0.2 | 78.0 | 3.0 | 2.8 | `8.566e-09` | ok |
+| `moss_dit_block_w4a8_g128` | 495.8 | 0.2 | 65.2 | 2.6 | 2.5 | `1.126e-04` | ok |
+| `moss_dit_block_fp16_buf` | 1686.6 | 0.2 | 381.8 | 2.1 | 2.1 | `2.308e-04` | ok |
+| `moss_te_hybrid_w4a8_g128` | 629.0 | 0.2 | 122.8 | 4.0 | 3.8 | `1.590e-03` | ok |
+| `krea2_dit_block_q4g128` | 558.5 | 0.2 | 32.0 | 4.0 | 3.8 | `1.636e-07` | ok |
+| `krea2_dit_block_w4a8_g128` | 595.1 | 0.2 | 38.9 | 4.1 | 4.0 | `4.878e-03` | ok |
 
 - **关键结论**：
+  - 首轮 `v0.3.1` 为 `9/9` 可运行项全过（4 个 Krea 2 用例因 Java 侧 `Tensor.ones(DType.BOOL)` 失败）；`v0.3.2` 以 `BoolTensor extends Tensor` + direct `ByteBuffer` 修复后，在 Adreno 730 上一次达成 **`13/13 ok`**（`v0.3.2` 仅 `report` 记录更新；`et-vk-probe-v0.3.2.apk` 仍为最终包）。
   - `moss_dit_block_fp16_buf` 在 Adreno 730 上 **零崩溃且最快**（`2.1 ms`，FP32 为 `2.3 ms`）。
-  - 小宽度代理上 `w4a8_g128`（`2.7 ms`）略快于 `q4g128`（`2.8 ms`），数值误差与 Linux / Colab 完全一致。
-  - `krea2_vae_block` 修复后真机直接过（`2.1 ms`, `mae=1.270e-07`）。
-  - 其余 4 个 Krea 2 用例 `.pte` 均已在 `0.2~5.0 ms` 完成加载，报错仅为 Java 侧 `Tensor.ones() cannot be used with DType BOOL`（ExecuTorch `1.7.0` Android AAR 未提供 `BOOL` 工厂方法，但 C++ JNI `jni_layer_constants.h` 原生映射 `kTensorDTypeBool=11 -> ScalarType::Bool`）。已准备 `v0.3.2`（`BoolTensor extends Tensor` + direct `ByteBuffer`），待真机补齐最后 4 项。
+  - 小宽度代理（`dim=256`）上，MOSS `w4a8_g128`（`2.6 ms`）快于 `q4g128`（`3.0 ms`），Krea 2 `q4g128`（`4.0 ms`）与 `w4a8_g128`（`4.1 ms`）基本持平；真实宽度（`dim=3072 / 6144`）下带宽主导，仍需真实权重单层基准进一步确认。
+  - `mae` 口径说明：`q4g128` / `w4a8_g128` 的探针 `mae` 均对照各自的 TorchAO 量化 eager 参考计算，`w4a8_g128` 的 `1.126e-04`（MOSS）与 `4.878e-03`（Krea 2）源于运行期动态 INT8 激活量化算子与 eager 的舍入差异，在 Adreno 730 / Lavapipe / CI `ubuntu-22.04` 三端完全一致（均低于 `0.01` 阈值）。
+  - **仍待后续验证**：(1) **天玑 9400+（Immortalis-G925）** 跑同包 `et-vk-probe-v0.3.2.apk`；(2) 真实宽度（`dim=3072` `60.77 MB/层` `.ptd`）在 Adreno 730 上的延迟、`FP16 + BUFFER` vs `TEXTURE_3D` 与 VRAM 分配余量；(3) 真实权重（非随机）端到端出图画质与 Krea 2 敏感层混合精度校准。
