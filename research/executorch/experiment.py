@@ -31,12 +31,108 @@ def _is_causal_t1_pad(node):
         return False
     if pad[:4] != [0, 0, 0, 0] or pad[5] != 0 or pad[4] <= 0:
         return False
-    val = node.args[0].meta.get("val")
-    return val is not None and val.ndim == 5 and val.shape[2] == 1
+    return True
+
+
+def _has_t1_conv3d_pipeline(gm):
+    found_conv = False
+    allowed = {
+        torch.ops.aten.group_norm.default,
+        torch.ops.aten.silu.default,
+        torch.ops.aten.pad.default,
+        torch.ops.aten.conv3d.default,
+        torch.ops.aten.add.Tensor,
+        torch.ops.aten.mul.Tensor,
+        torch.ops.aten._assert_tensor_metadata.default,
+    }
+    for node in gm.graph.nodes:
+        if node.op == "call_function":
+            if node.target not in allowed:
+                return False
+            if node.target == torch.ops.aten.conv3d.default:
+                inp = node.args[0]
+                stride = list(node.args[3]) if len(node.args) > 3 else [1, 1, 1]
+                padding = list(node.args[4]) if len(node.args) > 4 else [0, 0, 0]
+                w_val = node.args[1].meta.get("val")
+                raw_x = inp.args[0] if _is_causal_t1_pad(inp) else None
+                raw_val = raw_x.meta.get("val") if raw_x is not None else None
+                if (
+                    raw_val is None
+                    or raw_val.ndim != 5
+                    or raw_val.shape[2] != 1
+                    or w_val is None
+                    or stride[0] != 1
+                    or padding[0] != 0
+                    or int(inp.args[1][4]) != int(w_val.shape[2]) - 1
+                ):
+                    return False
+                found_conv = True
+    return found_conv
+
+
+def _fold_t1_conv3d_graph(gm):
+    if not _has_t1_conv3d_pipeline(gm):
+        return False
+    weight_nodes = set()
+    for node in gm.graph.nodes:
+        if node.op == "call_function":
+            if node.target == torch.ops.aten.conv3d.default:
+                weight_nodes.add(node.args[1])
+                if len(node.args) > 2 and isinstance(node.args[2], torch.fx.Node):
+                    weight_nodes.add(node.args[2])
+            elif node.target == torch.ops.aten.group_norm.default:
+                for idx in (2, 3):
+                    if len(node.args) > idx and isinstance(node.args[idx], torch.fx.Node):
+                        weight_nodes.add(node.args[idx])
+    for node in list(gm.graph.nodes):
+        if node.op == "placeholder" and node not in weight_nodes:
+            val = node.meta.get("val")
+            if val is not None and val.ndim == 5 and val.shape[2] == 1:
+                with gm.graph.inserting_after(node):
+                    sq = gm.graph.call_function(torch.ops.aten.squeeze.dim, (node, 2))
+                for user in list(node.users.keys()):
+                    if user is not sq:
+                        user.replace_input_with(node, sq)
+    for node in list(gm.graph.nodes):
+        if node.op == "call_function" and node.target == torch.ops.aten.pad.default and _is_causal_t1_pad(node):
+            node.replace_all_uses_with(node.args[0])
+            gm.graph.erase_node(node)
+    for node in list(gm.graph.nodes):
+        if node.op == "call_function" and node.target == torch.ops.aten.conv3d.default:
+            inp, weight = node.args[0], node.args[1]
+            bias = node.args[2] if len(node.args) > 2 else None
+            stride = list(node.args[3]) if len(node.args) > 3 else [1, 1, 1]
+            padding = list(node.args[4]) if len(node.args) > 4 else [0, 0, 0]
+            dilation = list(node.args[5]) if len(node.args) > 5 else [1, 1, 1]
+            groups = int(node.args[6]) if len(node.args) > 6 else 1
+            kt = int(weight.meta["val"].shape[2])
+            with gm.graph.inserting_before(node):
+                w_sel = gm.graph.call_function(torch.ops.aten.select.int, (weight, 2, kt - 1))
+                y4 = gm.graph.call_function(
+                    torch.ops.aten.conv2d.default,
+                    (inp, w_sel, bias, stride[1:], padding[1:], dilation[1:], groups),
+                )
+            node.replace_all_uses_with(y4)
+            gm.graph.erase_node(node)
+    for node in list(gm.graph.nodes):
+        if node.op == "output":
+            outs = node.args[0]
+            if isinstance(outs, tuple):
+                new_outs = []
+                for o in outs:
+                    if isinstance(o, torch.fx.Node):
+                        with gm.graph.inserting_before(node):
+                            new_outs.append(gm.graph.call_function(torch.ops.aten.unsqueeze.default, (o, 2)))
+                    else:
+                        new_outs.append(o)
+                node.args = (tuple(new_outs),)
+    gm.graph.eliminate_dead_code()
+    gm.recompile()
+    return True
 
 
 def rewrite_aten_gm(gm):
-    changed = False
+    changed = _fold_t1_conv3d_graph(gm)
     counter = 0
     for node in list(gm.graph.nodes):
         if node.op != "call_function":
@@ -130,45 +226,6 @@ def rewrite_aten_gm(gm):
                         gm.graph.erase_node(node)
                         changed = True
                         continue
-        if tgt == torch.ops.aten.group_norm.default:
-            x = node.args[0]
-            val = x.meta.get("val")
-            if val is not None and val.ndim == 5 and val.shape[2] == 1:
-                gn_args = list(node.args)
-                with gm.graph.inserting_before(node):
-                    x4 = gm.graph.call_function(torch.ops.aten.squeeze.dim, (x, 2))
-                    gn_args[0] = x4
-                    y4 = gm.graph.call_function(torch.ops.aten.group_norm.default, tuple(gn_args), node.kwargs)
-                    y5 = gm.graph.call_function(torch.ops.aten.unsqueeze.default, (y4, 2))
-                node.replace_all_uses_with(y5)
-                gm.graph.erase_node(node)
-                changed = True
-                continue
-        if tgt == torch.ops.aten.conv3d.default:
-            inp, weight = node.args[0], node.args[1]
-            bias = node.args[2] if len(node.args) > 2 else None
-            stride = list(node.args[3]) if len(node.args) > 3 else [1, 1, 1]
-            padding = list(node.args[4]) if len(node.args) > 4 else [0, 0, 0]
-            dilation = list(node.args[5]) if len(node.args) > 5 else [1, 1, 1]
-            groups = int(node.args[6]) if len(node.args) > 6 else 1
-            w_val = weight.meta.get("val")
-            if _is_causal_t1_pad(inp) and w_val is not None and stride[0] == 1 and padding[0] == 0:
-                pad_left = int(inp.args[1][4])
-                kt = int(w_val.shape[2])
-                if pad_left == kt - 1:
-                    raw_x = inp.args[0]
-                    with gm.graph.inserting_before(node):
-                        x4 = gm.graph.call_function(torch.ops.aten.squeeze.dim, (raw_x, 2))
-                        w_sel = gm.graph.call_function(torch.ops.aten.select.int, (weight, 2, kt - 1))
-                        y4 = gm.graph.call_function(
-                            torch.ops.aten.conv2d.default,
-                            (x4, w_sel, bias, stride[1:], padding[1:], dilation[1:], groups),
-                        )
-                        y5 = gm.graph.call_function(torch.ops.aten.unsqueeze.default, (y4, 2))
-                    node.replace_all_uses_with(y5)
-                    gm.graph.erase_node(node)
-                    changed = True
-                    continue
     if changed:
         gm.graph.eliminate_dead_code()
         gm.recompile()
@@ -189,5 +246,5 @@ def export_and_lower(name, model, inputs):
         "mode": "vulkan_pte",
         "edge_manager": edge,
         "et_program": et,
-        "extra": {"strategy": "exp3_cumsum_tril_5d_to_4d_conv3d_t1"},
+        "extra": {"strategy": "exp4_full_4d_t1_conv3d_pipeline"},
     }
