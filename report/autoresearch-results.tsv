@@ -8,3 +8,5 @@ d019be8	924.21	7/7	0.8730	1	17.836	keep	cumsum-to-tril, 5D RoPE cat-to-4D, parti
 phase2	1000.00	3/3	1.0000	0	1.580	keep	int4_wo_g128 proxy (moss_dit, krea2_dit, moss_te) 7.2x smaller vs fp32, all single Vulkan partition
 phase2	1000.00	1/1	1.0000	0	57.410	keep	real-width MOSSDiTBlock dim=3072 int4_wo_g128 + .ptd 64MB cap (0.02MB pte + 57.39MB ptd, 1.6MB arena)
 phase2	1000.00	1/1	1.0000	0	296.630	keep	real-width Krea2DiTBlock dim=6144 int4_wo_g128 (296.63MB/layer, 3.2MB arena, 0 fallback)
+phase3	1000.00	3/3	1.0000	0	1.681	keep	int8_da_int4_g128 (W4A8) proxy all 1.0 single Vulkan partition, +6% size vs int4_wo_g128
+phase3	1000.00	1/1	1.0000	0	216.040	keep	MOSSDiTBlock dim=3072 FP16 seq=4096 (1024x1024) arena=49.04MB, 0 fallback

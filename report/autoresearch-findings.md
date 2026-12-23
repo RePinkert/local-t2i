@@ -74,9 +74,38 @@
 - 校验：`apksigner verify` 通过（v3 签名；v2 已启用请求但被 v3 替代），`zipalign -c -P 16 4` 通过（16 KB 页对齐，适配 Android 15/16）。
 - 内置 **9 个 100% Vulkan 测试用例**：7 个 FP32 子图 + **`moss_dit_block_q4g128`** + **`krea2_dit_block_q4g128`**，运行后输出带 `ctx: "app"`、`soc_model`、`load_ms`、`first_ms`、`warm_avg_ms`、`mae`、`vm_hwm_kb` 与 ExecuTorch 日志的 JSON。
 
-## 5. 下一窗口待推进（Reset 后）
+## 5. Phase 3 补充实测（W4A8 动态量化 / `seq=4096` / `.ptn` stride=0 根因）
 
-1. 测试 `Int8DynamicActivationIntxWeightConfig`（用正确参数名 `weight_granularity=PerGroup(128)`），验证 `et_vk.linear_dq8ca_q4gsw` 是否优于 `int4_wo_g128`。
-2. 在 `experiment.py` 消除 `.ptn` 的 stride=0 错误（将 `expand`/广播视图补 `.contiguous()`），复测 `.ptn` `7/7` 通过率与 GGUF k-quant 导出链路。
-3. 把 `cumsum` 改写升级为 `chunk=64` 分块 `O(S)` 实现（避免超长 prompt 构造 `S x S` 下三角矩阵），并验证 `MOSSDiTBlock` 在 `seq=4096`（1024^2）下的规划内存。
-4. 等用户回贴 **天玑 9400+（Immortalis-G925）** 与 **骁龙 8+ Gen 1（Adreno 730）** 运行 `et-vk-probe.apk` v0.2 的 JSON 报告，重点核查 `1.6.0 .pte` 与 `1.7.0 libexecutorch.so` 兼容性、FP32/INT4 `q4gsw` 着色器编译与 `mae`。
+### 5.1 `Int8DynamicActivationIntxWeightConfig`（W4A8，`weight_granularity=PerGroup(128)`）
+
+| 模块 | `pte_mb` | 对比 `int4_wo_g128` | `mem_plan_mb` | `vk_node_ratio` | `vk_part` | `heavy_fb` |
+| --- | --- | --- | --- | --- | --- | --- |
+| `moss_dit_block` | 0.484 | +6.4% | 0.072 | 1.0000 | 1 | 0 |
+| `krea2_dit_block` | 0.583 | +6.6% | 0.076 | 1.0000 | 1 | 0 |
+| `moss_te_hybrid` | 0.614 | +6.2% | 0.062 | 1.0000 | 1 | 0 |
+
+### 5.2 `MOSSDiTBlock`（`dim=3072`, FP16）全分辨率缩放曲线
+
+| 序列长度 `seq` | 对应分辨率 | `pte_mb` | `mem_plan_mb` | `vk_node_ratio` | `heavy_fb` |
+| --- | --- | --- | --- | --- | --- |
+| 64 | 冒烟 | 216.04 | 0.80 | 1.0000 | 0 |
+| 512 | 中档 | 216.04 | 6.16 | 1.0000 | 0 |
+| 1024 | 512^2 级 | 216.04 | 12.29 | 1.0000 | 0 |
+| **4096** | **1024^2** | **216.04** | **49.04** | **1.0000** | **0** |
+
+### 5.3 `.ptn` `0 in strides` 根因
+
+- `moss_rope_time`：`torch.meshgrid` 产出 `stride=[1, 0]` 与 `[0, 1]`。
+- `moss_te_hybrid` / `krea2_dit_block`：导出的 ATen 图中无 0 stride 节点，错误发生在 `to_native` 内部 lowering 阶段（`repeat_interleave` / `expand` 广播视图）。
+
+### 5.4 探针 APK 发布通道
+
+- 直接通过插件代理上传 `uploads.github.com` 返回 `HTTP 401: Bad credentials`（`api.github.com` 正常），已添加 `.github/workflows/et-vk-probe.yml`（`workflow_dispatch`，利用 Actions 内置 `GITHUB_TOKEN` 复现构建并发布 prerelease；注意 GitHub Actions 要求 workflow 文件存在于默认分支 `main` 才能手动触发，或在合并该 workflow 后运行）。
+- 本机已构建好的 APK SHA-256：`45c881a81a00be90e3a194c5098d668ec149f4bba770e338b8fc4261230836d6`。
+
+## 6. 下一窗口待推进
+
+1. 在 `experiment.py` 消除 `torch.meshgrid` 的 0-stride（改写为显式 `contiguous`）并继续定位 `to_native` 内部 lowering 对 `repeat_interleave` / `expand` 的处理；把 `cumsum` 升级为 `chunk=64` 的 `O(S)` 实现。
+2. 将 `int8_da_int4_g128`（W4A8）用例加入探针 APK v0.3，对比 `q4gsw` vs `dq8ca_q4gsw` 在真实 **天玑 9400+（Immortalis-G925）** 与 **骁龙 8+ Gen 1（Adreno 730）** 上的速度与 MAE。
+3. 核验真实宽度 `MOSSDiTBlock` W4A8 + `.ptd` 外置分片及 `Krea2DiTBlock` W4A8 + `.ptd` 外置分片体积。
+

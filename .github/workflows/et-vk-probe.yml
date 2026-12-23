@@ -1,0 +1,67 @@
+name: et-vk-probe
+on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Publish prerelease et-vk-probe-v0.2.0
+        required: false
+        default: "true"
+        type: string
+permissions:
+  contents: write
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: autoresearch/executorch-gpu
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install Android SDK build-tools 35 and platform 35
+        run: |
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0" "platforms;android-35" > /dev/null
+          if [ "$SDK" != "/opt/android-sdk" ]; then
+            sudo ln -sfn "$SDK" /opt/android-sdk
+          fi
+      - name: Install Python export dependencies
+        run: |
+          pip install --quiet "torch==2.15.0" --index-url https://download.pytorch.org/whl/cpu
+          pip install --quiet "executorch==1.6.0" "torchao==0.18.0"
+      - name: Download ExecuTorch Vulkan AAR and deps
+        run: |
+          mkdir -p artifacts/aar/deps
+          curl -sfL -o artifacts/aar/executorch-android-vulkan-1.7.0.aar "https://repo1.maven.org/maven2/org/pytorch/executorch-android-vulkan/1.7.0/executorch-android-vulkan-1.7.0.aar"
+          curl -sfL -o artifacts/aar/deps/kotlin-stdlib-1.9.23.jar "https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/1.9.23/kotlin-stdlib-1.9.23.jar"
+          curl -sfL -o artifacts/aar/deps/fbjni-0.7.0.aar "https://repo1.maven.org/maven2/com/facebook/fbjni/fbjni/0.7.0/fbjni-0.7.0.aar"
+          curl -sfL -o artifacts/aar/deps/nativeloader-0.10.5.jar "https://repo1.maven.org/maven2/com/facebook/soloader/nativeloader/0.10.5/nativeloader-0.10.5.jar"
+      - name: Build and verify probe APK
+        run: |
+          python3 research/executorch/build_probe_apk.py
+          /opt/android-sdk/build-tools/35.0.0/apksigner verify --verbose artifacts/et-vk-probe.apk | head -n 10
+          /opt/android-sdk/build-tools/35.0.0/zipalign -c -P 16 4 artifacts/et-vk-probe.apk
+          sha256sum artifacts/et-vk-probe.apk > artifacts/et-vk-probe-v0.2.0.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: et-vk-probe-v0.2.0
+          path: |
+            artifacts/et-vk-probe.apk
+            artifacts/et-vk-probe-v0.2.0.sha256
+      - name: Publish prerelease
+        if: inputs.publish_release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete et-vk-probe-v0.2.0 --yes 2>/dev/null || true
+          gh release create et-vk-probe-v0.2.0 \
+            --target "${{ github.sha }}" \
+            --prerelease \
+            --title "ET-VK Probe v0.2.0 (autoresearch)" \
+            --notes "Built by GitHub Actions from autoresearch/executorch-gpu. Separate package com.at2i.etprobe, non-root, offline, 16KB page aligned, v3 signed. Contains 9 Vulkan test cases (7 FP32 + 2 INT4 q4g128)." \
+            artifacts/et-vk-probe.apk artifacts/et-vk-probe-v0.2.0.sha256
