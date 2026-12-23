@@ -1,0 +1,88 @@
+name: et-vk-runtime-linux
+on:
+  push:
+    branches:
+      - autoresearch/executorch-gpu
+    paths:
+      - .github/workflows/et-vk-runtime-linux.yml
+      - research/executorch/vk_runtime/**
+      - research/executorch/setup_vk_runtime.sh
+      - research/executorch/build_probe_apk.py
+      - research/executorch/models.py
+      - research/executorch/experiment.py
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Publish prerelease et-vk-linux-v1.7.0
+        required: false
+        default: "true"
+        type: string
+permissions:
+  contents: write
+jobs:
+  build-linux-runtime:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: autoresearch/executorch-gpu
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python export dependencies
+        run: |
+          pip install --quiet --upgrade pip
+          pip install --quiet --extra-index-url https://download.pytorch.org/whl/cpu "executorch==1.6.0" "torchao==0.18.0" pyyaml
+          python -c "import importlib.metadata as m, torch, torchao; print(torch.__version__, m.version('executorch'), torchao.__version__)"
+      - name: Build ExecuTorch v1.7.0 Linux Vulkan runtime
+        env:
+          AT2I_ET_RUNTIME_REF: v1.7.0
+          AT2I_PYTHON_BIN: python
+        run: |
+          bash research/executorch/setup_vk_runtime.sh
+          readelf -d artifacts/et-vk-runtime-v1.7.0/bin/vk_probe_runner | grep -E 'NEEDED|RUNPATH|RPATH'
+          objdump -T artifacts/et-vk-runtime-v1.7.0/bin/vk_probe_runner | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -n 5
+      - name: Export 13 probe assets (executorch 1.6.0)
+        run: |
+          python -c "import sys; sys.path.insert(0, 'research/executorch'); from pathlib import Path; import build_probe_apk; build_probe_apk.export_probe_assets(Path('artifacts/probe_assets'))"
+          ls -lh artifacts/probe_assets/*.pte
+      - name: Package prebuilt release tarballs
+        run: |
+          mkdir -p artifacts/dist
+          tar -czf artifacts/dist/vk-probe-linux-v1.7.0-x86_64.tar.gz -C artifacts/et-vk-runtime-v1.7.0/bin .
+          tar -czf artifacts/dist/probe-assets-1.6.0.tar.gz -C artifacts probe_assets
+          (cd artifacts/dist && sha256sum *.tar.gz > sha256sums.txt)
+          ls -lh artifacts/dist
+      - name: Smoke test packaged runner on CI Lavapipe
+        continue-on-error: true
+        run: |
+          mkdir -p artifacts/smoke_bin artifacts/smoke_assets
+          tar -xzf artifacts/dist/vk-probe-linux-v1.7.0-x86_64.tar.gz -C artifacts/smoke_bin
+          tar -xzf artifacts/dist/probe-assets-1.6.0.tar.gz -C artifacts/smoke_assets
+          python research/executorch/run_vk_probe.py \
+            --skip-export \
+            --assets-dir artifacts/smoke_assets/probe_assets \
+            --runner artifacts/smoke_bin/vk_probe_runner \
+            --icd lavapipe \
+            --runs 2 \
+            --json-out artifacts/dist/et_vk_probe_ci_lavapipe.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: et-vk-linux-v1.7.0
+          path: artifacts/dist/*
+      - name: Publish prerelease et-vk-linux-v1.7.0
+        if: github.event_name == 'push' || inputs.publish_release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete et-vk-linux-v1.7.0 --yes 2>/dev/null || true
+          FILES=(artifacts/dist/vk-probe-linux-v1.7.0-x86_64.tar.gz artifacts/dist/probe-assets-1.6.0.tar.gz artifacts/dist/sha256sums.txt)
+          if [ -f artifacts/dist/et_vk_probe_ci_lavapipe.json ]; then
+            FILES+=(artifacts/dist/et_vk_probe_ci_lavapipe.json)
+          fi
+          gh release create et-vk-linux-v1.7.0 \
+            --target "${{ github.sha }}" \
+            --prerelease \
+            --title "ET-VK Linux Runtime v1.7.0 (zero-build Colab bundle)" \
+            --notes "Built on ubuntu-22.04 by GitHub Actions from autoresearch/executorch-gpu. Contains self-contained vk_probe_runner + libexecutorch_vulkan_shared_runtime.so (ExecuTorch v1.7.0) and 13 exported probe cases (executorch 1.6.0)." \
+            "${FILES[@]}"

@@ -38,3 +38,10 @@ target_link_libraries(
 
 target_compile_options(vk_probe_runner PRIVATE -fexceptions -Wno-deprecated-declarations)
 target_link_options(vk_probe_runner PRIVATE -Wl,--gc-sections)
+set_target_properties(
+  vk_probe_runner
+  PROPERTIES
+    BUILD_RPATH "$ORIGIN"
+    INSTALL_RPATH "$ORIGIN"
+    BUILD_WITH_INSTALL_RPATH TRUE
+)

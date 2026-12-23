@@ -134,6 +134,7 @@ cmake --build "$RUNNER_BUILD" -j "$JOBS"
 OUT_BIN_DIR="$ART/et-vk-runtime-${ET_REF}/bin"
 mkdir -p "$OUT_BIN_DIR"
 cp "$RUNNER_BUILD/vk_probe_runner" "$OUT_BIN_DIR/vk_probe_runner"
+cp -a "$ET_INSTALL"/lib/libexecutorch_vulkan_shared_runtime.so* "$OUT_BIN_DIR/" 2>/dev/null || true
 if [ -x "$ET_BUILD/executor_runner" ]; then
   cp "$ET_BUILD/executor_runner" "$OUT_BIN_DIR/executor_runner"
 fi
