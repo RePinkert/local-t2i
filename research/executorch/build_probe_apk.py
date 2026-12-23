@@ -17,47 +17,62 @@ OUT_DIR = ROOT / "artifacts" / "probe_build"
 FINAL_APK = ROOT / "artifacts" / "et-vk-probe.apk"
 
 
-def export_probe_assets(assets_dir):
+def _append_case(assets_dir, cases, name, model, inputs):
     import torch
-    from models import build_proxy_suite
     import experiment
+
+    with torch.no_grad():
+        ref = model(*inputs)
+    res = experiment.export_and_lower(name, model, inputs)
+    pte_name = f"{name}.pte"
+    (assets_dir / pte_name).write_bytes(res["et_program"].buffer)
+    in_specs = []
+    for idx, t in enumerate(inputs):
+        t_cpu = t.detach().cpu().contiguous()
+        fn = f"{name}_in_{idx}.bin"
+        if t_cpu.dtype == torch.float32:
+            raw = t_cpu.numpy().astype("<f4").tobytes()
+            dt = "float32"
+        elif t_cpu.dtype == torch.float16:
+            raw = t_cpu.numpy().astype("<f2").tobytes()
+            dt = "float16"
+        elif t_cpu.dtype == torch.bool:
+            raw = t_cpu.numpy().astype("u1").tobytes()
+            dt = "bool"
+        else:
+            raw = t_cpu.numpy().tobytes()
+            dt = str(t_cpu.dtype)
+        (assets_dir / fn).write_bytes(raw)
+        in_specs.append({"file": fn, "dtype": dt, "shape": [int(d) for d in t_cpu.shape]})
+    ref_tuple = ref if isinstance(ref, tuple) else (ref,)
+    out_files = []
+    for idx, r in enumerate(ref_tuple):
+        fn = f"{name}_out_{idx}.bin"
+        r_cpu = r.detach().cpu().float().contiguous()
+        (assets_dir / fn).write_bytes(r_cpu.numpy().astype("<f4").tobytes())
+        out_files.append(fn)
+    cases.append({"name": name, "pte": pte_name, "inputs": in_specs, "outputs": out_files})
+
+
+def export_probe_assets(assets_dir):
+    import copy
+    import torch
+    from torchao.quantization import quantize_, IntxWeightOnlyConfig
+    from torchao.quantization.granularity import PerGroup
+    from models import build_proxy_suite
 
     if assets_dir.exists():
         shutil.rmtree(assets_dir)
     assets_dir.mkdir(parents=True)
     cases = []
-    for name, model, inputs, _has_heavy in build_proxy_suite():
-        with torch.no_grad():
-            ref = model(*inputs)
-        res = experiment.export_and_lower(name, model, inputs)
-        pte_name = f"{name}.pte"
-        (assets_dir / pte_name).write_bytes(res["et_program"].buffer)
-        in_specs = []
-        for idx, t in enumerate(inputs):
-            t_cpu = t.detach().cpu().contiguous()
-            fn = f"{name}_in_{idx}.bin"
-            if t_cpu.dtype == torch.float32:
-                raw = t_cpu.numpy().astype("<f4").tobytes()
-                dt = "float32"
-            elif t_cpu.dtype == torch.float16:
-                raw = t_cpu.numpy().astype("<f2").tobytes()
-                dt = "float16"
-            elif t_cpu.dtype == torch.bool:
-                raw = t_cpu.numpy().astype("u1").tobytes()
-                dt = "bool"
-            else:
-                raw = t_cpu.numpy().tobytes()
-                dt = str(t_cpu.dtype)
-            (assets_dir / fn).write_bytes(raw)
-            in_specs.append({"file": fn, "dtype": dt, "shape": [int(d) for d in t_cpu.shape]})
-        ref_tuple = ref if isinstance(ref, tuple) else (ref,)
-        out_files = []
-        for idx, r in enumerate(ref_tuple):
-            fn = f"{name}_out_{idx}.bin"
-            r_cpu = r.detach().cpu().float().contiguous()
-            (assets_dir / fn).write_bytes(r_cpu.numpy().astype("<f4").tobytes())
-            out_files.append(fn)
-        cases.append({"name": name, "pte": pte_name, "inputs": in_specs, "outputs": out_files})
+    suite = build_proxy_suite()
+    for name, model, inputs, _has_heavy in suite:
+        _append_case(assets_dir, cases, name, model, inputs)
+    for name, model, inputs, _has_heavy in suite:
+        if name in ("moss_dit_block", "krea2_dit_block"):
+            qm = copy.deepcopy(model).eval()
+            quantize_(qm, IntxWeightOnlyConfig(weight_dtype=torch.int4, granularity=PerGroup(128)))
+            _append_case(assets_dir, cases, f"{name}_q4g128", qm, inputs)
     (assets_dir / "manifest.json").write_text(json.dumps({"cases": cases}, indent=2), encoding="utf-8")
 
 
@@ -149,6 +164,9 @@ def build_apk():
         FINAL_APK.unlink()
     run([
         BUILD_TOOLS / "apksigner", "sign",
+        "--v1-signing-enabled", "false",
+        "--v2-signing-enabled", "true",
+        "--v3-signing-enabled", "true",
         "--ks", ks_path,
         "--ks-pass", "pass:android",
         "--key-pass", "pass:android",

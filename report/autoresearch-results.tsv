@@ -5,3 +5,6 @@ fb4e9ea	535.33	5/7	0.5258	7	12.140	discard	fp64 args missed and rms_norm FakeTen
 a2b02f2	813.38	7/7	0.8459	5	17.829	keep	fused et_vk.rms_norm and full fp64 downcast (moss_rope_time and krea2_text_fusion 1.0)
 d019be8	924.21	7/7	0.8730	1	17.836	keep	cumsum-to-tril, 5D RoPE cat-to-4D, partial Conv3d-to-Conv2d (6/7 modules at 1.0)
 1ead391	1000.00	7/7	1.0000	0	17.832	keep	fold full T=1 causal Conv3d pipeline into 4D (7/7 single Vulkan partition, 0 fallback)
+phase2	1000.00	3/3	1.0000	0	1.580	keep	int4_wo_g128 proxy (moss_dit, krea2_dit, moss_te) 7.2x smaller vs fp32, all single Vulkan partition
+phase2	1000.00	1/1	1.0000	0	57.410	keep	real-width MOSSDiTBlock dim=3072 int4_wo_g128 + .ptd 64MB cap (0.02MB pte + 57.39MB ptd, 1.6MB arena)
+phase2	1000.00	1/1	1.0000	0	296.630	keep	real-width Krea2DiTBlock dim=6144 int4_wo_g128 (296.63MB/layer, 3.2MB arena, 0 fallback)
