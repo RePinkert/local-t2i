@@ -191,14 +191,43 @@ def rewrite_aten_gm(gm):
         if tgt == torch.ops.aten.cumsum.default:
             x, dim = node.args[0], int(node.args[1])
             val = node.meta.get("val")
-            if val is not None and val.ndim == 3 and dim in (1, -2) and val.shape[1] <= 4096:
+            if val is not None and val.ndim == 3 and dim in (1, -2):
                 seq_len = int(val.shape[1])
-                bname = f"_et_tril_{counter}"
-                counter += 1
-                _register_buf(gm, bname, torch.tril(torch.ones((seq_len, seq_len), dtype=val.dtype)))
-                with gm.graph.inserting_before(node):
-                    tril = gm.graph.get_attr(bname)
-                    rep = gm.graph.call_function(torch.ops.aten.matmul.default, (tril, x))
+                ch = int(val.shape[2])
+                chunk = 64
+                if seq_len <= chunk:
+                    bname = f"_et_tril_{counter}"
+                    counter += 1
+                    _register_buf(gm, bname, torch.tril(torch.ones((seq_len, seq_len), dtype=val.dtype)))
+                    with gm.graph.inserting_before(node):
+                        tril = gm.graph.get_attr(bname)
+                        rep = gm.graph.call_function(torch.ops.aten.matmul.default, (tril, x))
+                else:
+                    n_chunks = (seq_len + chunk - 1) // chunk
+                    pad_len = n_chunks * chunk - seq_len
+                    b_in = f"_et_tril_in_{counter}"
+                    b_out = f"_et_tril_out_{counter}"
+                    counter += 1
+                    _register_buf(gm, b_in, torch.tril(torch.ones((chunk, chunk), dtype=val.dtype)))
+                    _register_buf(gm, b_out, torch.tril(torch.ones((n_chunks, n_chunks), dtype=val.dtype), diagonal=-1))
+                    with gm.graph.inserting_before(node):
+                        tril_in = gm.graph.get_attr(b_in)
+                        tril_out = gm.graph.get_attr(b_out)
+                        xp = x
+                        if pad_len > 0:
+                            xp = gm.graph.call_function(torch.ops.aten.pad.default, (x, [0, 0, 0, pad_len]))
+                        bs = int(val.shape[0])
+                        xc = gm.graph.call_function(torch.ops.aten.reshape.default, (xp, [bs * n_chunks, chunk, ch]))
+                        local_cs = gm.graph.call_function(torch.ops.aten.matmul.default, (tril_in, xc))
+                        local_4 = gm.graph.call_function(torch.ops.aten.reshape.default, (local_cs, [bs, n_chunks, chunk, ch]))
+                        totals = gm.graph.call_function(torch.ops.aten.select.int, (local_4, 2, chunk - 1))
+                        prefix = gm.graph.call_function(torch.ops.aten.matmul.default, (tril_out, totals))
+                        prefix_u = gm.graph.call_function(torch.ops.aten.unsqueeze.default, (prefix, 2))
+                        added = gm.graph.call_function(torch.ops.aten.add.Tensor, (local_4, prefix_u))
+                        flat = gm.graph.call_function(torch.ops.aten.reshape.default, (added, [bs, n_chunks * chunk, ch]))
+                        rep = flat
+                        if pad_len > 0:
+                            rep = gm.graph.call_function(torch.ops.aten.slice.Tensor, (flat, 1, 0, seq_len))
                 node.replace_all_uses_with(rep)
                 gm.graph.erase_node(node)
                 changed = True

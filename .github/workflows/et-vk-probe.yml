@@ -32,7 +32,6 @@ jobs:
           fi
       - name: Install Python export dependencies
         run: |
-          pip install --quiet "torch==2.15.0" --index-url https://download.pytorch.org/whl/cpu
           pip install --quiet "executorch==1.6.0" "torchao==0.18.0"
       - name: Download ExecuTorch Vulkan AAR and deps
         run: |
