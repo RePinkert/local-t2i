@@ -248,4 +248,29 @@
   - 全部 7 个社区模型的 `w4a8_g128` 整块 L0 SNR 均稳定落在 `11.70~11.89 dB`（官方 `SFT BF16` `11.64 dB`），单投影均在 `14.97~19.06 dB`，`ffn_down` 离群峰值均在 `max/rms=103.38~103.77`；同一份 `20,784 B` `.pte` 通过槽位重映射热替换通吃 7 套社区权重（`mae = 4.79e-05~4.89e-05`），证明 **`.safetensors` 社区版本差异可完全收敛到导入转换层，无需为每个微调/量化包重导 `.pte`**。
   - **仍未实现/未验证**：(1) Krea 2 真实 `blocks.*` / `transformer_blocks.*` 与 `mxfp8` / `nvfp4` / 无缩放 `fp8` 权重转换尚未接入；(2) Diffusers 多分片（`OpenMOSS-Team` / `lodestones`）跨分片索引读取尚未实现；(3) 3 类 MOSS LoRA 合并与动态旁路尚未接入；(4) 全 42 层端到端出图与 SM8475 / MT6991 真机真实宽度 `dim=3072` 基准仍待推进。
 
+## 11. 真实权重端到端 MOSS-Image Vulkan 分片包与并存应用 `com.at2i.node.vk`
+
+- **PyTorch 独立参考出图与量化画质验证（`256x256`, `steps=12`, `cfg=3.0`, `seed=42`, `uncond_skip=(22,)`）**：
+  - 权重：`OpenMOSS-Team/MOSS-Image-SFT` `tokenizer.json`（`19,989,325 B`）、`Comfy-Org/MOSS-Image` `qwen3.5_9b_int8_convrot.safetensors`（`9,748,121,532 B`）、`moss_image_sft_bf16.safetensors`（`10,164,655,808 B`）、`flux2-vae_small.safetensors`（`249,521,340 B`）。
+  - **FP32 基准**（`moss_e2e_ref.py`，`mmap` 零拷贝单块复用 + 同层连跑 `cond`/`uncond`，单步由 `242.3s` 降至 `30.0s`）：`elapsed=384.7s`，`min=0, max=255, mean=130.15, std=83.91`，人工目检为清晰橘猫窗台图。
+  - **量化修正**：实查 `torchao` `IntxWeightOnlyConfig(int4, PerGroup(128))` 为对称量化（`zp_abs_max=0`），真实权重单投影 SNR 为 `L0 proj.o: 19.10 dB`、`L20 ffn_down: 18.51 dB`、`L41 ffn_down: 17.76 dB`（§9 中 `5.6 dB` 崩塌源自 `w4a8` 激活量化）。
+  - **`fq_int4_g128` 12 步实图**：`mean=126.54, std=89.03`，相对 FP32 `mae_255=26.093, psnr_db=16.13`（构图微移但锐利无伪影）；叠用纯 Vulkan INT4 `qwen3.5_9b` 嵌入后相对 `fq_int4_g128` `mae_255=16.268, psnr_db=19.81`，`min=0, max=255, mean=133.39, std=91.69`，目检仍为完整连贯橘猫（鼻周可见轻微雀斑颗粒，后续可增补 `int8_wo_g128` TE 档位）。
+- **Android 1.7.0 AAR 无 `.ptd` 接口下的分片内联 `.pte` 模型包（`export_moss_vk.py`，总计 `6.99 GiB`）**：
+  - 全量 `15` 个 `.pte` 分片均满足 **`parts=1`, `outside=[]`（零回退）** 且单个文件 `<= 632 MB`：
+    - `qwen35_embed.bin`（`970.95 MB`，I8 + row scale + `convrot_gs=256`，CPU 随机读行）
+    - `qwen35_c0..c7.pte`（8 片×4 层 = 24 GDN + 8 Attn，末片含 `final_norm`，每片 `441.45~441.47 MB`）
+    - `moss_stem.pte`（`169.13 MB`）、`moss_c0..c1/c3..c4.pte`（`631.61/631.61/631.61/459.35 MB`）、`moss_c2.pte`（L22 独立 `57.42 MB`, `skip_on_uncond=true`）、`moss_head.pte`（`1.52 MB`）
+    - `flux2_vae_t256_fp16.pte`（`53.38 MB`, `force_fp16=True`, `small_texture_limits=True`）+ `vae_bn.bin`（`1024 B`）+ `tokenizer.json`（`20 MB`）
+  - **关键修复**：`Qwen35AttnLayer` 改为返回 2D `[S, rot_dim]` RoPE 并在 `[B, S, H, D]` 布局调用 `qwen35_apply_rope` 后再转置，对齐 `rope_hf.py` 与 `RotaryEmbedding.cpp:155` 断言。
+- **Linux `v1.7.0` Vulkan Lavapipe 数值与内存核验（`vk_e2e_serve`，`ctx=shell`）**：
+  - `qwen35_c0..c7` 全 32 层流式跑完（`pos`+`neg`）：峰值 `VmHWM=600,744 kB`（`586.7 MiB`，无泄漏），`qwen35_c0` 相对 `torchao` `mae=1.285e-06`，全 32 层相对 `int8_convrot` 参考 `POS cos=0.9508 (rms 2.0058 vs 2.0102)`、`NEG cos=0.9123 (rms 1.9716 vs 1.9819)`。
+  - `moss_stem` `o0/o1/o2 mae = 4.672e-06 / 8.907e-08 / 3.988e-08`、`moss_head mae=2.412e-06`、`moss_c2`（含 `BoolTensor` 右填充掩码）`mae=8.887e-05`。
+  - 42 层 DiT + Stem + Head 常驻加载并执行完整 CFG 第 1 步（`skip_on_uncond=true` 跳过 L22）：峰值 **`VmHWM=3,269,792 kB`（`3.12 GiB`）**（加载后 `2,844,644 kB`），第 1 步 `rms=0.9841`（FP32 `0.9844` / `torchao` `0.9842`）；因 Lavapipe 软件光栅化单步耗时 `432.8s`，未在 Lavapipe 上跑满 12 步。
+  - `flux2_vae_t256_fp16.pte` 解码真实橘猫 `latent`：相对 PyTorch **`mae_255=0.207`, `psnr_db=54.92 dB`**。
+- **并存 Android 文生图应用 `com.at2i.node.vk`（`research/executorch/t2i_apk/` + `.github/workflows/at2i-vk-apk.yml`）**：
+  - 独立包名、端口 `8084` / UDP `4715`、`CPU_ALLOWED=false`、`LOAD_MODE_MMAP`、零 Gradle、16 KB 对齐、v2/v3 签名，不改动 `main` 与 `v3.0.0` `com.at2i.node`。
+  - 纯 Java 组件已对照 Python 实测：`ByteLevelBpe` `6/6` 一致（`1.73s` 加载官方 `tokenizer.json`）、`HadConvRot.lookupEmbedRows` 误差 `1.788e-07`（padding 区 `0.0`）、`MossScheduler` 12 步 schedule 逐点一致、4D RoPE 误差 `4.619e-07`。
+  - **仍待真机实测**：`com.at2i.node.vk` APK 推送 `6.99 GiB` 模型包后的 SM8475 / MT6991 端到端出图速度、12 步稳定性、温度与 `ctx=app` 峰值 `VmHWM` 尚未验证。
+
+
 

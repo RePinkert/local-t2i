@@ -1,0 +1,71 @@
+name: at2i-vk-apk
+on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Publish prerelease at2i-vk-v0.4.0
+        required: false
+        default: "true"
+        type: string
+  push:
+    branches:
+      - autoresearch/executorch-gpu
+    paths:
+      - .github/workflows/at2i-vk-apk.yml
+      - research/executorch/t2i_apk/**
+      - research/executorch/build_t2i_apk.py
+permissions:
+  contents: write
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: autoresearch/executorch-gpu
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install Android SDK build-tools 35 and platform 35
+        run: |
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0" "platforms;android-35" > /dev/null
+          if [ "$SDK" != "/opt/android-sdk" ]; then
+            sudo ln -sfn "$SDK" /opt/android-sdk
+          fi
+      - name: Download ExecuTorch Vulkan AAR and deps
+        run: |
+          mkdir -p artifacts/aar/deps
+          curl -sfL -o artifacts/aar/executorch-android-vulkan-1.7.0.aar "https://repo1.maven.org/maven2/org/pytorch/executorch-android-vulkan/1.7.0/executorch-android-vulkan-1.7.0.aar"
+          curl -sfL -o artifacts/aar/deps/kotlin-stdlib-1.9.23.jar "https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/1.9.23/kotlin-stdlib-1.9.23.jar"
+          curl -sfL -o artifacts/aar/deps/fbjni-0.7.0.aar "https://repo1.maven.org/maven2/com/facebook/fbjni/fbjni/0.7.0/fbjni-0.7.0.aar"
+          curl -sfL -o artifacts/aar/deps/nativeloader-0.10.5.jar "https://repo1.maven.org/maven2/com/facebook/soloader/nativeloader/0.10.5/nativeloader-0.10.5.jar"
+      - name: Build and verify at2i-vk APK
+        run: |
+          python3 research/executorch/build_t2i_apk.py
+          /opt/android-sdk/build-tools/35.0.0/apksigner verify --verbose artifacts/at2i-vk.apk | head -n 12
+          /opt/android-sdk/build-tools/35.0.0/zipalign -c -P 16 4 artifacts/at2i-vk.apk
+          cp artifacts/at2i-vk.apk artifacts/at2i-vk-v0.4.0.apk
+          sha256sum artifacts/at2i-vk-v0.4.0.apk > artifacts/at2i-vk-v0.4.0.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: at2i-vk-v0.4.0
+          path: |
+            artifacts/at2i-vk-v0.4.0.apk
+            artifacts/at2i-vk-v0.4.0.sha256
+      - name: Publish prerelease
+        if: github.event_name == 'push' || inputs.publish_release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete at2i-vk-v0.4.0 --yes 2>/dev/null || true
+          gh release create at2i-vk-v0.4.0 \
+            --target "${{ github.sha }}" \
+            --prerelease \
+            --title "at2i-vk v0.4.0 (MOSS-Image ExecuTorch Vulkan T2I App)" \
+            --notes "Built by GitHub Actions from autoresearch/executorch-gpu. Side-by-side package com.at2i.node.vk v0.4.0 (port 8084 / UDP 4715), non-root, zero Gradle, 16KB page aligned, v2/v3 signed, CPU_ALLOWED=false. Supports chunked inline .pte MOSS-Image model packs with vk_manifest.json and SHA-256 verification." \
+            artifacts/at2i-vk-v0.4.0.apk artifacts/at2i-vk-v0.4.0.sha256

@@ -1,0 +1,557 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>文生图 VK</title>
+<style>
+:root {
+  --bg: #0f172a;
+  --card: #1e293b;
+  --line: #334155;
+  --text: #f1f5f9;
+  --muted: #94a3b8;
+  --accent: #38bdf8;
+  --accent2: #0284c7;
+  --ok: #22c55e;
+  --warn: #f59e0b;
+  --err: #ef4444;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  padding: 14px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.45;
+}
+.header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+}
+.title { font-size: 19px; font-weight: 700; letter-spacing: 0.2px; }
+.badge {
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #0c4a6e;
+  color: #7dd3fc;
+  font-weight: 600;
+}
+.badge.ready { background: #14532d; color: #86efac; }
+.badge.missing { background: #78350f; color: #fde68a; }
+.tabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.tab {
+  flex: 1;
+  text-align: center;
+  padding: 8px 6px;
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--muted);
+  border: 1px solid var(--line);
+  font-weight: 600;
+  cursor: pointer;
+}
+.tab.active {
+  background: #0c4a6e;
+  color: var(--text);
+  border-color: var(--accent);
+}
+.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px;
+  margin-bottom: 12px;
+}
+.hidden { display: none; }
+label {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  margin: 8px 0 4px;
+}
+textarea, input[type="text"], input[type="number"] {
+  width: 100%;
+  background: #0b1220;
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 9px 10px;
+  font-size: 14px;
+  font-family: inherit;
+}
+textarea { min-height: 76px; resize: vertical; }
+.row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.row > div { flex: 1; }
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.btn {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  padding: 10px 14px;
+  border: none;
+  border-radius: 9px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  background: var(--accent2);
+  color: #fff;
+}
+.btn:disabled { opacity: 0.5; }
+.btn.secondary { background: #334155; color: var(--text); }
+.btn.danger { background: #b91c1c; color: #fff; }
+.btn.block { width: 100%; margin-top: 10px; }
+.bar-wrap {
+  height: 8px;
+  background: #0b1220;
+  border-radius: 999px;
+  overflow: hidden;
+  margin: 8px 0;
+}
+.bar {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #0284c7, #38bdf8);
+  transition: width 0.25s ease;
+}
+.kv {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 10px;
+  font-size: 12px;
+}
+.kv .k { color: var(--muted); }
+.kv .v { color: var(--text); word-break: break-all; }
+.preview {
+  width: 100%;
+  border-radius: 10px;
+  background: #0b1220;
+  border: 1px solid var(--line);
+  margin-top: 8px;
+}
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  background: #0b1220;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 220px;
+  overflow-y: auto;
+  color: #cbd5e1;
+}
+.file-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid #263449;
+  font-size: 12px;
+}
+.file-item:last-child { border-bottom: none; }
+.ok-txt { color: var(--ok); }
+.warn-txt { color: var(--warn); }
+.err-txt { color: var(--err); }
+.gallery-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.gallery-card {
+  background: #0b1220;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px;
+}
+.gallery-card img {
+  width: 100%;
+  border-radius: 6px;
+  display: block;
+}
+.small { font-size: 11px; color: var(--muted); margin-top: 4px; word-break: break-all; }
+</style>
+</head>
+<body>
+<div class="header">
+  <div class="title">文生图 VK</div>
+  <div id="statusBadge" class="badge">检测中</div>
+</div>
+
+<div class="tabs">
+  <div class="tab active" data-tab="gen">生成</div>
+  <div class="tab" data-tab="models">模型包</div>
+  <div class="tab" data-tab="gallery">画廊</div>
+  <div class="tab" data-tab="logs">日志</div>
+</div>
+
+<div id="tab-gen">
+  <div class="card">
+    <div class="kv" id="healthKv">
+      <span class="k">后端</span><span class="v">ExecuTorch Vulkan 1.7.0（禁止 CPU 回退）</span>
+      <span class="k">设备</span><span class="v" id="socText">-</span>
+      <span class="k">模型</span><span class="v" id="packText">-</span>
+      <span class="k">内存</span><span class="v" id="memText">-</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <label for="prompt">正向提示词（支持中英文）</label>
+    <textarea id="prompt" placeholder="a cute orange cat sitting on a sunlit windowsill, warm photography">a cute orange cat sitting on a sunlit windowsill, warm photography</textarea>
+
+    <label for="negPrompt">反向提示词（可留空）</label>
+    <input type="text" id="negPrompt" placeholder="">
+
+    <div class="row">
+      <div>
+        <label for="steps">步数</label>
+        <input type="number" id="steps" value="12" min="1" max="50">
+      </div>
+      <div>
+        <label for="cfg">CFG</label>
+        <input type="number" id="cfg" value="3.0" step="0.1" min="1.0" max="12.0">
+      </div>
+      <div>
+        <label for="seed">种子</label>
+        <input type="number" id="seed" value="42">
+      </div>
+    </div>
+
+    <div class="check-row">
+      <input type="checkbox" id="keepDit" checked>
+      <label for="keepDit" style="margin:0;color:var(--text);">采样期保持 DiT 分片常驻（避免每步重编着色器）</label>
+    </div>
+
+    <div class="row" style="margin-top:12px;">
+      <button id="genBtn" class="btn" style="flex:2;">生成图像</button>
+      <button id="cancelBtn" class="btn danger" style="flex:1;" disabled>取消</button>
+    </div>
+
+    <div class="bar-wrap"><div id="progBar" class="bar"></div></div>
+    <div id="progText" class="small">就绪</div>
+  </div>
+
+  <div id="resultCard" class="card hidden">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <strong>最新结果</strong>
+      <span id="healthTag" class="small"></span>
+    </div>
+    <img id="resultImg" class="preview" src="" alt="generated">
+    <div id="timingText" class="small"></div>
+    <div class="row" style="margin-top:10px;">
+      <button id="saveBtn" class="btn secondary" style="flex:1;">存入相册</button>
+      <button id="shareBtn" class="btn secondary" style="flex:1;">分享</button>
+    </div>
+  </div>
+</div>
+
+<div id="tab-models" class="hidden">
+  <div class="card">
+    <div class="small" style="margin-top:0;">模型目录（可通过 adb push 推入，或点下方文件选择器导入）：</div>
+    <div id="modelsDir" class="mono" style="margin-top:6px;">-</div>
+    <div class="row" style="margin-top:10px;">
+      <button id="copyDirBtn" class="btn secondary" style="flex:1;">复制路径</button>
+      <button id="pickFileBtn" class="btn secondary" style="flex:1;">导入文件</button>
+    </div>
+    <div class="row" style="margin-top:8px;">
+      <button id="verifyBtn" class="btn secondary" style="flex:1;">校验 SHA-256</button>
+      <button id="dlBtn" class="btn" style="flex:1;">按清单下载</button>
+    </div>
+    <div id="dlText" class="small"></div>
+  </div>
+
+  <div class="card">
+    <label for="manifestInput">导入或更新 vk_manifest.json</label>
+    <textarea id="manifestInput" placeholder="粘贴 vk_manifest.json 内容"></textarea>
+    <button id="saveManifestBtn" class="btn block">保存清单</button>
+  </div>
+
+  <div class="card">
+    <strong>分片状态</strong>
+    <div id="packSummary" class="small"></div>
+    <div id="fileList" style="margin-top:6px;"></div>
+  </div>
+</div>
+
+<div id="tab-gallery" class="hidden">
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+      <strong>本地画廊</strong>
+      <button id="refreshGalleryBtn" class="btn secondary" style="padding:5px 10px;font-size:12px;">刷新</button>
+    </div>
+    <div id="galleryGrid" class="gallery-grid"></div>
+  </div>
+</div>
+
+<div id="tab-logs" class="hidden">
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+      <strong>运行日志（ctx=app）</strong>
+      <div class="row" style="gap:6px;">
+        <button id="refreshLogsBtn" class="btn secondary" style="padding:5px 10px;font-size:12px;">刷新</button>
+        <button id="copyLogsBtn" class="btn secondary" style="padding:5px 10px;font-size:12px;">复制</button>
+      </div>
+    </div>
+    <div id="logsBox" class="mono">暂无日志</div>
+  </div>
+</div>
+
+<script>
+var lastImage = "";
+var pollTimer = null;
+
+function byId(id) { return document.getElementById(id); }
+
+function fmtMb(bytes) {
+  return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+}
+
+function fmtKbMb(kb) {
+  if (!kb || kb < 0) { return "-"; }
+  return (kb / 1024).toFixed(0) + " MB";
+}
+
+function switchTab(name) {
+  var tabs = document.querySelectorAll(".tab");
+  for (var i = 0; i < tabs.length; i++) {
+    var t = tabs[i];
+    var act = t.getAttribute("data-tab") === name;
+    t.className = act ? "tab active" : "tab";
+    byId("tab-" + t.getAttribute("data-tab")).className = act ? "" : "hidden";
+  }
+  if (name === "models") { loadModels(); }
+  if (name === "gallery") { loadGallery(); }
+  if (name === "logs") { loadLogs(); }
+}
+
+function apiJson(url, opts) {
+  return fetch(url, opts || {}).then(function(r) {
+    return r.json().then(function(d) {
+      if (!r.ok) { throw new Error(d.error || ("HTTP " + r.status)); }
+      return d;
+    });
+  });
+}
+
+function loadHealth() {
+  return apiJson("/health").then(function(d) {
+    var badge = byId("statusBadge");
+    if (d.ready) {
+      badge.textContent = "模型已就绪";
+      badge.className = "badge ready";
+    } else {
+      badge.textContent = "缺少 " + d.missing_count + " 文件";
+      badge.className = "badge missing";
+    }
+    byId("socText").textContent = (d.device_model || "-") + " / " + (d.soc_model || "-");
+    byId("packText").textContent = d.pack_name ? (d.pack_name + " (" + d.width + "x" + d.height + ", " + d.quant + ")") : "未导入模型包";
+    byId("memText").textContent = "可用 " + fmtKbMb(d.mem_avail_kb) + " / 总 " + fmtKbMb(d.mem_total_kb) + " / VmHWM " + fmtKbMb(d.vm_hwm_kb);
+    byId("modelsDir").textContent = d.models_dir || "-";
+    if (d.downloading) {
+      byId("dlText").textContent = "下载中 " + d.download_percent + "%: " + d.download_text;
+    } else if (d.download_text) {
+      byId("dlText").textContent = d.download_text;
+    }
+    if (d.running && !pollTimer) {
+      startPolling();
+    }
+  }).catch(function(e) {
+    byId("progText").textContent = "服务连接中: " + e.message;
+  });
+}
+
+function loadModels() {
+  return apiJson("/models").then(function(d) {
+    byId("modelsDir").textContent = d.models_dir || "-";
+    if (!d.has_manifest) {
+      byId("packSummary").textContent = "尚未检测到 vk_manifest.json";
+      byId("fileList").innerHTML = "";
+      return;
+    }
+    byId("packSummary").textContent = d.name + " | 已就绪 " + fmtMb(d.present_bytes) + " / " + fmtMb(d.total_bytes);
+    var html = "";
+    for (var i = 0; i < d.files.length; i++) {
+      var f = d.files[i];
+      var cls = f.ok ? "ok-txt" : "warn-txt";
+      var st = f.ok ? "OK" : (f.actual_bytes > 0 ? "大小不符" : "缺失");
+      html += "<div class='file-item'><span>" + f.file + "</span><span class='" + cls + "'>" + fmtMb(f.actual_bytes) + " / " + fmtMb(f.expected_bytes) + " (" + st + ")</span></div>";
+    }
+    byId("fileList").innerHTML = html;
+  }).catch(function(e) {
+    byId("packSummary").textContent = "读取失败: " + e.message;
+  });
+}
+
+function loadGallery() {
+  return apiJson("/gallery").then(function(list) {
+    var grid = byId("galleryGrid");
+    if (!list.length) {
+      grid.innerHTML = "<div class='small'>暂无图片</div>";
+      return;
+    }
+    var html = "";
+    for (var i = 0; i < list.length; i++) {
+      var name = list[i];
+      html += "<div class='gallery-card'><img src='/gallery/" + name + "' alt='" + name + "'><div class='small'>" + name + "</div></div>";
+    }
+    grid.innerHTML = html;
+  });
+}
+
+function loadLogs() {
+  return apiJson("/logs").then(function(d) {
+    var txt = "ctx=" + d.ctx + " vm_hwm_kb=" + d.vm_hwm_kb + " mem_avail_kb=" + d.mem_avail_kb + "\n";
+    if (d.error) { txt += "ERROR: " + d.error + "\n"; }
+    txt += d.logs || "(empty)";
+    byId("logsBox").textContent = txt;
+  });
+}
+
+function startPolling() {
+  byId("genBtn").disabled = true;
+  byId("cancelBtn").disabled = false;
+  if (pollTimer) { clearInterval(pollTimer); }
+  pollTimer = setInterval(function() {
+    apiJson("/progress").then(function(p) {
+      byId("progBar").style.width = (p.percent || 0) + "%";
+      byId("progText").textContent = (p.detail || p.phase || "") + " (" + (p.percent || 0) + "%)";
+      if (!p.running) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+        byId("genBtn").disabled = false;
+        byId("cancelBtn").disabled = true;
+        if (p.error) {
+          byId("progText").textContent = "失败: " + p.error;
+        } else if (p.image) {
+          lastImage = p.image;
+          byId("resultCard").className = "card";
+          byId("resultImg").src = "/gallery/" + p.image + "?t=" + Date.now();
+          byId("healthTag").textContent = p.healthy ? "像素正常" : "像素异常警告";
+          byId("healthTag").className = p.healthy ? "small ok-txt" : "small err-txt";
+          byId("timingText").textContent = "总计 " + (p.elapsed_ms / 1000).toFixed(1) + "s | TE " + (p.te_ms / 1000).toFixed(1) + "s | DiT " + (p.dit_ms / 1000).toFixed(1) + "s | VAE " + (p.vae_ms / 1000).toFixed(1) + "s | VmHWM " + fmtKbMb(p.vm_hwm_kb);
+        }
+        loadHealth();
+        loadLogs();
+      }
+    }).catch(function() {});
+  }, 600);
+}
+
+window.refreshAll = function() {
+  loadHealth();
+  loadModels();
+};
+
+var tabBtns = document.querySelectorAll(".tab");
+for (var i = 0; i < tabBtns.length; i++) {
+  tabBtns[i].addEventListener("click", function() {
+    switchTab(this.getAttribute("data-tab"));
+  });
+}
+
+byId("genBtn").addEventListener("click", function() {
+  var payload = {
+    prompt: byId("prompt").value,
+    negative_prompt: byId("negPrompt").value,
+    steps: parseInt(byId("steps").value || "12", 10),
+    cfg: parseFloat(byId("cfg").value || "3.0"),
+    seed: parseInt(byId("seed").value || "42", 10),
+    keep_dit_resident: byId("keepDit").checked,
+    backend: "vulkan",
+    async: true
+  };
+  apiJson("/v1/images/generations", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload)
+  }).then(function() {
+    startPolling();
+  }).catch(function(e) {
+    byId("progText").textContent = "无法启动: " + e.message;
+  });
+});
+
+byId("cancelBtn").addEventListener("click", function() {
+  apiJson("/cancel", { method: "POST" }).catch(function() {});
+});
+
+byId("saveBtn").addEventListener("click", function() {
+  if (lastImage && window.androidVk) { window.androidVk.saveToAlbum(lastImage); }
+});
+
+byId("shareBtn").addEventListener("click", function() {
+  if (lastImage && window.androidVk) { window.androidVk.shareImage(lastImage); }
+});
+
+byId("copyDirBtn").addEventListener("click", function() {
+  if (window.androidVk) { window.androidVk.copyText(byId("modelsDir").textContent); }
+});
+
+byId("pickFileBtn").addEventListener("click", function() {
+  if (window.androidVk) { window.androidVk.pickModelFile(); }
+});
+
+byId("verifyBtn").addEventListener("click", function() {
+  byId("dlText").textContent = "校验 SHA-256 中...";
+  apiJson("/models/verify", { method: "POST" }).then(function(d) {
+    byId("dlText").textContent = d.ok ? "全部文件 SHA-256 校验通过" : "存在缺失或哈希不匹配文件";
+  }).catch(function(e) {
+    byId("dlText").textContent = "校验失败: " + e.message;
+  });
+});
+
+byId("dlBtn").addEventListener("click", function() {
+  apiJson("/models/download", { method: "POST" }).then(function() {
+    byId("dlText").textContent = "已开始后台下载...";
+    setTimeout(loadHealth, 800);
+  }).catch(function(e) {
+    byId("dlText").textContent = "下载启动失败: " + e.message;
+  });
+});
+
+byId("saveManifestBtn").addEventListener("click", function() {
+  apiJson("/models/manifest", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: byId("manifestInput").value
+  }).then(function() {
+    byId("dlText").textContent = "清单已保存";
+    loadHealth();
+    loadModels();
+  }).catch(function(e) {
+    byId("dlText").textContent = "清单格式错误: " + e.message;
+  });
+});
+
+byId("refreshGalleryBtn").addEventListener("click", loadGallery);
+byId("refreshLogsBtn").addEventListener("click", loadLogs);
+byId("copyLogsBtn").addEventListener("click", function() {
+  if (window.androidVk) { window.androidVk.copyText(byId("logsBox").textContent); }
+});
+
+loadHealth();
+setInterval(loadHealth, 4000);
+</script>
+</body>
+</html>
