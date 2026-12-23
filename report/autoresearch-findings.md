@@ -176,3 +176,45 @@
   - **禁止外推小宽度延迟**：`dim=256 / seq=32` 下 SM8475 全面快于 MT6991（`0.8~4.3 ms` vs `2.2~10.0 ms`），该尺度受提交与驱动调度开销主导，不可用于推断真实宽度 `dim=3072 / 6144` 的端到端速度。
   - **跨端 `moss_rope_time` 小差异**：MT6991 `mae=1.121e-06`（SM8475 `4.944e-08`），属超越函数编译器舍入差异，影响可忽略。
   - **唯一剩余关键验证**：(1) 真实宽度（`dim=3072` `60.77 MB/层` `.ptd`，`seq=512 / 4096 / 7904`）双平台单层延迟与 VRAM 上限；(2) 真实权重端到端画质与 Krea 2 敏感层混合精度校准。
+
+## 9. 真实权重与社区 `.safetensors` 实测（`Moody Moss Mix V4.1` vs 官方 `SFT BF16`）
+
+- **工具新增**：[safetensors_to_ptd.py](research/executorch/safetensors_to_ptd.py)（支持本地与 HTTP Range 零拷贝解析 `.safetensors` 头部、剥离 `model.diffusion_model.` / `diffusion_model.` 前缀、解析文件级 `_quantization_metadata` 与逐层 `*.comfy_quant` `U8` JSON、拒绝未实现逆旋转的 `int8_convrot`、FP8 `weight_scale` 反量化、`qkv` 拆分、真实层量化误差评估与 `.pte` 骨架 + `.ptd` 槽位重映射热替换）。
+- **Civitai `3007871` 可达性与公开镜像**：
+  - Civitai `3007871`（`Moody Moss Mix` V7.2：`clean-int8_convrot` `4.74 GiB` / `clean-fp8` `4.73 GiB` / `clean` BF16 `9.47 GiB`）直链下载返回 `HTTP 401: Unauthorized`，需用户 Civitai API Token；未绕过鉴权。
+  - 本次改用无需鉴权的公开 Hugging Face 镜像实测：`catlover1937/moody-moss-mix`（`Moody-Moss-Mix-V4.1_00001__clean-fp8.safetensors` `5,082,776,746 B` 与 `clean-int8_convrot` `5,088,901,904 B`）与官方 `Comfy-Org/MOSS-Image`（`moss_image_sft_bf16.safetensors` 与 `moss_image_sft_int8_convrot.safetensors`）。
+- **格式与拓扑兼容性审计（42 层 DiT 逐项对齐）**：
+  - 剥离 `model.diffusion_model.` 前缀后，`Moody V4.1 FP8` 与官方 `SFT BF16` 零 shape 差异、零多余键，仅缺少可确定性生成的 `rope.bands`（`F32 [16]`）。
+  - 单层 `layers.{i}.*` 仅含 8 个张量（无 bias）：`norm1/norm2 [3072]`、`q_norm/k_norm [128]`、融合 `proj.qkv [9216, 3072]`（沿 dim 0 拆为三份 `[3072, 3072]`）、`proj.o [3072, 3072]`、`proj.ffn_up_gate [16384, 3072]`、`proj.ffn_down [3072, 8192]`，与 `MossDiTBlock(dim=3072, ffn_dim=8192, heads=24)` 精确一一对应。
+  - **社区量化格式分化**：`FP8` 版本带标量 `BF16 []` `weight_scale`（无旋转，可直接反量化）；而 **官方与 Moody 的 `int8_convrot` 版本均启用 `convrot=true, convrot_groupsize=256`**（Moody 写在 `__metadata__["_quantization_metadata"]["layers"]`，Comfy-Org 写在 168 个逐层 `*.comfy_quant` `U8 [72]` JSON 张量），直接当作线性 INT8 读出会破坏数值，脚本已按元数据显式拦截报错。
+  - **FP64 权重偏移核查**：`SFT BF16 -> FP8 E4M3 RTN` 噪声底为 `rel_l2=0.02646`；真实 `SFT BF16 <-> Moody V4.1 FP8` 投影差异为 `0.02715~0.03483`（`cos=0.999395~0.999635`），且两端均为 BF16 的 `norm1.weight` 偏移 `0.00072~0.00165`，证明社区版在 FP8 噪声底之外确有微调/融合偏移。
+- **真实权重单层量化 SNR（`dim=3072, ffn_dim=8192, heads=24, seq=32, seed=42`）**：
+
+| 权重层 | 方案 | 整块 SNR (dB) | 整块 Cosine | 整块 MAE | 单投影 `w4a8_g128` 最低/最高 SNR (dB) |
+| --- | --- | ---: | ---: | ---: | --- |
+| `sft_l0` | `w4a8_g128` / `int4_wo_g128` / `w4a8_g32` | 11.64 / 11.70 / 13.59 | 0.9658 / 0.9662 / 0.9780 | 5.673 / 5.639 / 4.536 | 14.98 (`v`) ~ 19.05 (`o`) |
+| `sft_l20` | `w4a8_g128` / `int4_wo_g128` / `w4a8_g32` | 9.22 / 9.27 / 10.96 | 0.9400 / 0.9408 / 0.9598 | 8.939 / 8.885 / 7.351 | 18.45 (`ffn_down`) ~ 19.09 (`o`) |
+| `sft_l41` | `w4a8_g128` / `int4_wo_g128` / `w4a8_g32` | 5.61 / 5.62 / 6.38 | 0.8626 / 0.8634 / 0.8842 | 33.308 / 33.049 / 31.098 | 17.60 (`q`) ~ 19.06 (`o`) |
+| `moody_v41_l0` | `w4a8_g128` / `int4_wo_g128` / `w4a8_g32` | 11.84 / 11.90 / 13.43 | 0.9670 / 0.9674 / 0.9771 | 5.639 / 5.601 / 4.620 | 14.97 (`v`) ~ 19.03 (`o`) |
+| `moody_v41_l20` | `w4a8_g128` / `int4_wo_g128` / `w4a8_g32` | 9.56 / 9.62 / 10.68 | 0.9445 / 0.9452 / 0.9571 | 8.651 / 8.589 / 7.608 | 18.42 (`ffn_down`) ~ 19.05 (`o`) |
+| `moody_v41_l41` | `w4a8_g128` / `int4_wo_g128` / `w4a8_g32` | 5.21 / 5.52 / 6.60 | 0.8486 / 0.8588 / 0.8894 | 34.340 / 33.313 / 29.890 | 17.62 (`q`) ~ 19.05 (`o`) |
+
+- **真实权重离群值与旋转诊断（推翻代理 `57.49 dB` 的乐观结论）**：
+  - 此前随机权重代理报告 MOSS `w4a8_g128` 达 `57.49 dB`，而真实 MOSS 存在极强重尾离群值：`sft_l0 proj.ffn_down` `max/rms=103.41`（`max/mean=132.23`）、`sft_l41 proj.ffn_up_gate` `max/rms=112.72`（`max/mean=157.87`）、`sft_l41 norm1.weight` `rms=3.49 / max=12.75`。
+  - 社区 `FP8 -> INT4` 二次量化与官方 `BF16 -> INT4` 在单投影上仅差 **`0.00~0.06 dB`**，且 `w4a8_g128` 与 `int4_wo_g128` 整块仅差 `0.01~0.31 dB`，表明瓶颈在 **4-bit 权重 RTN 与离群值**（非 FP8 噪声底，也非动态 INT8 激活量化）。
+  - 离线 Hadamard-256 分组旋转验证：把 `max/rms` 从 `41.62~112.72` 压至 `8.17~11.16`（降 `4~11` 倍），各投影 `w4a8_g128` 全部收敛至 **`19.03~19.14 dB`**；作为对照，`int8_g128` 单投影可达 **`42.23~43.34 dB`**（高出约 `24 dB`）。
+  - **口径提醒**：整块测试仍使用 `x, rope, mod ~ N(0, 1)` 随机输入（L41 `norm1` `rms=3.49` 会放大输出至 `mean_abs=21.9~26.2`），真实扩散激活分布下的全 42 层误差与出图质量需进一步端到端验证。
+- **`.pte` 骨架 + `.ptd` 热替换验证（`v1.7.0` Vulkan Lavapipe，`ctx=shell`，单分区零回退）**：
+
+| 方案 | `.pte` (B) | `.ptd` (B) | 槽位数 | 朴素替换 | 重映射替换 vs 自身参考 `mae` | 重映射替换 vs `sft_l0` `mae`（eager 基准） | 峰值 `VmHWM` |
+| --- | ---: | ---: | ---: | --- | ---: | ---: | ---: |
+| `w4a8_g128` (`sft_l0` / `moody_l0`) | 24,368 | 63,730,048 | 25 | `err`（仅 3/25 键重合） | `0.685` / `0.671`（占 `mean_abs` `3.1%`） | `4.806`（`4.833`） | 188,316 kB |
+| `w4a8_g128` (`moody_l20`) | 24,368 | 63,730,048 | 25 | `err`（仅 3/25 键重合） | `1.109`（占 `mean_abs` `4.2%`） | `34.310`（`34.327`） | 188,316 kB |
+| `int4_wo_g128` (`sft_l0` / `moody_l0`) | 20,784 | 60,190,336 | 19 | `err`（仅 3/19 键重合） | **`4.889e-05` / `4.811e-05`** | **`4.756468`（`4.756468`）** | 169,460 kB |
+
+- **关键工程发现**：
+  - **ExecuTorch `VkGraphBuilder` 默认用张量字节的 SHA-256 作为 `named_key`**，导致不同权重或不同层朴素替换 `.ptd` 必然在 `VulkanBackend.cpp:324` 报 `Error::Internal (1)`（仅 3 个 4B 标量常量重合）。
+  - **槽位重映射热替换已跑通且比特级对齐**：按 `VkGraphBuilder` 初始遍历顺序（过滤 `merge_named_data_store` 阶段按哈希排序的重复写入）将目标层 `.ptd` 写入参考 `.pte` 的 `named_key`，同一 `20.8~24.4 KB` `.pte` 即可通吃 `SFT L0`、`Moody V4.1 L0` 与 `Moody V4.1 L20` 无需重编译。
+  - **定位 `w4a8_g128` 误差来源**：相同热替换流程下，`int4_wo_g128` 误差仅 `4.8e-05`（对比 `sft_l0` 与 eager 差异 6 位小数一致），而 `w4a8_g128` 在 Lavapipe 达 `0.671~1.109`（`3.1%~4.2%` 相对 `mean_abs`），证实来自 `linear_dq8ca_q4gsw` 动态 INT8 激活量化 kernel 舍入分叉（与第 8 节 SM8475 比 MT6991 粗 `194~35800` 倍同源）。真机需在双平台实测真实宽度 `w4a8_g128` vs `int4_wo_g128` 精度与延迟后再定默认方案。
+- **未验证边界**：(1) Civitai `V7.2` 直链尚未拉取（需 API Token）；(2) `int8_convrot`（`groupsize=256`）逆旋转加载与运行期激活旋转融合尚未实现；(3) 真实权重 `proj.qkv`（`q,k,v`）与 `ffn_up_gate`（`hidden,gate`）切分顺序待接入全 42 层端到端出图时对照官方 MOSS 参考校验；(4) 双平台真机尚未实测真实宽度 `dim=3072` 的 `.pte` + `.ptd` 延迟、误差与 VRAM。
+
