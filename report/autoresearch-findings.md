@@ -87,4 +87,36 @@
 - 包名：`com.at2i.etprobe` `0.3.0`（versionCode 3），免 root、离线、16 KB 页对齐（`ZIPALIGN_16K_OK`）、v3 签名通过。
 - 内置 **13 个 100% Vulkan 测试用例**：7 个 FP32 + 2 个 INT4（`q4gsw`）+ **3 个 W4A8（`dq8ca_q4gsw`）** + **1 个 `FP16 + BUFFER`**。
 - 发布通道：因当前插件代理访问 `uploads.github.com` 报 `HTTP 401`，已准备 `.github/workflows/et-vk-probe.yml`（`workflow_dispatch` + `GITHUB_TOKEN` 构建并发布 `et-vk-probe-v0.3.0`；合入 `main` 后即可在 GitHub Actions 页面一键出包）。
-- **下次有手机时必查 4 项**：(1) `1.6.0 .pte` 在 `1.7.0 libexecutorch.so` 的加载与运行兼容性；(2) **天玑 9400+（Immortalis-G925）** 与 **骁龙 8+ Gen 1（Adreno 730）** 的 `q4gsw` vs `dq8ca_q4gsw` 延迟与 `mae`；(3) `FP16+BUFFER` 相比默认 `TEXTURE_3D` 的稳定性差异；(4) `vm_hwm_kb` 与真机 VRAM 驱动分配余量。
+- **下次有手机时必查 4 项**：(1) `1.6.0 .pte` 在 `1.7.0 libexecutorch.so` 的加载与运行兼容性（MOSS 8/8 已在 Linux `v1.7.0` 提前通过，Krea 2 5/5 提前暴露 `TensorRef` 初始化故障，见第 6 节）；(2) **天玑 9400+（Immortalis-G925）** 与 **骁龙 8+ Gen 1（Adreno 730）** 的 `q4gsw` vs `dq8ca_q4gsw` 延迟与 `mae`；(3) `FP16+BUFFER` 相比默认 `TEXTURE_3D` 的稳定性差异；(4) `vm_hwm_kb` 与真机 VRAM 驱动分配余量。
+
+## 6. Linux / Colab Vulkan 运行时（`v1.7.0`）与跨版本实测
+
+- **新增工具链（仅位于 `research/executorch/`，不触碰 `main`）**：
+  - `setup_vk_runtime.sh`：一键安装 Vulkan 依赖、按需拉取 LunarG SDK `1.4.341.1` `glslc`、浅克隆 `pytorch/executorch` `v1.7.0`、编译并安装 Vulkan 运行时与 `vk_probe_runner`（默认开启 `EXECUTORCH_ENABLE_LOGGING=ON`）。
+  - `vk_runtime/CMakeLists.txt` 与 `vk_runtime/vk_probe_runner.cpp`：复用 `MainActivity.java` 的 `manifest.json` 契约，以 `Module::LoadMode::Mmap` 加载 `.pte`，输出 `vulkan_backend_registered`、`vulkan_backend_available`、`load_ms`、`first_ms`、`warm_avg_ms`、`mae` 与 `VmHWM`。
+  - `run_vk_probe.py`：调用 `build_probe_apk.export_probe_assets` 导出 13 个 `1.6.0 .pte` 用例，支持 `--icd auto|nvidia|lavapipe` 并输出报告 `artifacts/et_vk_probe_linux_report.json`。
+  - `colab_vk_runtime.ipynb`：Colab 一键运行 Notebook（含 NVIDIA Vulkan ICD 补齐、无硬件 GPU 时自动切 Lavapipe、结果 JSON 下载）。
+- **构建踩坑记录**：(1) Ubuntu apt 的 `glslc`（shaderc `2023.8`）缺少 `GL_EXT_integer_dot_product`，必须用 LunarG SDK `1.4.341.1` 的 `glslc` 并显式传 `-DGLSLC_PATH`（避免 CMake 优先缓存系统 `/bin/glslc`）；(2) ExecuTorch 源码目录名必须为 `executorch`；(3) 即使 `EXECUTORCH_BUILD_XNNPACK=OFF`，仍需初始化 `FP16 / FXdiv / cpuinfo / pthreadpool` 子模块；(4) `vulkan_backend` 与 `portable_ops_lib` 已自带 whole-archive 链接选项，下游不可再包 `$<LINK_LIBRARY:WHOLE_ARCHIVE,...>`。
+- **实测结果（`executorch==1.6.0` `.pte` -> `v1.7.0` Linux Vulkan 运行时，Lavapipe `llvmpipe` Mesa `25.2.8` / Vulkan `1.4.318`，`vulkan_backend_registered=true`，`vulkan_backend_available=true`，峰值 `VmHWM=218768 kB`）**：
+
+| 用例 | `.pte` (KB) | `load_ms` | `first_ms` | `warm_avg_ms` | `mae` | 状态 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `moss_dit_block` | 3351.0 | 834.8 | 2165.3 | 29.3 | `9.341e-09` | ok |
+| `moss_rope_time` | 2069.0 | 335.9 | 2068.0 | 7.4 | `1.959e-08` | ok |
+| `moss_te_hybrid` | 4254.6 | 292.3 | 2946.2 | 38.1 | `5.725e-08` | ok |
+| `moss_vae_block` | 809.2 | 590.8 | 1363.6 | 51.0 | `2.718e-07` | ok |
+| `moss_dit_block_q4g128` | 465.6 | 118.0 | 162.0 | 23.2 | `1.045e-08` | ok |
+| `moss_dit_block_w4a8_g128` | 495.8 | 168.7 | 355.4 | 23.2 | `1.126e-04` | ok |
+| `moss_dit_block_fp16_buf` | 1686.6 | 1032.3 | 3004.5 | 33.8 | `2.378e-04` | ok |
+| `moss_te_hybrid_w4a8_g128` | 629.0 | 51.2 | 889.4 | 26.6 | `1.590e-03` | ok |
+| `krea2_dit_block` | 4001.1 | 2.6 | - | - | - | err (`Staging.cpp:243`) |
+| `krea2_text_fusion` | 1823.3 | 1.3 | - | - | - | err (`Staging.cpp:243`) |
+| `krea2_vae_block` | 1952.0 | 0.7 | - | - | - | err (`Value.h:262`) |
+| `krea2_dit_block_q4g128` | 560.4 | 1.1 | - | - | - | err (`Staging.cpp:243`) |
+| `krea2_dit_block_w4a8_g128` | 597.0 | 1.2 | - | - | - | err (`Staging.cpp:243`) |
+
+- **提前暴露的真 bug（此前纯导出打分 `1000.0` 未覆盖 C++ delegate 初始化）**：
+  - 4 个 Krea 2 DiT / TextFusion 用例全部报 `prepack_standard at Staging.cpp:243: (graph.val_is_tref(tensor_data)) is false!`。直接原因是 `Krea2RMSNorm` 在 `models.py` 中传了动态计算的 `weight=self.weight + 1.0` 进入 `et_vk.rms_norm.default`（而非静态常量 `TensorRef`）。
+  - `krea2_vae_block` 报 `toTensorRef at Value.h:262: (isTensorRef()) is false!`，需进一步核查 `experiment.py` 中 `Conv3d -> Conv2d` 折叠后传给卷积/GroupNorm 的权重张量是否为常量引用。
+  - 上述问题在 Android 真机同样会直接 `load_forward` 失败；后续在 `experiment.py` 修复（常量折叠或拆出逐元素乘）后，直接复用 `run_vk_probe.py` 回归即可，不必等真机。
+- **边界声明**：本机 Lavapipe（CPU 仿真 Vulkan）仅用于验证 schema、delegate 初始化与参考数值误差；延迟、FP16 驱动坑、`BUFFER` vs `TEXTURE_3D` 稳定性与统一内存 `VmHWM` 仍待 Colab GPU 或真机（Adreno 730 / Immortalis-G925）验证。
