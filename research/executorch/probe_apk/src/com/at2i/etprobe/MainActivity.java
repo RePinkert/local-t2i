@@ -211,6 +211,25 @@ public class MainActivity extends Activity {
         return out;
     }
 
+    private static final class BoolTensor extends Tensor {
+        private final ByteBuffer data;
+
+        BoolTensor(ByteBuffer data, long[] shape, int[] dimOrder) {
+            super(shape, dimOrder);
+            this.data = data;
+        }
+
+        @Override
+        public DType dtype() {
+            return DType.BOOL;
+        }
+
+        @Override
+        public java.nio.Buffer getRawDataBuffer() {
+            return data;
+        }
+    }
+
     private Tensor loadTensor(JSONObject spec) throws Exception {
         String file = spec.getString("file");
         String dtype = spec.getString("dtype");
@@ -234,7 +253,7 @@ public class MainActivity extends Activity {
             return Tensor.fromBlob(arr, shape, dimOrder);
         }
         if ("bool".equals(dtype)) {
-            return Tensor.ones(shape, DType.BOOL);
+            return new BoolTensor(bb, shape, dimOrder);
         }
         return Tensor.fromBlobUnsigned(raw, shape, dimOrder);
     }

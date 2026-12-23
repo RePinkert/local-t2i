@@ -116,4 +116,32 @@
 | `krea2_dit_block_q4g128` | 558.5 | 24.6 | 42.1 | 42.7 | `1.639e-07` | ok |
 | `krea2_dit_block_w4a8_g128` | 595.1 | 27.0 | 92.1 | 45.3 | `4.878e-03` | ok |
 
-- **边界声明**：本机 Lavapipe（CPU 仿真 Vulkan）仅用于验证 schema、delegate 初始化与参考数值误差；真实着色器编译、FP16 驱动稳定性、延迟与统一内存 `VmHWM` 仍待骁龙 8+ Gen 1（Adreno 730）/ 天玑 9400+（Immortalis-G925）真机用 `et-vk-probe-v0.3.1.apk` 验证。
+- **边界声明**：本机 Lavapipe（CPU 仿真 Vulkan）仅用于验证 schema、delegate 初始化与参考数值误差；真实着色器编译、FP16 驱动稳定性、延迟与统一内存 `VmHWM` 以真机实测为准（骁龙 8+ Gen 1 首批实测见第 7 节）。
+
+## 7. 骁龙 8+ Gen 1 真机实测（`et-vk-probe-v0.3.1`，`ctx=app`）
+
+- 设备：`OnePlus CPH2417`、`hardware=qcom`、`soc_model=SM8475`（Adreno 730）、Android 15（SDK 35）、`MemTotal=15583572 kB`。
+- 内存：`MemAvailable` `6486748 -> 6473580 kB`（差值 `13168 kB`），峰值 **`VmHWM=255888 kB`（约 `249.9 MiB`）**。
+- **结果：可运行项 `9/9` 全部通过（零 Vulkan / Adreno 着色器或 FP16 驱动故障）**：
+
+| 用例 | `.pte` (KB) | `load_ms` | `first_ms` | `warm_avg_ms` | `warm_min_ms` | `mae` | 状态 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `moss_dit_block` | 3351.0 | 13.1 | 410.4 | 2.3 | 2.2 | `8.232e-09` | ok |
+| `moss_rope_time` | 2069.0 | 0.2 | 403.6 | 0.8 | 0.7 | `4.944e-08` | ok |
+| `moss_te_hybrid` | 4254.6 | 0.2 | 340.9 | 3.7 | 3.6 | `5.678e-08` | ok |
+| `moss_vae_block` | 809.2 | 0.2 | 208.7 | 3.9 | 3.7 | `2.306e-07` | ok |
+| `krea2_vae_block` | 655.2 | 0.2 | 12.7 | 2.1 | 2.0 | `1.270e-07` | ok |
+| `moss_dit_block_q4g128` | 465.6 | 0.2 | 83.2 | 2.8 | 2.7 | `8.566e-09` | ok |
+| `moss_dit_block_w4a8_g128` | 495.8 | 0.2 | 77.2 | 2.7 | 2.6 | `1.126e-04` | ok |
+| `moss_dit_block_fp16_buf` | 1686.6 | 0.3 | 407.7 | 2.1 | 2.0 | `2.308e-04` | ok |
+| `moss_te_hybrid_w4a8_g128` | 629.0 | 0.1 | 117.3 | 3.9 | 3.7 | `1.590e-03` | ok |
+| `krea2_dit_block` | 3999.3 | 0.2 | - | - | - | - | err (Java BOOL) |
+| `krea2_text_fusion` | 1819.8 | 5.0 | - | - | - | - | err (Java BOOL) |
+| `krea2_dit_block_q4g128` | 558.5 | 0.2 | - | - | - | - | err (Java BOOL) |
+| `krea2_dit_block_w4a8_g128` | 595.1 | 0.2 | - | - | - | - | err (Java BOOL) |
+
+- **关键结论**：
+  - `moss_dit_block_fp16_buf` 在 Adreno 730 上 **零崩溃且最快**（`2.1 ms`，FP32 为 `2.3 ms`）。
+  - 小宽度代理上 `w4a8_g128`（`2.7 ms`）略快于 `q4g128`（`2.8 ms`），数值误差与 Linux / Colab 完全一致。
+  - `krea2_vae_block` 修复后真机直接过（`2.1 ms`, `mae=1.270e-07`）。
+  - 其余 4 个 Krea 2 用例 `.pte` 均已在 `0.2~5.0 ms` 完成加载，报错仅为 Java 侧 `Tensor.ones() cannot be used with DType BOOL`（ExecuTorch `1.7.0` Android AAR 未提供 `BOOL` 工厂方法，但 C++ JNI `jni_layer_constants.h` 原生映射 `kTensorDTypeBool=11 -> ScalarType::Bool`）。已准备 `v0.3.2`（`BoolTensor extends Tensor` + direct `ByteBuffer`），待真机补齐最后 4 项。

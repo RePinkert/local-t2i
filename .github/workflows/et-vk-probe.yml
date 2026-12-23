@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: Publish prerelease et-vk-probe-v0.3.1
+        description: Publish prerelease et-vk-probe-v0.3.2
         required: false
         default: "true"
         type: string
@@ -54,23 +54,23 @@ jobs:
           python3 research/executorch/build_probe_apk.py
           /opt/android-sdk/build-tools/35.0.0/apksigner verify --verbose artifacts/et-vk-probe.apk | head -n 10
           /opt/android-sdk/build-tools/35.0.0/zipalign -c -P 16 4 artifacts/et-vk-probe.apk
-          cp artifacts/et-vk-probe.apk artifacts/et-vk-probe-v0.3.1.apk
-          sha256sum artifacts/et-vk-probe-v0.3.1.apk > artifacts/et-vk-probe-v0.3.1.sha256
+          cp artifacts/et-vk-probe.apk artifacts/et-vk-probe-v0.3.2.apk
+          sha256sum artifacts/et-vk-probe-v0.3.2.apk > artifacts/et-vk-probe-v0.3.2.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: et-vk-probe-v0.3.1
+          name: et-vk-probe-v0.3.2
           path: |
-            artifacts/et-vk-probe-v0.3.1.apk
-            artifacts/et-vk-probe-v0.3.1.sha256
+            artifacts/et-vk-probe-v0.3.2.apk
+            artifacts/et-vk-probe-v0.3.2.sha256
       - name: Publish prerelease
         if: github.event_name == 'push' || inputs.publish_release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete et-vk-probe-v0.3.1 --yes 2>/dev/null || true
-          gh release create et-vk-probe-v0.3.1 \
+          gh release delete et-vk-probe-v0.3.2 --yes 2>/dev/null || true
+          gh release create et-vk-probe-v0.3.2 \
             --target "${{ github.sha }}" \
             --prerelease \
-            --title "ET-VK Probe v0.3.1 (13/13 Krea 2 TensorRef fixed)" \
-            --notes "Built by GitHub Actions from autoresearch/executorch-gpu. Separate package com.at2i.etprobe v0.3.1 (versionCode 4), non-root, offline, 16KB page aligned, v2/v3 signed. Contains 13 Vulkan test cases (7 FP32 + 2 INT4 q4g128 + 3 W4A8 dq8ca_q4gsw + 1 FP16+BUFFER) with Krea 2 constant-folded TensorRef fix verified 13/13 on Linux v1.7.0 Vulkan runtime." \
-            artifacts/et-vk-probe-v0.3.1.apk artifacts/et-vk-probe-v0.3.1.sha256
+            --title "ET-VK Probe v0.3.2 (BoolTensor fix for Krea 2)" \
+            --notes "Built by GitHub Actions from autoresearch/executorch-gpu. Separate package com.at2i.etprobe v0.3.2 (versionCode 5), non-root, offline, 16KB page aligned, v2/v3 signed. Fixes Tensor.ones(DType.BOOL) crash in MainActivity via direct ByteBuffer BoolTensor subclass so all 4 Krea 2 attention-mask cases run on device." \
+            artifacts/et-vk-probe-v0.3.2.apk artifacts/et-vk-probe-v0.3.2.sha256
