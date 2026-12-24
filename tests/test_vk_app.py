@@ -376,3 +376,89 @@ def test_host_compiler_inspect_sha256_hadamard_vae_embed(tmp_path):
             h_ref[base + j] *= inv
     max_diff = max(abs(a - b) for a, b in zip(got_had, h_ref))
     assert max_diff < 1e-5
+
+
+def test_vk_templates_cover_every_kernel_tier_and_chunk():
+    idx = json.loads(TEMPLATES_INDEX.read_text(encoding="utf-8"))
+    templates = idx["templates"]
+    expected = {"flux2_vae_t256_fp16", "moss_head_dyn_fp32"}
+    for quant in ("int4_wo_g128", "w4a8_g128"):
+        expected.add(f"qwen35_c4_{quant}")
+        expected.add(f"qwen35_c4_last_{quant}")
+        expected.add(f"moss_stem_dyn_{quant}")
+        for tier in ("512", "768", "1024"):
+            for cnt in (1, 8, 11):
+                expected.add(f"moss_c{cnt}_t{tier}_{quant}")
+    assert set(templates) == expected
+    for name in sorted(expected):
+        fpath = TEMPLATES_DIR / templates[name]["file"]
+        assert fpath.is_file(), name
+
+
+def test_vk_model_panel_is_a_popup_and_not_a_banner_monolith():
+    text = _ui()
+    banners = text[text.index('<div class="banners"'):text.index('<main class="viewport">')]
+    for moved in ("compList", "scanFolderBtn", "pickFilesBtn", "downloadBtn", "compileBtn", "prepHint"):
+        assert f'id="{moved}"' not in banners, moved
+    for kept in ("openModelBtn", "collapseSetupBtn", "prepCancelBtn", "prepMeterBox"):
+        assert f'id="{kept}"' in banners, kept
+    modal = text[text.index('<div class="lightbox" id="modelModal"'):text.index('<div class="lightbox" id="convrotWarnModal"')]
+    for ident in ("compList", "scanFolderBtn", "pickFilesBtn", "downloadBtn", "compileBtn", "prepHint", "closeModelBtn", "modalCancelBtn"):
+        assert f'id="{ident}"' in modal, ident
+    assert 'data-tab="model"' in text
+    assert "function openModelModal()" in text
+    assert "function closeModelModal()" in text
+    assert "prepCollapsed" in text
+    assert "modelModal.hidden = true" in text
+
+
+def test_vk_ui_refreshes_models_when_any_job_ends():
+    text = _ui()
+    body = text[text.index("async function pollProgress()"):text.index("async function refreshGallery()")]
+    assert "await refreshAll();" in body
+    assert "finishedJob === 'generate'" in body
+    assert "activeJob = 'prepare'" in body
+    assert "pendingGenerate" in body
+    assert "data.status === 'preparing'" in text
+
+
+def test_vk_generate_auto_prepares_when_the_kernel_is_not_ready():
+    server = (SRC / "NodeServer.java").read_text(encoding="utf-8")
+    store = (SRC / "CompiledStore.java").read_text(encoding="utf-8")
+    pipeline = (SRC / "VkPipeline.java").read_text(encoding="utf-8")
+    assert "isReadyFor(reqQuant, reqCheckpoint)" in server
+    assert 'out.put("status", "preparing")' in server
+    assert "startPrepareJob(reqQuant" in server
+    assert "resetResultFields();" in server
+    assert "public synchronized boolean isReadyFor(" in store
+    assert "store.isTeReady(quant)" in pipeline
+    assert "store.isDitReady(ckptId, quant)" in pipeline
+
+
+def test_vk_kernel_switch_keeps_sources_and_readiness_is_per_kernel():
+    store = (SRC / "CompiledStore.java").read_text(encoding="utf-8")
+    assert "maybeCleanupRaw" not in store
+    assert store.count("delete_raw_after_compile") == 2
+    assert 'state.remove("delete_raw_after_compile")' in store
+    assert 'optBoolean("delete_raw_after_compile"' not in store
+    assert '!quant.equals(ckpt.optString("compiled_quant"' not in store
+    assert "compiled_tiers" in store
+    assert "requireSourcesLocked" in store
+    assert "requireReadyLocked" in store
+
+
+def test_vk_download_binds_the_role_and_rescans_keep_compiled_state():
+    store = (SRC / "CompiledStore.java").read_text(encoding="utf-8")
+    assert "未识别为 MOSS / Qwen3.5 / Flux.2 VAE 模型文件（识别结果：" in store
+    assert "sameSourceLocked" in store
+    assert 'throw new IOException("下载的 " + e.file + " 未被识别为 "' in store
+    assert "if (!isRoleBound(e.role, q))" in store
+
+
+def test_vk_state_file_is_never_clobbered_by_a_second_store():
+    store = (SRC / "CompiledStore.java").read_text(encoding="utf-8")
+    activity = (SRC / "MainActivity.java").read_text(encoding="utf-8")
+    assert "new CompiledStore(" not in activity
+    assert "if (changed) {" in store
+    assert "state.json.bad" in store
+    assert "galleryFileIn" in activity
