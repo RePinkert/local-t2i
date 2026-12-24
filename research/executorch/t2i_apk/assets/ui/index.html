@@ -516,15 +516,12 @@ a.save {
   background: var(--surface-scrim);
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
   padding: var(--space-4);
   gap: var(--space-3);
   z-index: 100;
 }
 .lightbox-stage {
   flex: 1;
-  width: 100%;
   min-height: 0;
   display: flex;
   align-items: center;
@@ -538,7 +535,6 @@ a.save {
   box-shadow: var(--shadow-2);
 }
 .lightbox-bar {
-  width: 100%;
   background: var(--surface-raised);
   border-radius: var(--radius);
   padding: var(--space-3) var(--space-4);
@@ -550,7 +546,16 @@ a.save {
 }
 .modal-card {
   max-width: 440px;
-  width: 92%;
+  width: 90%;
+}
+.model-modal {
+  max-width: 560px;
+  max-height: 86dvh;
+  overflow-y: auto;
+}
+.prep-strip {
+  padding: var(--space-3) var(--space-4);
+  gap: var(--space-2);
 }
 .log-box {
   margin: 0;
@@ -691,10 +696,11 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
       <button class="tab active" data-tab="create" type="button">创作</button>
       <button class="tab" data-tab="gallery" type="button">画廊</button>
       <button class="tab" data-tab="perf" type="button">性能</button>
+      <button class="tab" data-tab="model" type="button" id="modelTab">模型<span class="badge" id="modelTabBadge" hidden>待准备</span></button>
     </nav>
   </header>
 
-  <div class="banners">
+  <div class="banners" id="banners">
     <section class="card recovery" id="recoveryCard" hidden>
       <p class="setup-title" id="recoveryTitle">上次任务已中断</p>
       <p class="setup-desc" id="recoveryDesc"></p>
@@ -704,13 +710,11 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
       </div>
     </section>
 
-    <section class="card setup" id="setupCard" hidden>
+    <section class="card setup prep-strip" id="setupCard" hidden>
       <div class="section-head">
         <p class="setup-title" id="setupTitle">准备本地 MOSS-Image 模型（Vulkan GPU）</p>
         <span class="badge" id="setupBadge">待准备</span>
       </div>
-      <p class="setup-desc" id="setupDesc">直接扫描下载文件夹中的 MOSS 社区版 .safetensors 即可零拷贝预编译（类似游戏着色器预编译），无需手动移动文件，缺失的官方组件支持一键断点续传。</p>
-      <div class="comp-list" id="compList"></div>
       <div class="meter-box" id="prepMeterBox" hidden>
         <div class="meter"><div class="bar" id="prepBar"></div></div>
         <div class="meter-meta">
@@ -719,13 +723,10 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
         </div>
       </div>
       <div class="row">
-        <button class="quiet" id="scanFolderBtn" type="button">扫描模型文件夹</button>
-        <button class="quiet" id="pickFilesBtn" type="button">选择本地文件</button>
-        <button class="quiet" id="downloadBtn" type="button">一键下载缺失项</button>
-        <button class="quiet" id="compileBtn" type="button" hidden>开始本地预编译</button>
+        <button class="quiet" id="openModelBtn" type="button">模型准备</button>
         <button class="danger-text" id="prepCancelBtn" type="button" hidden>取消</button>
+        <button class="quiet" id="collapseSetupBtn" type="button">收起</button>
       </div>
-      <span class="hint" id="prepHint"></span>
     </section>
   </div>
 
@@ -847,7 +848,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
           </div>
 
           <details class="group" id="advancedGroup">
-            <summary class="group-label">高级选项（SoC 内核与设备）</summary>
+            <summary class="group-label" style="cursor:pointer">高级选项（SoC 内核与设备）</summary>
             <div class="adv-inner">
               <div class="group">
                 <span class="group-label">Vulkan 量化内核</span>
@@ -985,6 +986,35 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
   </main>
 </div>
 
+<div class="lightbox" id="modelModal" hidden>
+  <div class="card modal-card model-modal">
+    <div class="section-head">
+      <h2 class="section-title">本地模型准备</h2>
+      <div class="row">
+        <span class="badge" id="modelBadge">待准备</span>
+        <button class="quiet" id="closeModelBtn" type="button">收起</button>
+      </div>
+    </div>
+    <p class="setup-desc" id="setupDesc">直接扫描下载文件夹中的 MOSS 社区版 .safetensors 即可零拷贝预编译（类似游戏着色器预编译），无需手动移动文件，缺失的官方组件支持一键断点续传。</p>
+    <div class="comp-list" id="compList"></div>
+    <div class="meter-box" id="modalMeterBox" hidden>
+      <div class="meter"><div class="bar" id="modalBar"></div></div>
+      <div class="meter-meta">
+        <span id="modalPrepText">准备中…</span>
+        <span id="modalPrepEta"></span>
+      </div>
+    </div>
+    <div class="row">
+      <button class="quiet" id="scanFolderBtn" type="button">扫描模型文件夹</button>
+      <button class="quiet" id="pickFilesBtn" type="button">选择本地文件</button>
+      <button class="quiet" id="downloadBtn" type="button">一键下载缺失项</button>
+      <button class="quiet" id="compileBtn" type="button" hidden>开始本地预编译</button>
+      <button class="danger-text" id="modalCancelBtn" type="button" hidden>取消</button>
+    </div>
+    <span class="hint" id="prepHint"></span>
+  </div>
+</div>
+
 <div class="lightbox" id="convrotWarnModal" hidden>
   <div class="card modal-card">
     <div class="section-head">
@@ -1008,6 +1038,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
     <div class="row">
       <button class="quiet" id="lbAlbumBtn" type="button">存进相册</button>
       <button class="quiet" id="lbShareBtn" type="button">分享</button>
+      <a class="save" id="lbSaveLink" download="at2i-vk.png">保存图片</a>
       <button class="danger-text" id="lbDeleteBtn" type="button">删除</button>
       <button class="quiet" id="lbCloseBtn" type="button">关闭</button>
     </div>
@@ -1051,6 +1082,20 @@ const ratioDims = el('ratioDims');
 const ratioSub = el('ratioSub');
 const setupCard = el('setupCard');
 const setupBadge = el('setupBadge');
+const setupTitle = el('setupTitle');
+const banners = el('banners');
+const modelModal = el('modelModal');
+const modelBadge = el('modelBadge');
+const modelTabBadge = el('modelTabBadge');
+const openModelBtn = el('openModelBtn');
+const closeModelBtn = el('closeModelBtn');
+const collapseSetupBtn = el('collapseSetupBtn');
+const modalMeterBox = el('modalMeterBox');
+const modalBar = el('modalBar');
+const modalPrepText = el('modalPrepText');
+const modalPrepEta = el('modalPrepEta');
+const modalCancelBtn = el('modalCancelBtn');
+const lbSaveLink = el('lbSaveLink');
 const compList = el('compList');
 const prepMeterBox = el('prepMeterBox');
 const prepBar = el('prepBar');
@@ -1099,6 +1144,11 @@ let pollTimer = null;
 let telTimer = null;
 let histMem = [];
 let histCpu = [];
+let prepareBusy = false;
+let pendingGenerate = false;
+let activeJob = '';
+let prepCollapsed = false;
+try { prepCollapsed = localStorage.getItem('at2i_vk_prep_collapsed') === '1'; } catch (e) { }
 
 const TIER_HW_CAP = { '512': 1024, '768': 2304, '1024': 4096 };
 const TIER_LABELS = { '512': '512 快速', '768': '768 均衡', '1024': '1K 高清' };
@@ -1176,6 +1226,10 @@ function updateRatioPreview(resetImg) {
 }
 
 function switchTab(name) {
+  if (name === 'model') {
+    openModelModal();
+    return;
+  }
   currentTab = name;
   el('paneCreate').hidden = name !== 'create';
   el('paneGallery').hidden = name !== 'gallery';
@@ -1287,6 +1341,7 @@ function applySettings(snap) {
   } else {
     recoveryCard.hidden = true;
   }
+  updateStrip();
 }
 
 function applyModels(data) {
@@ -1308,34 +1363,85 @@ function applyModels(data) {
     nm.textContent = c.label;
     const sub = document.createElement('span');
     sub.className = 'comp-sub';
+    const st = c.state || (c.compiled ? 'ready' : (c.has_source ? 'compile' : 'download'));
     if (c.error) { sub.textContent = c.error; }
+    else if (st === 'download') { sub.textContent = '缺少源权重，需要下载或重新导入'; }
     else if (c.display_name) { sub.textContent = c.display_name + (c.quant_format ? ' · ' + c.quant_format : ''); }
     else { sub.textContent = '未检测到'; }
     meta.appendChild(nm);
     meta.appendChild(sub);
     const badge = document.createElement('span');
-    badge.className = 'badge' + (c.compiled ? '' : (c.error ? ' warn' : ''));
-    badge.textContent = c.compiled ? '已就绪' : (c.has_source ? '待预编译' : '缺失');
+    badge.className = 'badge' + (st === 'download' || c.error ? ' warn' : '');
+    badge.textContent = st === 'ready' ? '已就绪' : (st === 'compile' ? '待预编译' : '缺失');
     row.appendChild(meta);
     row.appendChild(badge);
     compList.appendChild(row);
   }
-  const showSetup = !ready || needsCompile;
-  setupCard.hidden = !showSetup;
-  compileBtn.hidden = !needsCompile;
-  if (ready && !needsCompile) {
-    modelStatus.textContent = 'Vulkan 就绪（' + (data.quant === 'w4a8_g128' ? 'W4A8' : 'INT4') + '）';
-  } else if (needsCompile) {
-    setupBadge.textContent = '待预编译';
-    modelStatus.textContent = '已识别文件，点击上方预编译';
-  } else {
-    setupBadge.textContent = '待准备';
-    modelStatus.textContent = '缺少必要模型组件';
+  const quantLabel = data.quant === 'w4a8_g128' ? 'W4A8' : 'INT4';
+  let badgeText = '已就绪';
+  let statusText = 'Vulkan 就绪（' + quantLabel + '）';
+  if (!ready && needsCompile) {
+    badgeText = '待预编译';
+    statusText = '已识别源权重，点「模型」预编译 ' + quantLabel + ' 内核';
+  } else if (!ready) {
+    badgeText = '待准备';
+    statusText = '缺少必要模型组件，点「模型」下载缺失项';
   }
+  setupBadge.textContent = badgeText;
+  setupBadge.className = 'badge' + (ready ? '' : ' warn');
+  modelBadge.textContent = badgeText;
+  modelBadge.className = 'badge' + (ready ? '' : ' warn');
+  modelTabBadge.textContent = badgeText;
+  modelTabBadge.hidden = ready;
+  setupTitle.textContent = ready
+    ? ('本地模型已就绪（' + quantLabel + ' 内核）')
+    : ('准备本地 MOSS-Image 模型（' + quantLabel + ' 内核）');
+  modelStatus.textContent = statusText;
+  compileBtn.hidden = !needsCompile;
+  updateStrip();
   cacheHint.textContent = '内部可用 ' + fmtSize(data.free_bytes) + ' · 已编译 ' + fmtSize(data.compiled_bytes) + ' · 下载缓存 ' + fmtSize(data.raw_cache_bytes) + '。默认仅监听本机回环地址。';
   if (data.pending_import) {
     window.at2iConvrotConfirm(data.pending_import);
   }
+}
+
+function updateStrip() {
+  const show = (!state.ready || prepareBusy) && !prepCollapsed;
+  setupCard.hidden = !show;
+  prepMeterBox.hidden = !prepareBusy;
+  modalMeterBox.hidden = !prepareBusy;
+  prepCancelBtn.hidden = !prepareBusy;
+  modalCancelBtn.hidden = !prepareBusy;
+  openModelBtn.textContent = prepareBusy ? '查看详情' : '模型准备';
+  banners.hidden = recoveryCard.hidden && setupCard.hidden;
+}
+
+function openModelModal() {
+  modelModal.hidden = false;
+  refreshModels();
+}
+
+function closeModelModal() {
+  modelModal.hidden = true;
+}
+
+async function refreshModels() {
+  try {
+    const res = await fetch('/models');
+    if (res.ok) { applyModels(await res.json()); }
+  } catch (e) { }
+}
+
+function setPrepProgress(p) {
+  const pct = Math.max(2, p.percent || 0) + '%';
+  const eta = p.eta_s > 0 ? ('剩余约 ' + fmtDuration(p.eta_s)) : '';
+  const text = p.detail || '处理中…';
+  prepBar.style.width = pct;
+  prepText.textContent = text;
+  prepEta.textContent = eta;
+  modalBar.style.width = pct;
+  modalPrepText.textContent = text;
+  modalPrepEta.textContent = eta;
 }
 
 async function refreshAll() {
@@ -1395,14 +1501,32 @@ async function runGenerate() {
     if (!res.ok) {
       say(data.error || '启动生成失败', true);
       go.disabled = false;
+      again.disabled = false;
       meter.hidden = true;
+      cancelBtn.hidden = true;
       return;
     }
+    if (data.status === 'preparing') {
+      pendingGenerate = true;
+      prepareBusy = true;
+      activeJob = 'prepare';
+      meter.hidden = true;
+      cancelBtn.hidden = true;
+      go.disabled = false;
+      again.disabled = false;
+      openModelModal();
+      updateStrip();
+      ensurePolling();
+      return;
+    }
+    activeJob = 'generate';
     ensurePolling();
   } catch (e) {
     say('请求失败：' + e.message, true);
     go.disabled = false;
+    again.disabled = false;
     meter.hidden = true;
+    cancelBtn.hidden = true;
   }
 }
 
@@ -1418,16 +1542,16 @@ async function pollProgress() {
     if (!res.ok) { return; }
     const p = await res.json();
     if (p.busy) {
-      if (p.mode === 'download' || p.mode === 'compile' || p.mode === 'repack') {
-        setupCard.hidden = false;
-        prepMeterBox.hidden = false;
-        prepCancelBtn.hidden = false;
-        prepBar.style.width = Math.max(2, p.percent || 0) + '%';
-        prepText.textContent = p.detail || '处理中…';
-        prepEta.textContent = p.eta_s > 0 ? ('剩余约 ' + fmtDuration(p.eta_s)) : '';
+      const preparing = p.mode === 'download' || p.mode === 'compile' || p.mode === 'repack';
+      if (preparing) {
+        prepareBusy = true;
+        activeJob = 'prepare';
+        updateStrip();
+        setPrepProgress(p);
         downloadBtn.disabled = true;
         compileBtn.disabled = true;
       } else {
+        activeJob = 'generate';
         meter.hidden = false;
         cancelBtn.hidden = false;
         go.disabled = true;
@@ -1442,12 +1566,15 @@ async function pollProgress() {
     }
     clearInterval(pollTimer);
     pollTimer = null;
+    const finishedJob = activeJob;
+    activeJob = '';
+    prepareBusy = false;
     downloadBtn.disabled = false;
     compileBtn.disabled = false;
-    prepCancelBtn.hidden = true;
     go.disabled = false;
     cancelBtn.hidden = true;
-    if (p.phase === 'done' && p.image) {
+    updateStrip();
+    if (finishedJob === 'generate' && p.phase === 'done' && p.image) {
       meter.hidden = true;
       currentImageName = p.image;
       const url = '/gallery/' + encodeURIComponent(p.image);
@@ -1463,19 +1590,20 @@ async function pollProgress() {
       const summary = '完成 · 耗时 ' + (p.elapsed_ms / 1000).toFixed(1) + ' 秒 · 峰值 RSS ' + Math.round((p.vm_hwm_kb || 0) / 1024) + ' MB';
       say(p.healthy ? summary : (summary + '（像素异常警告）'), !p.healthy);
       refreshGallery();
-    } else if (p.phase === 'done') {
-      prepMeterBox.hidden = true;
-      prepHint.textContent = p.detail || '完成';
-      refreshAll();
-    } else if (p.error) {
-      prepMeterBox.hidden = true;
-      meter.hidden = true;
-      prepHint.textContent = p.error;
-      say(p.error, true);
-      refreshAll();
     } else {
       meter.hidden = true;
-      prepMeterBox.hidden = true;
+      if (p.error) {
+        prepHint.textContent = p.error;
+        say(p.error, true);
+      } else if (p.phase === 'done') {
+        prepHint.textContent = p.detail || '完成';
+      }
+    }
+    await refreshAll();
+    if (finishedJob === 'prepare') {
+      const retry = pendingGenerate && !p.error && state.ready;
+      pendingGenerate = false;
+      if (retry) { runGenerate(); }
     }
   } catch (e) { }
 }
@@ -1494,9 +1622,13 @@ async function refreshGallery() {
       img.src = '/gallery/' + encodeURIComponent(name);
       img.alt = name;
       img.addEventListener('click', function () {
+        const url = '/gallery/' + encodeURIComponent(name);
         activeLightboxName = name;
-        lightboxImg.src = '/gallery/' + encodeURIComponent(name);
+        lightboxImg.src = url;
         lightboxName.textContent = name;
+        lbSaveLink.href = url;
+        lbSaveLink.download = name;
+        lbSaveLink.style.display = 'inline';
         lightbox.hidden = false;
       });
       strip.appendChild(img);
@@ -1591,6 +1723,7 @@ window.at2iImportResult = async function (results) {
   if (okCount > 0) {
     prepHint.textContent = '已识别 ' + okCount + ' 个模型文件，请点击开始本地预编译。';
     say('已识别 ' + okCount + ' 个本地模型文件', false);
+    openModelModal();
   } else if (lastErr) {
     prepHint.textContent = lastErr;
     say(lastErr, true);
@@ -1673,36 +1806,60 @@ el('importModelBtn').addEventListener('click', triggerPickFiles);
 
 downloadBtn.addEventListener('click', async function () {
   downloadBtn.disabled = true;
-  prepMeterBox.hidden = false;
+  compileBtn.disabled = true;
   prepHint.textContent = '';
   const res = await apiPost('/models/download', {});
   if (!res.ok) {
     const d = await res.json();
     say(d.error || '下载启动失败', true);
     downloadBtn.disabled = false;
+    compileBtn.disabled = false;
     return;
   }
+  prepareBusy = true;
+  activeJob = 'prepare';
+  updateStrip();
   ensurePolling();
 });
 
 async function triggerCompile() {
   compileBtn.disabled = true;
-  prepMeterBox.hidden = false;
   prepHint.textContent = '';
-  const res = await apiPost('/models/compile', {});
+  const res = await apiPost('/models/compile', { quant: state.quant });
   if (!res.ok) {
     const d = await res.json();
     say(d.error || '预编译启动失败', true);
     compileBtn.disabled = false;
     return;
   }
+  prepareBusy = true;
+  activeJob = 'prepare';
+  updateStrip();
   ensurePolling();
 }
 compileBtn.addEventListener('click', triggerCompile);
 recompileBtn.addEventListener('click', triggerCompile);
 
 prepCancelBtn.addEventListener('click', async function () {
+  pendingGenerate = false;
   await apiPost('/models/compile/cancel', {});
+});
+modalCancelBtn.addEventListener('click', async function () {
+  pendingGenerate = false;
+  await apiPost('/models/compile/cancel', {});
+});
+openModelBtn.addEventListener('click', openModelModal);
+closeModelBtn.addEventListener('click', closeModelModal);
+modelModal.addEventListener('click', function (ev) {
+  if (ev.target === modelModal) { closeModelModal(); }
+});
+collapseSetupBtn.addEventListener('click', function () {
+  prepCollapsed = true;
+  try { localStorage.setItem('at2i_vk_prep_collapsed', '1'); } catch (e) { }
+  updateStrip();
+});
+document.addEventListener('keydown', function (ev) {
+  if (ev.key === 'Escape' && !modelModal.hidden) { closeModelModal(); }
 });
 cancelBtn.addEventListener('click', async function () {
   await apiPost('/cancel', {});
@@ -1737,10 +1894,12 @@ el('recoverSafeBtn').addEventListener('click', async function () {
   await postSettingPatch({ tier: '512', steps: 12, accel: 'guided', quant: 'int4_wo_g128' });
   await apiPost('/dismiss-job', {});
   recoveryCard.hidden = true;
+  updateStrip();
 });
 el('dismissRecoveryBtn').addEventListener('click', async function () {
   recoveryCard.hidden = true;
   await apiPost('/dismiss-job', {});
+  updateStrip();
 });
 
 go.addEventListener('click', runGenerate);
