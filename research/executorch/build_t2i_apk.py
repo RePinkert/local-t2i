@@ -46,6 +46,18 @@ def build_apk():
     cp = os.pathsep.join([str(ANDROID_JAR), str(et_jar), str(fbjni_jar), str(kotlin_jar), str(nl_jar)])
     run(["javac", "-encoding", "UTF-8", "-source", "11", "-target", "11", "-cp", cp, "-d", classes_dir, *java_files])
 
+    import xml.etree.ElementTree as ET
+    manifest_root = ET.parse(APP_SRC / "AndroidManifest.xml").getroot()
+    pkg = manifest_root.attrib["package"]
+    ns = "{http://schemas.android.com/apk/res/android}"
+    for tag in ("activity", "service"):
+        for node in manifest_root.findall(f".//{tag}"):
+            name = node.attrib[f"{ns}name"]
+            fqn = (pkg + name) if name.startswith(".") else name
+            cls_file = classes_dir / (fqn.replace(".", "/") + ".class")
+            if not cls_file.is_file():
+                raise RuntimeError(f"Manifest {tag} {fqn} missing compiled class: {cls_file}")
+
     dex_dir = OUT_DIR / "dex"
     dex_dir.mkdir()
     class_files = sorted(classes_dir.rglob("*.class"))

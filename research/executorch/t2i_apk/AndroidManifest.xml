@@ -1,10 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.at2i.node.vk"
-    android:versionCode="1"
-    android:versionName="0.4.0">
+    android:versionCode="2"
+    android:versionName="0.4.1">
 
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35" />
+
+    <uses-feature android:name="android.hardware.vulkan.level" android:version="1" android:required="false" />
+    <uses-feature android:name="android.hardware.vulkan.compute" android:required="false" />
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -18,10 +21,11 @@
         android:usesCleartextTraffic="true"
         android:allowBackup="false"
         android:largeHeap="true"
-        android:extractNativeLibs="false">
+        android:extractNativeLibs="true"
+        android:theme="@android:style/Theme.Material.NoActionBar">
 
         <activity
-            android:name=".MainActivity"
+            android:name="com.at2i.nodevk.MainActivity"
             android:exported="true"
             android:label="文生图 VK"
             android:windowSoftInputMode="adjustResize">
@@ -32,7 +36,7 @@
         </activity>
 
         <service
-            android:name=".NodeService"
+            android:name="com.at2i.nodevk.NodeService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
     </application>

@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: Publish prerelease at2i-vk-v0.4.0
+        description: Publish prerelease at2i-vk-v0.4.1
         required: false
         default: "true"
         type: string
@@ -49,23 +49,23 @@ jobs:
           python3 research/executorch/build_t2i_apk.py
           /opt/android-sdk/build-tools/35.0.0/apksigner verify --verbose artifacts/at2i-vk.apk | head -n 12
           /opt/android-sdk/build-tools/35.0.0/zipalign -c -P 16 4 artifacts/at2i-vk.apk
-          cp artifacts/at2i-vk.apk artifacts/at2i-vk-v0.4.0.apk
-          sha256sum artifacts/at2i-vk-v0.4.0.apk > artifacts/at2i-vk-v0.4.0.sha256
+          cp artifacts/at2i-vk.apk artifacts/at2i-vk-v0.4.1.apk
+          sha256sum artifacts/at2i-vk-v0.4.1.apk > artifacts/at2i-vk-v0.4.1.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: at2i-vk-v0.4.0
+          name: at2i-vk-v0.4.1
           path: |
-            artifacts/at2i-vk-v0.4.0.apk
-            artifacts/at2i-vk-v0.4.0.sha256
+            artifacts/at2i-vk-v0.4.1.apk
+            artifacts/at2i-vk-v0.4.1.sha256
       - name: Publish prerelease
         if: github.event_name == 'push' || inputs.publish_release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete at2i-vk-v0.4.0 --yes 2>/dev/null || true
-          gh release create at2i-vk-v0.4.0 \
+          gh release delete at2i-vk-v0.4.1 --yes 2>/dev/null || true
+          gh release create at2i-vk-v0.4.1 \
             --target "${{ github.sha }}" \
             --prerelease \
-            --title "at2i-vk v0.4.0 (MOSS-Image ExecuTorch Vulkan T2I App)" \
-            --notes "Built by GitHub Actions from autoresearch/executorch-gpu. Side-by-side package com.at2i.node.vk v0.4.0 (port 8084 / UDP 4715), non-root, zero Gradle, 16KB page aligned, v2/v3 signed, CPU_ALLOWED=false. Supports chunked inline .pte MOSS-Image model packs with vk_manifest.json and SHA-256 verification." \
-            artifacts/at2i-vk-v0.4.0.apk artifacts/at2i-vk-v0.4.0.sha256
+            --title "at2i-vk v0.4.1 (fix launch crash: manifest class FQN)" \
+            --notes "Fixes instant startup ClassNotFoundException in v0.4.0 where package com.at2i.node.vk used shorthand .MainActivity/.NodeService instead of com.at2i.nodevk.MainActivity/NodeService. Also adds explicit FOREGROUND_SERVICE_TYPE_DATA_SYNC on API 29+, build-time manifest class check, extractNativeLibs=true matching et-vk-probe-v0.3.2, 16KB page alignment, v2/v3 signed, CPU_ALLOWED=false." \
+            artifacts/at2i-vk-v0.4.1.apk artifacts/at2i-vk-v0.4.1.sha256

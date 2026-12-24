@@ -83,11 +83,15 @@ public class MainActivity extends Activity {
         });
         setContentView(root);
 
-        Intent svc = new Intent(this, NodeService.class);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(svc);
-        } else {
-            startService(svc);
+        try {
+            Intent svc = new Intent(this, NodeService.class);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(svc);
+            } else {
+                startService(svc);
+            }
+        } catch (Throwable t) {
+            toast("服务启动失败：" + t.getMessage());
         }
 
         web.postDelayed(new Runnable() {
