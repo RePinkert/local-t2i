@@ -986,7 +986,7 @@ public final class CompiledStore {
             String role = info.optString("role", "unsupported");
             if ("moss_lora".equals(role)) {
                 resp.put("ok", false);
-                resp.put("error", "检测到 LoRA 文件：当前 Vulkan v0.5.0 暂不支持 LoRA 合并，请先导入 MOSS 底座、Qwen3.5 文本编码器与 Flux.2 VAE");
+                resp.put("error", "检测到 LoRA 文件：当前 Vulkan v0.5.1 暂不支持 LoRA 合并，请先导入 MOSS 底座、Qwen3.5 文本编码器与 Flux.2 VAE");
                 return resp;
             }
             if ("unsupported".equals(role)) {

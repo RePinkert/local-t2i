@@ -188,7 +188,8 @@ def test_vk_security_and_redlines():
     assert "x-at2i-token" in server.lower()
     assert "ACTION_OPEN_DOCUMENT_TREE" in activity
     assert "EXTRA_ALLOW_MULTIPLE" in activity
-    assert "android:versionName=\"0.5.0\"" in manifest
+    assert "android:versionName=\"0.5.1\"" in manifest
+    assert "android:versionCode=\"4\"" in manifest
     assert "com.at2i.nodevk.MainActivity" in manifest
     assert "com.at2i.nodevk.NodeService" in manifest
     assert "android:extractNativeLibs=\"true\"" in manifest

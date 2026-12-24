@@ -1449,7 +1449,7 @@ async function refreshAll() {
     const [hRes, sRes, mRes] = await Promise.all([fetch('/health'), fetch('/settings'), fetch('/models')]);
     if (hRes.ok) {
       const h = await hRes.json();
-      where.textContent = (h.soc_model || h.device_model || 'Android') + ' · Vulkan ' + (h.version || '0.5.0');
+      where.textContent = (h.soc_model || h.device_model || 'Android') + ' · Vulkan ' + (h.version || '0.5.1');
     }
     if (sRes.ok) { applySettings(await sRes.json()); }
     if (mRes.ok) { applyModels(await mRes.json()); }
