@@ -17,32 +17,42 @@ import java.io.InputStream;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.Comparator;
-import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class NodeServer {
 
     public static final String TAG = "at2i-vk";
     public static final int HTTP_PORT = 8084;
+    public static final int HTTP_PORT_END = 8094;
     public static final int DISCOVERY_PORT = 4715;
     private static final boolean CPU_ALLOWED = false;
 
+    public interface StatusListener {
+        void onStatus(String title, String text, int percent, boolean active);
+    }
+
     private final Context context;
-    private final ModelPack pack;
+    private final CompiledStore store;
     private final VkPipeline pipeline;
+    private final String sessionToken;
     private TinyHttp server;
     private DatagramSocket discoverySocket;
     private volatile boolean stopped = false;
+    private volatile StatusListener statusListener;
 
     private final AtomicBoolean generating = new AtomicBoolean(false);
     private final AtomicBoolean cancelFlag = new AtomicBoolean(false);
-    private final AtomicBoolean downloading = new AtomicBoolean(false);
+    private final AtomicBoolean jobActive = new AtomicBoolean(false);
+    private final AtomicBoolean compileCancel = new AtomicBoolean(false);
 
+    private volatile String mode = "idle";
     private volatile String phase = "idle";
     private volatile int percent = 0;
     private volatile String detail = "";
+    private volatile long etaSec = 0L;
     private volatile String lastError = "";
     private volatile String lastLogs = "";
     private volatile long lastTeMs = 0L;
@@ -53,13 +63,37 @@ public class NodeServer {
     private volatile long lastAvailKb = 0L;
     private volatile boolean lastHealthy = false;
     private volatile String lastImageName = "";
-    private volatile String downloadText = "";
-    private volatile int downloadPercent = 0;
 
     public NodeServer(Context context) {
-        this.context = context;
-        this.pack = new ModelPack(context);
-        this.pipeline = new VkPipeline(pack);
+        this.context = context.getApplicationContext();
+        this.store = new CompiledStore(this.context);
+        this.pipeline = new VkPipeline(this.store);
+        this.sessionToken = generateToken();
+    }
+
+    private static String generateToken() {
+        byte[] bytes = new byte[16];
+        new SecureRandom().nextBytes(bytes);
+        char[] hex = new char[32];
+        char[] chars = "0123456789abcdef".toCharArray();
+        for (int i = 0; i < 16; i++) {
+            int v = bytes[i] & 0xFF;
+            hex[i * 2] = chars[v >>> 4];
+            hex[i * 2 + 1] = chars[v & 0x0F];
+        }
+        return new String(hex);
+    }
+
+    public CompiledStore store() {
+        return store;
+    }
+
+    public String sessionToken() {
+        return sessionToken;
+    }
+
+    public void setStatusListener(StatusListener listener) {
+        this.statusListener = listener;
     }
 
     public int port() {
@@ -67,23 +101,29 @@ public class NodeServer {
     }
 
     public void start(int wantedPort) throws IOException {
-        server = new TinyHttp(wantedPort, new TinyHttp.Handler() {
+        boolean bindAll = store.lanEnabled();
+        server = new TinyHttp(wantedPort, HTTP_PORT_END, bindAll, new TinyHttp.Handler() {
             @Override
             public TinyHttp.Answer handle(TinyHttp.Request request) {
                 return NodeServer.this.handle(request);
             }
         });
         server.start();
-        startDiscovery();
-        Log.i(TAG, "at2i-vk server listening on " + server.port());
+        if (bindAll) {
+            startDiscovery();
+        }
+        Log.i(TAG, "at2i-vk server listening on " + (bindAll ? "0.0.0.0:" : "127.0.0.1:") + server.port());
     }
 
     public void stop() {
         stopped = true;
         cancelFlag.set(true);
+        compileCancel.set(true);
+        NativeCompiler.nativeCancel();
         pipeline.releaseTokenizer();
         if (discoverySocket != null) {
             discoverySocket.close();
+            discoverySocket = null;
         }
         if (server != null) {
             server.stop();
@@ -121,41 +161,122 @@ public class NodeServer {
         worker.start();
     }
 
+    private boolean isLoopback(String host) {
+        if (host == null) {
+            return false;
+        }
+        return "127.0.0.1".equals(host) || "::1".equals(host) || "0:0:0:0:0:0:0:1".equals(host) || "localhost".equals(host);
+    }
+
+    private boolean isAuthorized(TinyHttp.Request req) {
+        String given = req.headers.get("x-at2i-token");
+        if (given != null && given.equals(sessionToken)) {
+            return true;
+        }
+        String auth = req.headers.get("authorization");
+        if (auth != null && auth.startsWith("Bearer ")) {
+            return auth.substring(7).trim().equals(sessionToken);
+        }
+        return false;
+    }
+
     private TinyHttp.Answer handle(TinyHttp.Request req) {
+        if (!store.lanEnabled() && !isLoopback(req.remoteHost)) {
+            return TinyHttp.Answer.jsonError(403, "仅允许本机访问");
+        }
         String path = req.path;
         int q = path.indexOf('?');
         if (q >= 0) {
             path = path.substring(0, q);
         }
         try {
-            if ("POST".equals(req.method) && "/v1/images/generations".equals(path)) {
-                return handleGenerate(req);
-            }
-            if ("POST".equals(req.method) && "/cancel".equals(path)) {
-                cancelFlag.set(true);
-                return TinyHttp.Answer.json("{\"ok\":true,\"cancelled\":true}");
-            }
-            if ("POST".equals(req.method) && "/models/manifest".equals(path)) {
-                String body = new String(req.body, StandardCharsets.UTF_8);
-                pack.saveManifestText(body);
-                return handleModelsStatus();
-            }
-            if ("POST".equals(req.method) && "/models/verify".equals(path)) {
-                ModelPack.Manifest m = pack.loadManifest();
-                boolean ok = pack.verifyAllSha256(m);
-                return TinyHttp.Answer.json("{\"ok\":" + (ok ? "true" : "false") + "}");
-            }
-            if ("POST".equals(req.method) && "/models/download".equals(path)) {
-                return handleDownload();
+            if ("POST".equals(req.method)) {
+                if (!isAuthorized(req)) {
+                    return TinyHttp.Answer.jsonError(401, "会话令牌无效");
+                }
+                if ("/v1/images/generations".equals(path)) {
+                    return handleGenerate(req);
+                }
+                if ("/cancel".equals(path)) {
+                    cancelFlag.set(true);
+                    return TinyHttp.Answer.json("{\"ok\":true,\"cancelled\":true}");
+                }
+                if ("/settings".equals(path)) {
+                    JSONObject body = new JSONObject(new String(req.body, StandardCharsets.UTF_8));
+                    boolean prevLan = store.lanEnabled();
+                    JSONObject snap = store.updateSettings(body);
+                    if (body.has("lan_enabled") && body.optBoolean("lan_enabled") != prevLan) {
+                        snap.put("restart_hint", "局域网监听开关将在重启应用后生效");
+                    }
+                    return TinyHttp.Answer.json(snap.toString());
+                }
+                if ("/models/download".equals(path)) {
+                    return handleDownloadOfficial();
+                }
+                if ("/models/compile".equals(path)) {
+                    return handleCompile();
+                }
+                if ("/models/compile/cancel".equals(path)) {
+                    compileCancel.set(true);
+                    NativeCompiler.nativeCancel();
+                    return TinyHttp.Answer.json("{\"ok\":true,\"cancelled\":true}");
+                }
+                if ("/models/import/confirm".equals(path)) {
+                    JSONObject body = new JSONObject(new String(req.body, StandardCharsets.UTF_8));
+                    boolean force = body.optBoolean("force_convrot", false);
+                    int gs = body.optInt("convrot_gs", 256);
+                    JSONObject res = store.confirmPendingImport(force, gs);
+                    res.put("models", store.modelsStatusJson());
+                    return TinyHttp.Answer.json(res.toString());
+                }
+                if ("/models/import/cancel".equals(path)) {
+                    store.cancelPendingImport();
+                    return TinyHttp.Answer.json(store.modelsStatusJson().toString());
+                }
+                if ("/models/delete".equals(path)) {
+                    JSONObject body = new JSONObject(new String(req.body, StandardCharsets.UTF_8));
+                    String id = body.optString("id", "");
+                    boolean ok = store.deleteCheckpoint(id);
+                    JSONObject out = store.modelsStatusJson();
+                    out.put("deleted", ok);
+                    return TinyHttp.Answer.json(out.toString());
+                }
+                if ("/models/clear-cache".equals(path)) {
+                    long freed = store.clearRawCache();
+                    JSONObject out = store.modelsStatusJson();
+                    out.put("freed_bytes", freed);
+                    return TinyHttp.Answer.json(out.toString());
+                }
+                if ("/dismiss-job".equals(path)) {
+                    store.dismissLastJob();
+                    return TinyHttp.Answer.json("{\"ok\":true}");
+                }
+                if ("/gallery/delete".equals(path)) {
+                    JSONObject body = new JSONObject(new String(req.body, StandardCharsets.UTF_8));
+                    String name = body.optString("name", "");
+                    File f = store.galleryFile(name);
+                    boolean deleted = f.isFile() && f.delete();
+                    return TinyHttp.Answer.json("{\"ok\":" + (deleted ? "true" : "false") + "}");
+                }
+                return TinyHttp.Answer.jsonError(404, "not found");
             }
             if ("/health".equals(path)) {
                 return handleHealth();
             }
+            if ("/settings".equals(path)) {
+                return TinyHttp.Answer.json(store.settingsSnapshot().toString());
+            }
+            if ("/models".equals(path)) {
+                return TinyHttp.Answer.json(store.modelsStatusJson().toString());
+            }
+            if ("/models/official".equals(path)) {
+                return TinyHttp.Answer.json(store.officialEntriesJson().toString());
+            }
             if ("/progress".equals(path)) {
                 return handleProgress();
             }
-            if ("/models".equals(path)) {
-                return handleModelsStatus();
+            if ("/telemetry".equals(path)) {
+                return handleTelemetry();
             }
             if ("/logs".equals(path)) {
                 return handleLogs();
@@ -178,36 +299,30 @@ public class NodeServer {
 
     private TinyHttp.Answer handleHealth() {
         try {
-            ModelPack.Manifest m = pack.loadManifest();
-            List<String> miss = pack.missingFiles(m);
             JSONObject o = new JSONObject();
             o.put("ok", true);
             o.put("ctx", "app");
             o.put("package", "com.at2i.node.vk");
+            o.put("version", "0.5.0");
             o.put("backend", "vulkan");
             o.put("cpu_allowed", CPU_ALLOWED);
-            o.put("ready", m != null && miss.isEmpty());
-            o.put("missing_count", miss.size());
-            o.put("missing_first", miss.isEmpty() ? "" : miss.get(0));
+            o.put("ready", store.isReady());
+            o.put("needs_compile", store.needsCompile());
             o.put("running", generating.get());
-            o.put("downloading", downloading.get());
-            o.put("download_text", downloadText);
-            o.put("download_percent", downloadPercent);
-            o.put("models_dir", pack.rootDir().getAbsolutePath());
+            o.put("busy", jobActive.get());
+            o.put("mode", mode);
+            o.put("phase", phase);
+            o.put("percent", percent);
+            o.put("detail", detail);
+            o.put("port", port());
             o.put("soc_model", Build.VERSION.SDK_INT >= 31 ? Build.SOC_MODEL : Build.HARDWARE);
             o.put("device_model", Build.MODEL);
+            o.put("quant", store.currentQuant());
+            o.put("tier", store.currentTier());
+            o.put("lan_enabled", store.lanEnabled());
             o.put("mem_avail_kb", VkPipeline.readProcKb("/proc/meminfo", "MemAvailable:"));
             o.put("mem_total_kb", VkPipeline.readProcKb("/proc/meminfo", "MemTotal:"));
             o.put("vm_hwm_kb", VkPipeline.readProcKb("/proc/self/status", "VmHWM:"));
-            if (m != null) {
-                o.put("pack_id", m.id);
-                o.put("pack_name", m.name);
-                o.put("width", m.width);
-                o.put("height", m.height);
-                o.put("default_steps", m.defaultSteps);
-                o.put("default_cfg", m.defaultCfg);
-                o.put("quant", m.quant);
-            }
             return TinyHttp.Answer.json(o.toString());
         } catch (Exception e) {
             return TinyHttp.Answer.jsonError(500, e.getMessage());
@@ -218,9 +333,12 @@ public class NodeServer {
         try {
             JSONObject o = new JSONObject();
             o.put("running", generating.get());
+            o.put("busy", jobActive.get());
+            o.put("mode", mode);
             o.put("phase", phase);
             o.put("percent", percent);
             o.put("detail", detail);
+            o.put("eta_s", etaSec);
             o.put("error", lastError);
             o.put("image", lastImageName);
             o.put("te_ms", lastTeMs);
@@ -236,48 +354,14 @@ public class NodeServer {
         }
     }
 
-    private TinyHttp.Answer handleModelsStatus() {
-        try {
-            ModelPack.Manifest m = pack.loadManifest();
-            JSONObject o = new JSONObject();
-            o.put("models_dir", pack.rootDir().getAbsolutePath());
-            o.put("has_manifest", m != null);
-            JSONArray files = new JSONArray();
-            long totalBytes = 0L;
-            long presentBytes = 0L;
-            if (m != null) {
-                o.put("id", m.id);
-                o.put("name", m.name);
-                o.put("quant", m.quant);
-                o.put("width", m.width);
-                o.put("height", m.height);
-                o.put("text_len", m.textLen);
-                for (ModelPack.FileEntry e : m.allFiles) {
-                    File f = pack.fileFor(e);
-                    boolean exists = f.isFile();
-                    long len = exists ? f.length() : 0L;
-                    boolean ok = exists && (e.bytes <= 0 || len == e.bytes);
-                    totalBytes += e.bytes > 0 ? e.bytes : len;
-                    if (ok) {
-                        presentBytes += len;
-                    }
-                    JSONObject fo = new JSONObject();
-                    fo.put("name", e.name);
-                    fo.put("file", e.file);
-                    fo.put("expected_bytes", e.bytes);
-                    fo.put("actual_bytes", len);
-                    fo.put("ok", ok);
-                    fo.put("has_url", !e.url.isEmpty());
-                    files.put(fo);
-                }
-            }
-            o.put("total_bytes", totalBytes);
-            o.put("present_bytes", presentBytes);
-            o.put("files", files);
-            return TinyHttp.Answer.json(o.toString());
-        } catch (Exception e) {
-            return TinyHttp.Answer.jsonError(500, e.getMessage());
-        }
+    private TinyHttp.Answer handleTelemetry() {
+        long rssKb = VkPipeline.readProcKb("/proc/self/status", "VmRSS:");
+        long hwmKb = VkPipeline.readProcKb("/proc/self/status", "VmHWM:");
+        if (rssKb < 0) rssKb = 0;
+        if (hwmKb < 0) hwmKb = 0;
+        String json = SystemTelemetry.sampleJson(
+                context, rssKb, hwmKb, store.currentQuant(), generating.get(), phase);
+        return TinyHttp.Answer.json(json);
     }
 
     private TinyHttp.Answer handleLogs() {
@@ -294,44 +378,89 @@ public class NodeServer {
         }
     }
 
-    private TinyHttp.Answer handleDownload() {
-        if (!downloading.compareAndSet(false, true)) {
-            return TinyHttp.Answer.json("{\"ok\":true,\"status\":\"already_downloading\"}");
+    private void setProgress(String m, String ph, int pct, String dt, long eta, boolean active) {
+        mode = m;
+        phase = ph;
+        percent = pct;
+        detail = dt;
+        etaSec = eta;
+        StatusListener sl = statusListener;
+        if (sl != null) {
+            String title = "文生图 VK";
+            if ("compile".equals(m)) title = "正在本地预编译模型";
+            else if ("download".equals(m)) title = "正在下载官方组件";
+            else if ("repack".equals(m)) title = "正在适配分辨率分片";
+            else if ("generate".equals(m)) title = "正在生成图片 (Vulkan)";
+            sl.onStatus(title, dt, active ? pct : -1, active);
         }
-        downloadText = "准备下载...";
-        downloadPercent = 0;
+    }
+
+    private TinyHttp.Answer handleDownloadOfficial() {
+        if (!jobActive.compareAndSet(false, true)) {
+            return TinyHttp.Answer.jsonError(409, "当前有正在进行的任务");
+        }
+        compileCancel.set(false);
+        lastError = "";
+        setProgress("download", "starting", 1, "正在准备下载缺失的官方组件...", 0L, true);
         Thread t = new Thread(new Runnable() {
             @Override
             public void run() {
+                PowerManager.WakeLock wl = acquireWakeLock("at2i-vk:dl", 60L * 60L * 1000L);
                 try {
-                    ModelPack.Manifest m = pack.loadManifest();
-                    if (m == null) {
-                        throw new IOException("请先导入 vk_manifest.json");
-                    }
-                    pack.downloadAll(m, new ModelPack.Progress() {
-                        private long lastUpdate = 0L;
-
+                    store.downloadMissingOfficial(new CompiledStore.ProgressCb() {
                         @Override
-                        public void onFile(int index, int total, String name, long done, long expected) {
-                            long now = System.currentTimeMillis();
-                            if (now - lastUpdate < 300 && done < expected) {
-                                return;
-                            }
-                            lastUpdate = now;
-                            int pct = expected > 0 ? (int) (done * 100L / expected) : 0;
-                            downloadPercent = ((index * 100) + pct) / Math.max(1, total);
-                            long doneMb = done / (1024L * 1024L);
-                            long expMb = expected / (1024L * 1024L);
-                            downloadText = "(" + (index + 1) + "/" + total + ") " + name + " " + doneMb + "/" + expMb + " MB";
+                        public void onProgress(String m, String ph, int pct, String dt, long eta) {
+                            setProgress(m, ph, pct, dt, eta, true);
                         }
-                    });
-                    downloadPercent = 100;
-                    downloadText = "全部下载并校验完成";
-                } catch (Exception e) {
-                    downloadText = "下载失败：" + e.getMessage();
-                    Log.e(TAG, "download failed", e);
+                    }, compileCancel);
+                    setProgress("idle", "done", 100, "下载与本地预编译完成", 0L, false);
+                } catch (InterruptedException e) {
+                    lastError = "已取消下载/编译";
+                    setProgress("idle", "cancelled", 0, lastError, 0L, false);
+                } catch (Throwable ex) {
+                    lastError = String.valueOf(ex.getMessage());
+                    Log.e(TAG, "official download/compile failed", ex);
+                    setProgress("idle", "error", 0, "失败：" + lastError, 0L, false);
                 } finally {
-                    downloading.set(false);
+                    releaseWakeLock(wl);
+                    jobActive.set(false);
+                }
+            }
+        });
+        t.setDaemon(true);
+        t.start();
+        return TinyHttp.Answer.json("{\"ok\":true,\"status\":\"started\"}");
+    }
+
+    private TinyHttp.Answer handleCompile() {
+        if (!jobActive.compareAndSet(false, true)) {
+            return TinyHttp.Answer.jsonError(409, "当前有正在进行的任务");
+        }
+        compileCancel.set(false);
+        lastError = "";
+        setProgress("compile", "starting", 1, "正在准备本地预编译...", 0L, true);
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                PowerManager.WakeLock wl = acquireWakeLock("at2i-vk:compile", 40L * 60L * 1000L);
+                try {
+                    store.compileMissingOrDirty(store.currentQuant(), store.currentTier(), new CompiledStore.ProgressCb() {
+                        @Override
+                        public void onProgress(String m, String ph, int pct, String dt, long eta) {
+                            setProgress(m, ph, pct, dt, eta, true);
+                        }
+                    }, compileCancel);
+                    setProgress("idle", "done", 100, "本地预编译完成，可以开始出图", 0L, false);
+                } catch (InterruptedException e) {
+                    lastError = "已取消预编译";
+                    setProgress("idle", "cancelled", 0, lastError, 0L, false);
+                } catch (Throwable ex) {
+                    lastError = String.valueOf(ex.getMessage());
+                    Log.e(TAG, "compile failed", ex);
+                    setProgress("idle", "error", 0, "预编译失败：" + lastError, 0L, false);
+                } finally {
+                    releaseWakeLock(wl);
+                    jobActive.set(false);
                 }
             }
         });
@@ -347,39 +476,51 @@ public class NodeServer {
             if (backend.equals("cpu") || backend.contains("hybrid") || backend.contains("mixed")) {
                 return TinyHttp.Answer.jsonError(400, "CPU/混合后端已被禁用，只允许 Vulkan GPU");
             }
-            if (!generating.compareAndSet(false, true)) {
-                return TinyHttp.Answer.jsonError(409, "已有生成任务正在运行");
+            if (!jobActive.compareAndSet(false, true)) {
+                return TinyHttp.Answer.jsonError(409, "已有任务正在运行");
             }
+            generating.set(true);
             cancelFlag.set(false);
             lastError = "";
             lastLogs = "";
             lastImageName = "";
-            phase = "starting";
-            percent = 1;
-            detail = "启动任务";
 
+            JSONObject snap = store.settingsSnapshot();
             final VkPipeline.Request job = new VkPipeline.Request();
             job.prompt = body.optString("prompt", "");
             job.negativePrompt = body.optString("negative_prompt", "");
-            job.steps = body.optInt("steps", 0);
-            job.cfg = (float) body.optDouble("cfg", 0.0);
-            job.seed = body.optLong("seed", 42L);
+            job.tier = CompiledStore.normalizeTier(body.optString("tier", snap.optString("tier", "512")));
+            String aspect = body.optString("aspect", snap.optString("aspect", "1:1"));
+            int[] dims = computeTierDims(aspect, job.tier);
+            job.width = body.optInt("width", dims[0]);
+            job.height = body.optInt("height", dims[1]);
+            job.steps = body.optInt("steps", snap.optInt("steps", 12));
+            job.accel = body.optString("accel", snap.optString("accel", "guided"));
+            job.cfg = (float) body.optDouble("cfg", 3.0);
+            long reqSeed = body.optLong("seed", snap.optLong("seed", -1L));
+            job.seed = reqSeed >= 0 ? reqSeed : Math.abs(new SecureRandom().nextLong() % 1000000000L);
+            job.quant = CompiledStore.normalizeQuant(body.optString("quant", snap.optString("quant", CompiledStore.DEFAULT_QUANT)));
+            job.checkpointId = body.optString("checkpoint", snap.optString("active_checkpoint", ""));
             job.keepDitResident = body.optBoolean("keep_dit_resident", true);
             final boolean async = body.optBoolean("async", true);
 
+            store.recordLastJob("running", job.prompt, job.tier, aspect, job.steps, "");
+            setProgress("generate", "starting", 1, "正在启动生成任务", 0L, true);
+
             if (async) {
+                final String finalAspect = aspect;
                 Thread worker = new Thread(new Runnable() {
                     @Override
                     public void run() {
-                        runJob(job);
+                        runJob(job, finalAspect);
                     }
                 });
                 worker.setDaemon(true);
                 worker.start();
-                return TinyHttp.Answer.json("{\"ok\":true,\"status\":\"started\"}");
+                return TinyHttp.Answer.json("{\"ok\":true,\"status\":\"started\",\"seed\":" + job.seed + "}");
             }
 
-            VkPipeline.Result res = runJob(job);
+            VkPipeline.Result res = runJob(job, aspect);
             if (res == null) {
                 return TinyHttp.Answer.jsonError(500, lastError);
             }
@@ -400,25 +541,44 @@ public class NodeServer {
             return TinyHttp.Answer.json(resp.toString());
         } catch (Exception e) {
             generating.set(false);
+            jobActive.set(false);
             return TinyHttp.Answer.jsonError(400, e.getMessage());
         }
     }
 
-    private VkPipeline.Result runJob(VkPipeline.Request job) {
-        PowerManager.WakeLock wakeLock = null;
-        try {
-            PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
-            if (pm != null) {
-                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "at2i-vk:gen");
-                wakeLock.acquire(20L * 60L * 1000L);
+    private int[] computeTierDims(String aspect, String tier) {
+        String[] parts = String.valueOf(aspect).split(":");
+        int rw = 1;
+        int rh = 1;
+        if (parts.length == 2) {
+            try {
+                rw = Math.max(1, Integer.parseInt(parts[0]));
+                rh = Math.max(1, Integer.parseInt(parts[1]));
+            } catch (NumberFormatException ignored) {
             }
+        }
+        int hwCap = store.tierHwCap(tier);
+        int targetPx = hwCap * 256;
+        int w = (int) (Math.round(Math.sqrt((double) targetPx * rw / rh) / 16.0) * 16);
+        int h = (int) (Math.round(Math.sqrt((double) targetPx * rh / rw) / 16.0) * 16);
+        w = Math.max(256, Math.min(2048, w));
+        h = Math.max(256, Math.min(2048, h));
+        while ((w / 16) * (h / 16) > hwCap) {
+            if (w >= h && w > 256) w -= 16;
+            else if (h > 256) h -= 16;
+            else break;
+        }
+        return new int[]{w, h};
+    }
+
+    private VkPipeline.Result runJob(VkPipeline.Request job, String aspect) {
+        PowerManager.WakeLock wakeLock = acquireWakeLock("at2i-vk:gen", 20L * 60L * 1000L);
+        try {
             final StringBuilder logAcc = new StringBuilder();
             VkPipeline.Result res = pipeline.generate(job, cancelFlag, new VkPipeline.Listener() {
                 @Override
-                public void onProgress(String ph, int pct, String dt) {
-                    phase = ph;
-                    percent = pct;
-                    detail = dt;
+                public void onProgress(String ph, int pct, String dt, long eta) {
+                    setProgress("generate", ph, pct, dt, eta, true);
                 }
 
                 @Override
@@ -428,10 +588,14 @@ public class NodeServer {
                 }
             });
             String fileName = "vk-" + System.currentTimeMillis() + ".png";
-            File out = new File(pack.galleryDir(), fileName);
+            File out = store.galleryFile(fileName);
             FileOutputStream fos = new FileOutputStream(out);
-            fos.write(res.png);
-            fos.close();
+            try {
+                fos.write(res.png);
+                fos.getFD().sync();
+            } finally {
+                fos.close();
+            }
             lastImageName = fileName;
             lastTeMs = res.teMs;
             lastDitMs = res.ditMs;
@@ -441,30 +605,53 @@ public class NodeServer {
             lastAvailKb = res.memAvailAfterKb;
             lastHealthy = res.pixelHealthy;
             lastLogs = res.logs;
+            store.dismissLastJob();
+            setProgress("idle", "done", 100, res.pixelHealthy ? "出图完成" : "出图完成（像素异常警告）", 0L, false);
             return res;
         } catch (InterruptedException e) {
-            phase = "cancelled";
-            detail = "已取消";
             lastError = "已取消";
+            store.dismissLastJob();
+            setProgress("idle", "cancelled", 0, "已取消生成", 0L, false);
             return null;
         } catch (Throwable t) {
-            phase = "error";
-            lastError = t.getClass().getSimpleName() + ": " + String.valueOf(t.getMessage());
-            detail = lastError;
-            lastLogs = lastLogs + "\nERROR: " + lastError;
+            lastError = String.valueOf(t.getMessage());
+            lastLogs = lastLogs + "\nERROR: " + t.getClass().getSimpleName() + ": " + lastError;
+            store.recordLastJob("interrupted", job.prompt, job.tier, aspect, job.steps, lastError);
+            setProgress("idle", "error", 0, "生成失败：" + lastError, 0L, false);
             Log.e(TAG, "generation failed", t);
             return null;
         } finally {
-            if (wakeLock != null && wakeLock.isHeld()) {
-                wakeLock.release();
-            }
+            releaseWakeLock(wakeLock);
             generating.set(false);
+            jobActive.set(false);
+        }
+    }
+
+    private PowerManager.WakeLock acquireWakeLock(String tag, long timeoutMs) {
+        try {
+            PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                PowerManager.WakeLock wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, tag);
+                wl.acquire(timeoutMs);
+                return wl;
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private static void releaseWakeLock(PowerManager.WakeLock wl) {
+        if (wl != null && wl.isHeld()) {
+            try {
+                wl.release();
+            } catch (Exception ignored) {
+            }
         }
     }
 
     private TinyHttp.Answer handleGallery() {
         try {
-            File[] files = pack.galleryDir().listFiles();
+            File[] files = store.galleryDir().listFiles();
             JSONArray arr = new JSONArray();
             if (files != null) {
                 Arrays.sort(files, new Comparator<File>() {
@@ -486,17 +673,14 @@ public class NodeServer {
     }
 
     private TinyHttp.Answer handlePicture(String name) {
-        if (name.contains("/") || name.contains("..") || !name.endsWith(".png")) {
-            return TinyHttp.Answer.jsonError(400, "invalid filename");
-        }
-        File f = new File(pack.galleryDir(), name);
-        if (!f.isFile()) {
-            return TinyHttp.Answer.jsonError(404, "missing image");
-        }
         try {
-            return TinyHttp.Answer.image(ModelPack.readBytes(f));
+            File f = store.galleryFile(name);
+            if (!f.isFile()) {
+                return TinyHttp.Answer.jsonError(404, "missing image");
+            }
+            return TinyHttp.Answer.image(CompiledStore.readBytes(f));
         } catch (IOException e) {
-            return TinyHttp.Answer.jsonError(500, e.getMessage());
+            return TinyHttp.Answer.jsonError(400, e.getMessage());
         }
     }
 

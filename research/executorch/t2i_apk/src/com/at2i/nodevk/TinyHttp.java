@@ -13,6 +13,8 @@ import java.util.Map;
 
 public class TinyHttp {
 
+    private static final int MAX_BODY_BYTES = 32 * 1024 * 1024;
+
     public interface Handler {
         Answer handle(Request request);
     }
@@ -20,14 +22,16 @@ public class TinyHttp {
     public static class Request {
         public String method = "";
         public String path = "";
-        public Map<String, String> headers = new HashMap<>();
+        public String remoteHost = "";
+        public Map<String, String> headers = new HashMap<String, String>();
         public byte[] body = new byte[0];
     }
 
     public static class Answer {
         public int code = 200;
-        public String type = "application/json";
+        public String type = "application/json; charset=utf-8";
         public byte[] body = new byte[0];
+        public Map<String, String> headers = new HashMap<String, String>();
 
         public static Answer json(String text) {
             Answer answer = new Answer();
@@ -56,6 +60,14 @@ public class TinyHttp {
             return answer;
         }
 
+        public static Answer empty(int code) {
+            Answer answer = new Answer();
+            answer.code = code;
+            answer.type = "text/plain; charset=utf-8";
+            answer.body = new byte[0];
+            return answer;
+        }
+
         private static String esc(String s) {
             if (s == null) {
                 return "";
@@ -68,11 +80,38 @@ public class TinyHttp {
     private final Handler handler;
     private Thread worker;
 
-    public TinyHttp(int port, Handler handler) throws IOException {
+    public TinyHttp(int port, boolean bindAll, Handler handler) throws IOException {
         this.handler = handler;
         this.socket = new ServerSocket();
         this.socket.setReuseAddress(true);
-        this.socket.bind(new InetSocketAddress("0.0.0.0", port));
+        String host = bindAll ? "0.0.0.0" : "127.0.0.1";
+        this.socket.bind(new InetSocketAddress(host, port));
+    }
+
+    public TinyHttp(int startPort, int endPort, boolean bindAll, Handler handler) throws IOException {
+        this.handler = handler;
+        String host = bindAll ? "0.0.0.0" : "127.0.0.1";
+        IOException last = null;
+        ServerSocket bound = null;
+        for (int p = startPort; p <= endPort; p++) {
+            ServerSocket candidate = new ServerSocket();
+            try {
+                candidate.setReuseAddress(true);
+                candidate.bind(new InetSocketAddress(host, p));
+                bound = candidate;
+                break;
+            } catch (IOException e) {
+                last = e;
+                try {
+                    candidate.close();
+                } catch (IOException ignored) {
+                }
+            }
+        }
+        if (bound == null) {
+            throw last != null ? last : new IOException("No free port in range");
+        }
+        this.socket = bound;
     }
 
     public int port() {
@@ -132,12 +171,62 @@ public class TinyHttp {
         return new String(line.toByteArray(), StandardCharsets.UTF_8);
     }
 
+    private static String statusText(int code) {
+        if (code == 200) {
+            return "OK";
+        }
+        if (code == 204) {
+            return "No Content";
+        }
+        if (code == 400) {
+            return "Bad Request";
+        }
+        if (code == 401) {
+            return "Unauthorized";
+        }
+        if (code == 403) {
+            return "Forbidden";
+        }
+        if (code == 404) {
+            return "Not Found";
+        }
+        if (code == 409) {
+            return "Conflict";
+        }
+        if (code == 413) {
+            return "Payload Too Large";
+        }
+        return "Error";
+    }
+
+    private void writeAnswer(Socket client, Answer answer) throws IOException {
+        OutputStream output = client.getOutputStream();
+        StringBuilder sb = new StringBuilder(256);
+        sb.append("HTTP/1.1 ").append(answer.code).append(' ').append(statusText(answer.code)).append("\r\n");
+        sb.append("Content-Type: ").append(answer.type).append("\r\n");
+        sb.append("Content-Length: ").append(answer.body.length).append("\r\n");
+        sb.append("X-Content-Type-Options: nosniff\r\n");
+        sb.append("Cache-Control: no-store\r\n");
+        for (Map.Entry<String, String> entry : answer.headers.entrySet()) {
+            sb.append(entry.getKey()).append(": ").append(entry.getValue()).append("\r\n");
+        }
+        sb.append("Connection: close\r\n\r\n");
+        output.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+        if (answer.body.length > 0) {
+            output.write(answer.body);
+        }
+        output.flush();
+    }
+
     private void serve(Socket client) {
         try {
             client.setSoTimeout(300000);
             client.setSendBufferSize(65536);
             InputStream raw = client.getInputStream();
             Request request = new Request();
+            if (client.getInetAddress() != null) {
+                request.remoteHost = client.getInetAddress().getHostAddress();
+            }
             String line = readLine(raw);
             if (line == null) {
                 client.close();
@@ -149,7 +238,7 @@ public class TinyHttp {
                 request.path = parts[1];
             }
             String header;
-            int length = 0;
+            long length = 0L;
             while ((header = readLine(raw)) != null && !header.isEmpty()) {
                 int colon = header.indexOf(':');
                 if (colon > 0) {
@@ -158,35 +247,45 @@ public class TinyHttp {
                     request.headers.put(name, value);
                     if (name.equals("content-length")) {
                         try {
-                            length = Integer.parseInt(value);
+                            length = Long.parseLong(value);
                         } catch (NumberFormatException error) {
-                            length = 0;
+                            length = 0L;
                         }
                     }
                 }
             }
-            if (length > 0 && length <= 32 * 1024 * 1024) {
-                byte[] body = new byte[length];
+            if (length < 0L || length > MAX_BODY_BYTES) {
+                writeAnswer(client, Answer.jsonError(413, "请求体超过限制"));
+                client.close();
+                return;
+            }
+            if ("OPTIONS".equals(request.method)) {
+                Answer empty = Answer.empty(204);
+                writeAnswer(client, empty);
+                client.close();
+                return;
+            }
+            if (length > 0L) {
+                int bodyLen = (int) length;
+                byte[] body = new byte[bodyLen];
                 int read = 0;
-                while (read < length) {
-                    int got = raw.read(body, read, length - read);
+                while (read < bodyLen) {
+                    int got = raw.read(body, read, bodyLen - read);
                     if (got < 0) {
                         break;
                     }
                     read += got;
                 }
-                request.body = body;
+                if (read < bodyLen) {
+                    byte[] partial = new byte[read];
+                    System.arraycopy(body, 0, partial, 0, read);
+                    request.body = partial;
+                } else {
+                    request.body = body;
+                }
             }
             Answer answer = handler.handle(request);
-            OutputStream output = client.getOutputStream();
-            String status = answer.code == 200 ? "OK" : (answer.code == 400 ? "Bad Request" : (answer.code == 404 ? "Not Found" : "Error"));
-            output.write(("HTTP/1.1 " + answer.code + " " + status + "\r\n"
-                    + "Content-Type: " + answer.type + "\r\n"
-                    + "Content-Length: " + answer.body.length + "\r\n"
-                    + "Access-Control-Allow-Origin: *\r\n"
-                    + "Connection: close\r\n\r\n").getBytes(StandardCharsets.UTF_8));
-            output.write(answer.body);
-            output.flush();
+            writeAnswer(client, answer);
             client.close();
         } catch (IOException error) {
             try {

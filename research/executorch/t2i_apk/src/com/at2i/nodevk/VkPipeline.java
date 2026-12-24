@@ -5,11 +5,13 @@ import android.os.Build;
 
 import org.pytorch.executorch.DType;
 import org.pytorch.executorch.EValue;
+import org.pytorch.executorch.MethodMetadata;
 import org.pytorch.executorch.Module;
 import org.pytorch.executorch.Tensor;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
@@ -21,18 +23,38 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class VkPipeline {
 
     public static final boolean CPU_ALLOWED = false;
+    private static final int DIM = 3072;
+    private static final int LATENT_CH = 128;
+    private static final int HEAD_DIM = 128;
+    private static final int TE_HIDDEN = 4096;
+    private static final int TEXT_LEN = CompiledStore.TEXT_LEN;
+    private static final int VAE_TILE_UNP = 32;
+    private static final int VAE_STRIDE_UNP = 16;
+    private static final int VAE_TILE_PX = 256;
+    private static final int VAE_OVERLAP_PX = 128;
+    private static final float VAE_BN_EPS = 1e-4f;
+    private static final float SHIFT = 5.0f;
+    private static final float TRAINING_SHIFT = 1.0f;
+    private static final int NUM_TRAIN_TIMESTEPS = 1000;
+    private static final long LOW_MEM_FLOOR_KB = 512L * 1024L;
 
     public interface Listener {
-        void onProgress(String phase, int percent, String detail);
+        void onProgress(String phase, int percent, String detail, long etaSec);
         void onLog(String line);
     }
 
     public static final class Request {
         public String prompt = "";
         public String negativePrompt = "";
-        public int steps = 0;
-        public float cfg = 0.0f;
+        public int width = 512;
+        public int height = 512;
+        public String tier = "512";
+        public int steps = 12;
+        public String accel = "guided";
+        public float cfg = 3.0f;
         public long seed = 42L;
+        public String quant = CompiledStore.DEFAULT_QUANT;
+        public String checkpointId = "";
         public boolean keepDitResident = true;
     }
 
@@ -70,13 +92,13 @@ public final class VkPipeline {
         }
     }
 
-    private final ModelPack pack;
+    private final CompiledStore store;
     private ByteLevelBpe cachedTokenizer;
     private File cachedTokenizerFile;
     private long cachedTokenizerLen = -1L;
 
-    public VkPipeline(ModelPack pack) {
-        this.pack = pack;
+    public VkPipeline(CompiledStore store) {
+        this.store = store;
     }
 
     public synchronized void releaseTokenizer() {
@@ -95,63 +117,117 @@ public final class VkPipeline {
         return cachedTokenizer;
     }
 
-    public Result generate(Request req, AtomicBoolean cancel, Listener listener) throws Exception {
+    private Module loadVulkanModule(File pte, String tag, StringBuilder logBuf) {
         if (CPU_ALLOWED) {
             throw new IllegalStateException("CPU fallback must remain disabled");
         }
-        ModelPack.Manifest m = pack.loadManifest();
-        if (m == null) {
-            throw new IOException("vk_manifest.json not found in " + pack.rootDir().getAbsolutePath());
+        Module mod = Module.load(pte.getAbsolutePath(), Module.LOAD_MODE_MMAP);
+        try {
+            MethodMetadata meta = mod.getMethodMetadata("forward");
+            String[] backends = meta != null ? meta.getBackends() : null;
+            boolean hasVk = false;
+            StringBuilder bs = new StringBuilder();
+            if (backends != null) {
+                for (int i = 0; i < backends.length; i++) {
+                    if (i > 0) bs.append(",");
+                    bs.append(backends[i]);
+                    if ("VulkanBackend".equals(backends[i])) {
+                        hasVk = true;
+                    }
+                }
+            }
+            if (!hasVk) {
+                throw new IllegalStateException("检测到非 Vulkan 后端（" + bs.toString() + "），已按 CPU_ALLOWED=false 拦截");
+            }
+            if (logBuf != null) {
+                logBuf.append("[").append(tag).append("] backend=").append(bs.toString()).append("\n");
+            }
+            return mod;
+        } catch (RuntimeException e) {
+            safeDestroy(mod);
+            throw e;
         }
-        List<String> missing = pack.missingFiles(m);
-        if (!missing.isEmpty()) {
-            throw new IOException("Missing model pack files: " + missing.get(0));
+    }
+
+    public Result generate(Request req, AtomicBoolean cancel, final Listener listener) throws Exception {
+        if (CPU_ALLOWED) {
+            throw new IllegalStateException("CPU fallback must remain disabled");
+        }
+        final String quant = CompiledStore.normalizeQuant(req.quant);
+        final String tier = CompiledStore.normalizeTier(req.tier);
+        final String ckptId = (req.checkpointId == null || req.checkpointId.isEmpty())
+                ? store.activeCheckpointId() : req.checkpointId;
+        if (ckptId.isEmpty()) {
+            throw new IOException("请先导入并预编译 MOSS-Image 底座模型");
         }
 
+        final StringBuilder logBuf = new StringBuilder();
         long tStart = System.nanoTime();
-        StringBuilder logBuf = new StringBuilder();
-        emitLog(logBuf, listener, "ctx=app soc=" + (Build.VERSION.SDK_INT >= 31 ? Build.SOC_MODEL : Build.HARDWARE)
-                + " model=" + Build.MODEL + " pack=" + m.id + " size=" + m.width + "x" + m.height + " quant=" + m.quant);
-
-        int steps = req.steps > 0 ? req.steps : m.defaultSteps;
-        float cfg = req.cfg > 0.0f ? req.cfg : m.defaultCfg;
-        boolean doCfg = Math.abs(cfg - 1.0f) > 1e-4f;
-        int hLat = m.height / 16;
-        int wLat = m.width / 16;
-        int hw = hLat * wLat;
-        int textLen = m.textLen;
-        int totalSeq = hw + textLen;
-        int headDim = m.headDim;
+        String soc = Build.VERSION.SDK_INT >= 31 ? Build.SOC_MODEL : Build.HARDWARE;
+        emitLog(logBuf, listener, "ctx=app soc=" + soc + " model=" + Build.MODEL
+                + " ckpt=" + ckptId + " tier=" + tier + " size=" + req.width + "x" + req.height
+                + " quant=" + quant + " accel=" + req.accel);
 
         checkCancel(cancel);
-        emit(listener, "tokenize", 2, "正在加载分词器");
-        ByteLevelBpe bpe = getTokenizer(pack.fileFor(m.tokenizer));
-        int[] posIds = bpe.encode(ByteLevelBpe.formatMossPrompt(req.prompt));
-        int[] negIds = doCfg ? bpe.encode(ByteLevelBpe.formatMossPrompt(req.negativePrompt)) : null;
-        int posValid = Math.min(posIds.length, textLen);
-        int negValid = doCfg ? Math.min(negIds.length, textLen) : 0;
+        store.ensureDitTier(ckptId, quant, tier, new CompiledStore.ProgressCb() {
+            @Override
+            public void onProgress(String mode, String phase, int percent, String detail, long etaSec) {
+                emit(listener, "repack", Math.min(4, percent / 25), detail, etaSec);
+            }
+        }, cancel);
+
+        int steps = req.steps > 0 ? req.steps : 12;
+        String accel = req.accel == null ? "guided" : req.accel;
+        float cfg = req.cfg > 0.0f ? req.cfg : 3.0f;
+        boolean needNeg = !"turbo".equals(accel) && Math.abs(cfg - 1.0f) > 1e-4f;
+        int hLat = req.height / 16;
+        int wLat = req.width / 16;
+        int hw = hLat * wLat;
+        int sCap = store.tierSeqCap(tier);
+        int actualSeq = hw + TEXT_LEN;
+        if (actualSeq > sCap) {
+            throw new IOException("目标分辨率超出档位容量：" + actualSeq + " > " + sCap);
+        }
+
+        checkCancel(cancel);
+        emit(listener, "tokenize", 4, "正在分词处理提示词", 0L);
+        int[] posIds;
+        int[] negIds = null;
+        try {
+            ByteLevelBpe bpe = getTokenizer(store.tokenizerFile());
+            posIds = bpe.encode(ByteLevelBpe.formatMossPrompt(req.prompt));
+            if (needNeg) {
+                negIds = bpe.encode(ByteLevelBpe.formatMossPrompt(req.negativePrompt));
+            }
+        } finally {
+            releaseTokenizer();
+            System.gc();
+        }
+        int posValid = Math.min(posIds.length, TEXT_LEN);
+        int negValid = needNeg ? Math.min(negIds.length, TEXT_LEN) : 0;
         emitLog(logBuf, listener, "tokens pos=" + posIds.length + " (used " + posValid + ")"
-                + (doCfg ? (" neg=" + negIds.length + " (used " + negValid + ")") : ""));
+                + (needNeg ? (" neg=" + negIds.length + " (used " + negValid + ")") : ""));
 
         long te0 = System.nanoTime();
-        emit(listener, "text_encoder", 6, "正在编码提示词 (Vulkan)");
-        File embedFile = pack.fileFor(m.teEmbed);
-        float[] posEmb = HadConvRot.lookupEmbedRows(embedFile, posIds, textLen, m.teHidden, m.teConvrotGs);
-        float[] negEmb = doCfg ? HadConvRot.lookupEmbedRows(embedFile, negIds, textLen, m.teHidden, m.teConvrotGs) : null;
+        emit(listener, "text_encoder", 6, "正在编码提示词 (Vulkan)", 0L);
+        File embedFile = store.teEmbedFile(quant);
+        float[] posEmb = HadConvRot.lookupEmbedRows(embedFile, posIds, TEXT_LEN, TE_HIDDEN, 0);
+        float[] negEmb = needNeg ? HadConvRot.lookupEmbedRows(embedFile, negIds, TEXT_LEN, TE_HIDDEN, 0) : null;
 
-        int teCount = m.teChunks.size();
-        for (int i = 0; i < teCount; i++) {
+        for (int i = 0; i < 8; i++) {
             checkCancel(cancel);
-            ModelPack.FileEntry entry = m.teChunks.get(i);
-            int pct = 8 + (int) ((i * 18.0) / Math.max(1, teCount));
-            emit(listener, "text_encoder", pct, "TE 分片 " + (i + 1) + "/" + teCount + " (" + entry.file + ")");
-            Module mod = Module.load(pack.fileFor(entry).getAbsolutePath(), Module.LOAD_MODE_MMAP);
+            File chunkFile = store.teChunkFile(quant, i);
+            int pct = 8 + (int) ((i * 18.0) / 8.0);
+            emit(listener, "text_encoder", pct, "文本编码分片 " + (i + 1) + "/8", 0L);
+            Module mod = loadVulkanModule(chunkFile, "qwen35_c" + i, i == 0 ? logBuf : null);
             try {
-                posEmb = runSingleTensor(mod, posEmb, new long[]{1, textLen, m.teHidden});
-                if (doCfg) {
-                    negEmb = runSingleTensor(mod, negEmb, new long[]{1, textLen, m.teHidden});
+                posEmb = runSingleTensor(mod, posEmb, new long[]{1, TEXT_LEN, TE_HIDDEN});
+                if (needNeg) {
+                    negEmb = runSingleTensor(mod, negEmb, new long[]{1, TEXT_LEN, TE_HIDDEN});
                 }
-                appendModuleLogs(logBuf, entry.name, mod);
+                if (i == 0) {
+                    appendModuleLogs(logBuf, "qwen35_c0", mod);
+                }
             } finally {
                 safeDestroy(mod);
             }
@@ -160,52 +236,77 @@ public final class VkPipeline {
         emitLog(logBuf, listener, "TE done in " + teMs + " ms, memAvailKb=" + readProcKb("/proc/meminfo", "MemAvailable:"));
 
         long dit0 = System.nanoTime();
-        MossScheduler.Schedule sched = MossScheduler.build(steps, m.numTrainTimesteps, m.shift, m.trainingShift);
+        MossScheduler.Schedule sched = MossScheduler.build(steps, NUM_TRAIN_TIMESTEPS, SHIFT, TRAINING_SHIFT);
         int numSteps = sched.timesteps.length;
-        int latSize = m.latentChannels * hw;
+        int latSize = LATENT_CH * hw;
         float[] latents = MossScheduler.initialNoise(latSize, req.seed);
-        float[] fullRope = MossScheduler.buildMossRope(hLat, wLat, textLen, headDim, 10000.0);
-        float[] txtRope = MossScheduler.sliceTextRope(fullRope, hw, textLen, headDim);
-        byte[] posMask = MossScheduler.buildAttnMask(hw, textLen, posValid);
-        byte[] posTxtMask = MossScheduler.buildAttnMask(0, textLen, posValid);
-        byte[] negMask = doCfg ? MossScheduler.buildAttnMask(hw, textLen, negValid) : null;
-        byte[] negTxtMask = doCfg ? MossScheduler.buildAttnMask(0, textLen, negValid) : null;
+        float[] rawRope = MossScheduler.buildMossRope(hLat, wLat, TEXT_LEN, HEAD_DIM, 10000.0);
+        float[] txtRope = MossScheduler.sliceTextRope(rawRope, hw, TEXT_LEN, HEAD_DIM);
+        float[] paddedRope = new float[sCap * HEAD_DIM];
+        System.arraycopy(rawRope, 0, paddedRope, 0, Math.min(rawRope.length, paddedRope.length));
+        byte[] posMask = buildPaddedAttnMask(hw, TEXT_LEN, posValid, sCap);
+        byte[] posTxtMask = MossScheduler.buildAttnMask(0, TEXT_LEN, posValid);
+        byte[] negMask = needNeg ? buildPaddedAttnMask(hw, TEXT_LEN, negValid, sCap) : null;
+        byte[] negTxtMask = needNeg ? MossScheduler.buildAttnMask(0, TEXT_LEN, negValid) : null;
 
         long availKbBeforeDit = readProcKb("/proc/meminfo", "MemAvailable:");
-        long ditTotalBytes = pack.fileFor(m.ditStem).length() + pack.fileFor(m.ditHead).length();
-        for (ModelPack.FileEntry c : m.ditChunks) {
-            ditTotalBytes += pack.fileFor(c).length();
+        long ditTotalBytes = store.ditStemFile(ckptId, quant).length() + store.ditHeadFile(ckptId, quant).length();
+        for (int i = 0; i < 5; i++) {
+            ditTotalBytes += store.ditChunkFile(ckptId, quant, i).length();
         }
-        boolean keepResident = req.keepDitResident && (availKbBeforeDit <= 0 || availKbBeforeDit * 1024L > ditTotalBytes + 1400L * 1024L * 1024L);
+        boolean keepResident = req.keepDitResident
+                && (availKbBeforeDit <= 0 || availKbBeforeDit * 1024L > ditTotalBytes + 1500L * 1024L * 1024L);
         emitLog(logBuf, listener, "DiT mode=" + (keepResident ? "resident" : "stream")
-                + " ditBytes=" + ditTotalBytes + " memAvailKb=" + availKbBeforeDit + " steps=" + numSteps);
+                + " ditBytes=" + ditTotalBytes + " memAvailKb=" + availKbBeforeDit
+                + " steps=" + numSteps + " sCap=" + sCap);
 
         Module stemMod = null;
         Module headMod = null;
-        List<Module> chunkMods = new ArrayList<>();
+        List<Module> chunkMods = new ArrayList<Module>();
+        int lowMemStrikes = 0;
+        long denoiseStartMs = System.currentTimeMillis();
         try {
             if (keepResident) {
-                emit(listener, "dit_load", 28, "正在加载 DiT 分片 (Vulkan mmap)");
-                stemMod = Module.load(pack.fileFor(m.ditStem).getAbsolutePath(), Module.LOAD_MODE_MMAP);
-                for (int i = 0; i < m.ditChunks.size(); i++) {
+                emit(listener, "dit_load", 28, "正在加载 DiT 分片 (Vulkan mmap)", 0L);
+                stemMod = loadVulkanModule(store.ditStemFile(ckptId, quant), "moss_stem", logBuf);
+                for (int i = 0; i < 5; i++) {
                     checkCancel(cancel);
-                    chunkMods.add(Module.load(pack.fileFor(m.ditChunks.get(i)).getAbsolutePath(), Module.LOAD_MODE_MMAP));
+                    chunkMods.add(loadVulkanModule(store.ditChunkFile(ckptId, quant, i), "moss_c" + i, i == 0 ? logBuf : null));
                 }
-                headMod = Module.load(pack.fileFor(m.ditHead).getAbsolutePath(), Module.LOAD_MODE_MMAP);
+                headMod = loadVulkanModule(store.ditHeadFile(ckptId, quant), "moss_head", logBuf);
             }
 
+            int guidedLimit = Math.max(1, (int) Math.ceil(numSteps * 0.6));
             for (int si = 0; si < numSteps; si++) {
                 checkCancel(cancel);
+                long availNow = readProcKb("/proc/meminfo", "MemAvailable:");
+                if (availNow > 0 && availNow < LOW_MEM_FLOOR_KB) {
+                    lowMemStrikes++;
+                    emitLog(logBuf, listener, "LOW_MEM warning strike=" + lowMemStrikes + " availKb=" + availNow);
+                    if (lowMemStrikes >= 2) {
+                        throw new IOException("可用内存持续低于 512 MB，已安全中止生成以防闪退");
+                    }
+                } else {
+                    lowMemStrikes = 0;
+                }
+                boolean stepCfg = "full".equals(accel)
+                        ? needNeg
+                        : ("guided".equals(accel) && needNeg && si < guidedLimit);
                 long step0 = System.nanoTime();
                 int pct = 30 + (int) ((si * 58.0) / Math.max(1, numSteps));
-                emit(listener, "denoise", pct, "去噪步 " + (si + 1) + "/" + numSteps);
+                long etaSec = 0L;
+                if (si > 0) {
+                    long elapsedMs = System.currentTimeMillis() - denoiseStartMs;
+                    etaSec = Math.max(0L, Math.round((elapsedMs / (double) si) * (numSteps - si) / 1000.0));
+                }
+                emit(listener, "denoise", pct, "去噪步 " + (si + 1) + "/" + numSteps + (stepCfg ? " (CFG)" : " (单路)"), etaSec);
                 float tVal = sched.timesteps[si];
-                float[] predC = runDitOnce(m, stemMod, chunkMods, headMod, keepResident,
-                        latents, hLat, wLat, tVal, posEmb, fullRope, txtRope, posMask, posTxtMask, false, cancel, logBuf, si == 0);
+                float[] predC = runDitOnce(ckptId, quant, stemMod, chunkMods, headMod, keepResident,
+                        latents, hLat, wLat, sCap, tVal, posEmb, paddedRope, txtRope, posMask, posTxtMask, false, cancel, logBuf, si == 0);
                 float[] pred;
-                if (doCfg) {
-                    float[] predU = runDitOnce(m, stemMod, chunkMods, headMod, keepResident,
-                            latents, hLat, wLat, tVal, negEmb, fullRope, txtRope, negMask, negTxtMask, true, cancel, logBuf, si == 0);
+                if (stepCfg) {
+                    float[] predU = runDitOnce(ckptId, quant, stemMod, chunkMods, headMod, keepResident,
+                            latents, hLat, wLat, sCap, tVal, negEmb, paddedRope, txtRope, negMask, negTxtMask, true, cancel, logBuf, si == 0);
                     pred = new float[latSize];
                     for (int k = 0; k < latSize; k++) {
                         pred[k] = predU[k] + cfg * (predC[k] - predU[k]);
@@ -218,13 +319,13 @@ public final class VkPipeline {
                     latents[k] += dt * pred[k];
                 }
                 long stepMs = Math.round((System.nanoTime() - step0) / 1e6);
-                emitLog(logBuf, listener, "step " + (si + 1) + "/" + numSteps + " t=" + tVal + " " + stepMs + "ms");
+                emitLog(logBuf, listener, "step " + (si + 1) + "/" + numSteps + " t=" + tVal + " cfg=" + stepCfg + " " + stepMs + "ms");
             }
         } finally {
             safeDestroy(stemMod);
             safeDestroy(headMod);
-            for (Module cm : chunkMods) {
-                safeDestroy(cm);
+            for (int i = 0; i < chunkMods.size(); i++) {
+                safeDestroy(chunkMods.get(i));
             }
             chunkMods.clear();
         }
@@ -232,17 +333,17 @@ public final class VkPipeline {
 
         long vae0 = System.nanoTime();
         checkCancel(cancel);
-        emit(listener, "vae", 90, "正在解码图像 (Flux.2 VAE)");
-        float[][] bn = ModelPack.loadVaeBn(pack.fileFor(m.vaeBn));
-        float[] zUnp = Flux2VaeTile.denormAndUnpatchify(latents, hLat, wLat, bn[0], bn[1], m.vaeBnEps);
+        emit(listener, "vae", 90, "正在解码图像 (Flux.2 VAE)", 0L);
+        float[][] bn = CompiledStore.loadVaeBn(store.vaeBnFile());
+        float[] zUnp = Flux2VaeTile.denormAndUnpatchify(latents, hLat, wLat, bn[0], bn[1], VAE_BN_EPS);
         int hUnp = hLat * 2;
         int wUnp = wLat * 2;
-        int[] ys = Flux2VaeTile.computeStarts(hUnp, m.vaeTileUnp, m.vaeStrideUnp);
-        int[] xs = Flux2VaeTile.computeStarts(wUnp, m.vaeTileUnp, m.vaeStrideUnp);
-        float[] rgbAcc = new float[3 * m.height * m.width];
-        float[] wAcc = new float[m.height * m.width];
+        int[] ys = Flux2VaeTile.computeStarts(hUnp, VAE_TILE_UNP, VAE_STRIDE_UNP);
+        int[] xs = Flux2VaeTile.computeStarts(wUnp, VAE_TILE_UNP, VAE_STRIDE_UNP);
+        float[] rgbAcc = new float[3 * req.height * req.width];
+        float[] wAcc = new float[req.height * req.width];
 
-        Module vaeMod = Module.load(pack.fileFor(m.vaeTile).getAbsolutePath(), Module.LOAD_MODE_MMAP);
+        Module vaeMod = loadVulkanModule(store.vaeTileFile(), "flux2_vae", logBuf);
         try {
             int doneTiles = 0;
             int totalTiles = ys.length * xs.length;
@@ -251,54 +352,75 @@ public final class VkPipeline {
                     checkCancel(cancel);
                     int y0 = ys[yi];
                     int x0 = xs[xi];
-                    float[] tileIn = Flux2VaeTile.extractTile(zUnp, hUnp, wUnp, y0, x0, m.vaeTileUnp);
-                    EValue[] out = vaeMod.forward(EValue.from(makeFloatTensor(tileIn, new long[]{1, 32, m.vaeTileUnp, m.vaeTileUnp})));
+                    float[] tileIn = Flux2VaeTile.extractTile(zUnp, hUnp, wUnp, y0, x0, VAE_TILE_UNP);
+                    EValue[] out = vaeMod.forward(EValue.from(makeFloatTensor(tileIn, new long[]{1, 32, VAE_TILE_UNP, VAE_TILE_UNP})));
                     float[] tileRgb = tensorToFloatArray(out[0].toTensor());
                     float[] wt = Flux2VaeTile.buildFeatherWeights(
-                            m.vaeTilePx, m.vaeOverlapPx, yi > 0, yi < ys.length - 1, xi > 0, xi < xs.length - 1);
-                    Flux2VaeTile.accumulateTile(rgbAcc, wAcc, m.height, m.width, tileRgb, m.vaeTilePx, y0 * 8, x0 * 8, wt);
+                            VAE_TILE_PX, VAE_OVERLAP_PX, yi > 0, yi < ys.length - 1, xi > 0, xi < xs.length - 1);
+                    Flux2VaeTile.accumulateTile(rgbAcc, wAcc, req.height, req.width, tileRgb, VAE_TILE_PX, y0 * 8, x0 * 8, wt);
                     doneTiles++;
                     emit(listener, "vae", 90 + (int) ((doneTiles * 8.0) / Math.max(1, totalTiles)),
-                            "VAE 分块 " + doneTiles + "/" + totalTiles);
+                            "VAE 解码分块 " + doneTiles + "/" + totalTiles, 0L);
                 }
             }
-            appendModuleLogs(logBuf, m.vaeTile.name, vaeMod);
+            appendModuleLogs(logBuf, "flux2_vae", vaeMod);
         } finally {
             safeDestroy(vaeMod);
         }
 
-        int[] argb = Flux2VaeTile.finalizeArgb(rgbAcc, wAcc, m.height, m.width);
-        boolean healthy = Flux2VaeTile.checkPixelHealth(argb);
-        Bitmap bmp = Bitmap.createBitmap(argb, m.width, m.height, Bitmap.Config.ARGB_8888);
+        int[] argb = Flux2VaeTile.finalizeArgb(rgbAcc, wAcc, req.height, req.width);
+        boolean basicHealthy = Flux2VaeTile.checkPixelHealth(argb);
+        Bitmap bmp = Bitmap.createBitmap(argb, req.width, req.height, Bitmap.Config.ARGB_8888);
         ByteArrayOutputStream pngOut = new ByteArrayOutputStream();
         bmp.compress(Bitmap.CompressFormat.PNG, 100, pngOut);
         bmp.recycle();
+        byte[] pngBytes = pngOut.toByteArray();
+
+        boolean fullHealthy = basicHealthy;
+        File checkTmp = new File(store.rootDir(), ".check_" + System.currentTimeMillis() + ".png");
+        try {
+            FileOutputStream fos = new FileOutputStream(checkTmp);
+            try {
+                fos.write(pngBytes);
+            } finally {
+                fos.close();
+            }
+            if (PictureCheck.looksWrong(checkTmp)) {
+                fullHealthy = false;
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (checkTmp.exists()) {
+                checkTmp.delete();
+            }
+        }
 
         long vaeMs = Math.round((System.nanoTime() - vae0) / 1e6);
         long totalMs = Math.round((System.nanoTime() - tStart) / 1e6);
         long hwmKb = readProcKb("/proc/self/status", "VmHWM:");
         long availAfterKb = readProcKb("/proc/meminfo", "MemAvailable:");
         emitLog(logBuf, listener, "DONE total=" + totalMs + "ms te=" + teMs + "ms dit=" + ditMs + "ms vae=" + vaeMs
-                + "ms vmHwmKb=" + hwmKb + " healthy=" + healthy);
-        emit(listener, "done", 100, healthy ? "完成" : "完成（像素异常警告）");
+                + "ms vmHwmKb=" + hwmKb + " healthy=" + fullHealthy);
+        emit(listener, "done", 100, fullHealthy ? "完成" : "完成（像素异常警告，建议重试）", 0L);
 
         Result res = new Result();
-        res.png = pngOut.toByteArray();
-        res.width = m.width;
-        res.height = m.height;
+        res.png = pngBytes;
+        res.width = req.width;
+        res.height = req.height;
         res.elapsedMs = totalMs;
         res.teMs = teMs;
         res.ditMs = ditMs;
         res.vaeMs = vaeMs;
         res.vmHwmKb = hwmKb;
         res.memAvailAfterKb = availAfterKb;
-        res.pixelHealthy = healthy;
+        res.pixelHealthy = fullHealthy;
         res.logs = logBuf.toString();
         return res;
     }
 
     private float[] runDitOnce(
-            ModelPack.Manifest m,
+            String ckptId,
+            String quant,
             Module resStem,
             List<Module> resChunks,
             Module resHead,
@@ -306,9 +428,10 @@ public final class VkPipeline {
             float[] latents,
             int hLat,
             int wLat,
+            int sCap,
             float tVal,
             float[] textEmb,
-            float[] fullRope,
+            float[] paddedRope,
             float[] txtRope,
             byte[] mask,
             byte[] txtMask,
@@ -317,24 +440,24 @@ public final class VkPipeline {
             StringBuilder logBuf,
             boolean captureLogs) throws Exception {
         int hw = hLat * wLat;
-        int totalSeq = hw + m.textLen;
-        float[] x;
+        int actualSeq = hw + TEXT_LEN;
+        float[] xStem;
         float[] modArr;
         float[] hmodArr;
 
-        Module stem = keepResident ? resStem : Module.load(pack.fileFor(m.ditStem).getAbsolutePath(), Module.LOAD_MODE_MMAP);
+        Module stem = keepResident ? resStem : loadVulkanModule(store.ditStemFile(ckptId, quant), "moss_stem", captureLogs ? logBuf : null);
         try {
             EValue[] sOut = stem.forward(
-                    EValue.from(makeFloatTensor(latents, new long[]{1, m.latentChannels, hLat, wLat})),
+                    EValue.from(makeFloatTensor(latents, new long[]{1, LATENT_CH, hLat, wLat})),
                     EValue.from(makeFloatTensor(new float[]{tVal}, new long[]{1})),
-                    EValue.from(makeFloatTensor(textEmb, new long[]{1, m.textLen, m.teHidden})),
-                    EValue.from(makeFloatTensor(txtRope, new long[]{1, m.textLen, m.headDim})),
-                    EValue.from(makeBoolTensor(txtMask, new long[]{1, 1, 1, m.textLen})));
-            x = tensorToFloatArray(sOut[0].toTensor());
+                    EValue.from(makeFloatTensor(textEmb, new long[]{1, TEXT_LEN, TE_HIDDEN})),
+                    EValue.from(makeFloatTensor(txtRope, new long[]{1, TEXT_LEN, HEAD_DIM})),
+                    EValue.from(makeBoolTensor(txtMask, new long[]{1, 1, 1, TEXT_LEN})));
+            xStem = tensorToFloatArray(sOut[0].toTensor());
             modArr = tensorToFloatArray(sOut[1].toTensor());
             hmodArr = tensorToFloatArray(sOut[2].toTensor());
             if (captureLogs) {
-                appendModuleLogs(logBuf, m.ditStem.name, stem);
+                appendModuleLogs(logBuf, "moss_stem", stem);
             }
         } finally {
             if (!keepResident) {
@@ -342,25 +465,27 @@ public final class VkPipeline {
             }
         }
 
-        Tensor ropeTensor = makeFloatTensor(fullRope, new long[]{1, totalSeq, m.headDim});
-        Tensor modTensor = makeFloatTensor(modArr, new long[]{1, 6, m.dim});
-        Tensor maskTensor = makeBoolTensor(mask, new long[]{1, 1, 1, totalSeq});
-        for (int i = 0; i < m.ditChunks.size(); i++) {
+        float[] x = new float[sCap * DIM];
+        System.arraycopy(xStem, 0, x, 0, Math.min(xStem.length, actualSeq * DIM));
+
+        Tensor ropeTensor = makeFloatTensor(paddedRope, new long[]{1, sCap, HEAD_DIM});
+        Tensor modTensor = makeFloatTensor(modArr, new long[]{1, 6, DIM});
+        Tensor maskTensor = makeBoolTensor(mask, new long[]{1, 1, 1, sCap});
+        for (int i = 0; i < 5; i++) {
             checkCancel(cancel);
-            ModelPack.FileEntry entry = m.ditChunks.get(i);
-            if (isUncond && entry.skipOnUncond) {
+            if (isUncond && i == 2) {
                 continue;
             }
-            Module cm = keepResident ? resChunks.get(i) : Module.load(pack.fileFor(entry).getAbsolutePath(), Module.LOAD_MODE_MMAP);
+            Module cm = keepResident ? resChunks.get(i) : loadVulkanModule(store.ditChunkFile(ckptId, quant, i), "moss_c" + i, null);
             try {
                 EValue[] out = cm.forward(
-                        EValue.from(makeFloatTensor(x, new long[]{1, totalSeq, m.dim})),
+                        EValue.from(makeFloatTensor(x, new long[]{1, sCap, DIM})),
                         EValue.from(ropeTensor),
                         EValue.from(modTensor),
                         EValue.from(maskTensor));
                 x = tensorToFloatArray(out[0].toTensor());
                 if (captureLogs && i == 0 && !isUncond) {
-                    appendModuleLogs(logBuf, entry.name, cm);
+                    appendModuleLogs(logBuf, "moss_c0", cm);
                 }
             } finally {
                 if (!keepResident) {
@@ -369,17 +494,17 @@ public final class VkPipeline {
             }
         }
 
-        float[] videoTok = new float[hw * m.dim];
-        System.arraycopy(x, 0, videoTok, 0, hw * m.dim);
+        float[] videoTok = new float[hw * DIM];
+        System.arraycopy(x, 0, videoTok, 0, hw * DIM);
         float[] predTok;
-        Module head = keepResident ? resHead : Module.load(pack.fileFor(m.ditHead).getAbsolutePath(), Module.LOAD_MODE_MMAP);
+        Module head = keepResident ? resHead : loadVulkanModule(store.ditHeadFile(ckptId, quant), "moss_head", null);
         try {
             EValue[] hOut = head.forward(
-                    EValue.from(makeFloatTensor(videoTok, new long[]{1, hw, m.dim})),
-                    EValue.from(makeFloatTensor(hmodArr, new long[]{1, 2, m.dim})));
+                    EValue.from(makeFloatTensor(videoTok, new long[]{1, hw, DIM})),
+                    EValue.from(makeFloatTensor(hmodArr, new long[]{1, 2, DIM})));
             predTok = tensorToFloatArray(hOut[0].toTensor());
             if (captureLogs && !isUncond) {
-                appendModuleLogs(logBuf, m.ditHead.name, head);
+                appendModuleLogs(logBuf, "moss_head", head);
             }
         } finally {
             if (!keepResident) {
@@ -387,15 +512,23 @@ public final class VkPipeline {
             }
         }
 
-        int c = m.latentChannels;
-        float[] predChw = new float[c * hw];
+        float[] predChw = new float[LATENT_CH * hw];
         for (int p = 0; p < hw; p++) {
-            int srcBase = p * c;
-            for (int ch = 0; ch < c; ch++) {
+            int srcBase = p * LATENT_CH;
+            for (int ch = 0; ch < LATENT_CH; ch++) {
                 predChw[ch * hw + p] = predTok[srcBase + ch];
             }
         }
         return predChw;
+    }
+
+    private static byte[] buildPaddedAttnMask(int hw, int textLen, int validTextLen, int sCap) {
+        byte[] mask = new byte[sCap];
+        int limit = Math.min(sCap, hw + Math.min(validTextLen, textLen));
+        for (int i = 0; i < limit; i++) {
+            mask[i] = 1;
+        }
+        return mask;
     }
 
     private static float[] runSingleTensor(Module mod, float[] x, long[] shape) {
@@ -502,9 +635,9 @@ public final class VkPipeline {
         }
     }
 
-    private static void emit(Listener l, String phase, int pct, String detail) {
+    private static void emit(Listener l, String phase, int pct, String detail, long etaSec) {
         if (l != null) {
-            l.onProgress(phase, pct, detail);
+            l.onProgress(phase, pct, detail, etaSec);
         }
     }
 

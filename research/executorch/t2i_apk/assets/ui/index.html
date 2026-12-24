@@ -1,557 +1,1803 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<title>文生图 VK</title>
+<title>文生图</title>
 <style>
 :root {
-  --bg: #0f172a;
-  --card: #1e293b;
-  --line: #334155;
-  --text: #f1f5f9;
-  --muted: #94a3b8;
-  --accent: #38bdf8;
-  --accent2: #0284c7;
-  --ok: #22c55e;
-  --warn: #f59e0b;
-  --err: #ef4444;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+  --space-8: 64px;
+  --space-9: 96px;
+  --text-xs: 12px;
+  --text-sm: 14px;
+  --text-base: 16px;
+  --text-xl: 20px;
+  --weight-normal: 400;
+  --weight-bold: 600;
+  --leading-tight: 1.25;
+  --leading-normal: 1.5;
+  --leading-loose: 1.75;
+  --grey-100: hsl(210, 36%, 96%);
+  --grey-200: hsl(212, 33%, 89%);
+  --grey-300: hsl(211, 27%, 84%);
+  --grey-400: hsl(209, 23%, 60%);
+  --grey-500: hsl(210, 22%, 49%);
+  --grey-600: hsl(209, 28%, 39%);
+  --grey-700: hsl(209, 34%, 30%);
+  --grey-800: hsl(211, 39%, 23%);
+  --grey-900: hsl(209, 61%, 16%);
+  --primary-100: hsl(206, 82%, 94%);
+  --primary-400: hsl(206, 82%, 58%);
+  --primary-500: hsl(208, 88%, 38%);
+  --primary-700: hsl(211, 88%, 28%);
+  --red-100: hsl(360, 85%, 95%);
+  --red-800: hsl(360, 85%, 25%);
+  --shadow-1: 0 1px 3px hsla(0, 0%, 0%, .2);
+  --shadow-2: 0 4px 6px hsla(0, 0%, 0%, .2);
+  --radius: 12px;
+  --radius-full: 9999px;
+  --surface: var(--grey-100);
+  --surface-raised: #fff;
+  --surface-sunken: var(--grey-200);
+  --surface-tint: var(--primary-100);
+  --surface-warn: var(--red-100);
+  --surface-scrim: hsla(209, 61%, 8%, .88);
+  --border-subtle: var(--grey-300);
+  --border-strong: var(--grey-500);
+  --text-primary: var(--grey-900);
+  --text-secondary: var(--grey-700);
+  --text-tertiary: var(--grey-600);
+  --text-disabled: var(--grey-400);
+  --action: var(--primary-500);
+  --action-pressed: var(--primary-700);
+  --action-text: #fff;
+  --danger: var(--red-800);
 }
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface: var(--grey-900);
+    --surface-raised: var(--grey-800);
+    --surface-sunken: hsl(209, 61%, 12%);
+    --surface-tint: hsl(211, 52%, 22%);
+    --surface-warn: hsl(360, 40%, 20%);
+    --border-subtle: var(--grey-700);
+    --border-strong: var(--grey-400);
+    --text-primary: var(--grey-200);
+    --text-secondary: var(--grey-300);
+    --text-tertiary: hsl(209, 23%, 66%);
+    --text-disabled: var(--grey-600);
+    --action: var(--primary-400);
+    --action-pressed: var(--primary-400);
+    --action-text: var(--grey-900);
+    --shadow-1: 0 1px 3px hsla(0, 0%, 0%, .4);
+    --shadow-2: 0 4px 6px hsla(0, 0%, 0%, .4);
+  }
+}
+[hidden] { display: none !important; }
 * { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
 body {
-  margin: 0;
-  padding: 14px;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  background: var(--bg);
-  color: var(--text);
-  font-size: 14px;
-  line-height: 1.45;
-}
-.header {
+  background: var(--surface);
+  color: var(--text-primary);
+  font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+  font-size: var(--text-base);
+  line-height: var(--leading-loose);
+  line-break: strict;
+  overflow-wrap: normal;
+  word-break: normal;
   display: flex;
-  justify-content: space-between;
+  justify-content: center;
+}
+@supports (text-spacing: auto) {
+  body { text-spacing: auto; }
+}
+.shell {
+  width: 100%;
+  max-width: 1440px;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+header {
+  display: flex;
   align-items: center;
-  margin-bottom: 12px;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-4);
+  background: var(--surface-raised);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
 }
-.title { font-size: 19px; font-weight: 700; letter-spacing: 0.2px; }
-.badge {
-  font-size: 11px;
-  padding: 3px 8px;
-  border-radius: 999px;
-  background: #0c4a6e;
-  color: #7dd3fc;
-  font-weight: 600;
-}
-.badge.ready { background: #14532d; color: #86efac; }
-.badge.missing { background: #78350f; color: #fde68a; }
-.tabs {
+.brand {
   display: flex;
-  gap: 8px;
-  margin-bottom: 12px;
+  align-items: baseline;
+  gap: var(--space-3);
+  min-width: 0;
+}
+h1 {
+  margin: 0;
+  font-size: var(--text-xl);
+  font-weight: var(--weight-bold);
+  line-height: var(--leading-tight);
+  flex-shrink: 0;
+}
+.where {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+  line-height: var(--leading-normal);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+nav.tabbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-shrink: 0;
 }
 .tab {
-  flex: 1;
-  text-align: center;
-  padding: 8px 6px;
-  border-radius: 10px;
-  background: var(--card);
-  color: var(--muted);
-  border: 1px solid var(--line);
-  font-weight: 600;
-  cursor: pointer;
+  background: var(--surface-sunken);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-normal);
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-full);
 }
 .tab.active {
-  background: #0c4a6e;
-  color: var(--text);
-  border-color: var(--accent);
+  background: var(--surface-tint);
+  color: var(--action);
+  font-weight: var(--weight-bold);
+}
+.banners {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4) 0;
+  flex-shrink: 0;
+}
+.banners:empty { padding: 0; }
+.viewport {
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+.studio {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.stage-col {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.controls-col {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-height: 0;
+}
+.stage-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  height: 100%;
+}
+.stage-box {
+  width: 100%;
+  height: 38vh;
+  min-height: 220px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface-sunken);
+  border-radius: var(--radius);
+  padding: var(--space-2);
+  overflow: hidden;
+}
+@media (min-width: 760px) {
+  .viewport {
+    overflow: hidden;
+  }
+  .studio {
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(340px, 0.85fr);
+    gap: var(--space-4);
+    height: 100%;
+  }
+  .stage-col {
+    height: 100%;
+  }
+  .stage-box {
+    flex: 1;
+    height: auto;
+    min-height: 0;
+  }
+  .controls-col {
+    height: 100%;
+    overflow-y: auto;
+    padding-right: var(--space-1);
+  }
 }
 .card {
-  background: var(--card);
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 12px;
-  margin-bottom: 12px;
+  background: var(--surface-raised);
+  border-radius: var(--radius);
+  padding: var(--space-4);
+  box-shadow: var(--shadow-1);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
 }
-.hidden { display: none; }
-label {
-  display: block;
-  font-size: 12px;
-  color: var(--muted);
-  margin: 8px 0 4px;
+.setup {
+  background: var(--surface-tint);
+  border: 1px solid var(--border-subtle);
+}
+.recovery {
+  background: var(--surface-warn);
+  border: 1px solid var(--border-subtle);
+}
+.setup-title {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-bold);
+  color: var(--text-primary);
+  line-height: var(--leading-normal);
+}
+.setup-desc {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  line-height: var(--leading-normal);
+}
+.comp-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--space-2);
+}
+.comp-item {
+  background: var(--surface-raised);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  padding: var(--space-2) var(--space-3);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.comp-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.comp-name {
+  font-size: var(--text-xs);
+  font-weight: var(--weight-bold);
+  color: var(--text-primary);
+  line-height: var(--leading-tight);
+}
+.comp-sub {
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+  line-height: var(--leading-tight);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.frame {
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: repeating-conic-gradient(var(--grey-100) 0% 25%, var(--surface-raised) 0% 50%) 50% / 24px 24px;
+  border: 2px solid var(--action);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: width .18s ease, height .18s ease;
+  flex-shrink: 0;
+}
+.frame.has-image {
+  border-color: var(--border-subtle);
+}
+.frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: none;
+}
+.ratio-overlay {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius);
+  background: var(--surface-tint);
+  text-align: center;
+}
+.ratio-tag {
+  font-size: var(--text-xl);
+  font-weight: var(--weight-bold);
+  color: var(--action);
+  line-height: var(--leading-tight);
+}
+.ratio-dims {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  line-height: var(--leading-tight);
+}
+.section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.section-title {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-bold);
+  color: var(--text-primary);
+  line-height: var(--leading-tight);
+}
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.group-label {
+  font-size: var(--text-xs);
+  font-weight: var(--weight-bold);
+  color: var(--text-tertiary);
+  line-height: var(--leading-normal);
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+.chip {
+  font-family: inherit;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-normal);
+  background: var(--surface-sunken);
+  color: var(--text-secondary);
+  border: 1px solid transparent;
+  border-radius: var(--radius-full);
+  padding: var(--space-1) var(--space-3);
+  cursor: pointer;
+}
+.chip.active {
+  background: var(--surface-tint);
+  color: var(--action);
+  border-color: var(--action);
+  font-weight: var(--weight-bold);
 }
 textarea, input[type="text"], input[type="number"] {
   width: 100%;
-  background: #0b1220;
-  color: var(--text);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 9px 10px;
-  font-size: 14px;
   font-family: inherit;
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+  color: var(--text-primary);
+  background: var(--surface-sunken);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  padding: var(--space-2) var(--space-3);
+  outline: none;
 }
-textarea { min-height: 76px; resize: vertical; }
-.row {
+textarea {
+  min-height: var(--space-8);
+  resize: none;
+}
+textarea::placeholder, input::placeholder { color: var(--text-tertiary); }
+.actions, .row {
   display: flex;
-  gap: 8px;
   align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
 }
-.row > div { flex: 1; }
-.check-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 10px;
-  font-size: 13px;
-  color: var(--muted);
-}
-.btn {
-  display: inline-flex;
-  justify-content: center;
-  align-items: center;
-  padding: 10px 14px;
+button {
+  font-family: inherit;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-bold);
   border: none;
-  border-radius: 9px;
-  font-size: 14px;
-  font-weight: 600;
+  border-radius: var(--radius);
+  padding: var(--space-2) var(--space-4);
   cursor: pointer;
-  background: var(--accent2);
-  color: #fff;
 }
-.btn:disabled { opacity: 0.5; }
-.btn.secondary { background: #334155; color: var(--text); }
-.btn.danger { background: #b91c1c; color: #fff; }
-.btn.block { width: 100%; margin-top: 10px; }
-.bar-wrap {
-  height: 8px;
-  background: #0b1220;
-  border-radius: 999px;
-  overflow: hidden;
-  margin: 8px 0;
+button.primary {
+  font-size: var(--text-base);
+  background: var(--action);
+  color: var(--action-text);
+  box-shadow: var(--shadow-1);
+  padding: var(--space-2) var(--space-5);
 }
-.bar {
-  height: 100%;
-  width: 0%;
-  background: linear-gradient(90deg, #0284c7, #38bdf8);
-  transition: width 0.25s ease;
+button.primary:active {
+  background: var(--action-pressed);
+  box-shadow: none;
 }
-.kv {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 4px 10px;
-  font-size: 12px;
+button.quiet {
+  background: var(--surface-sunken);
+  color: var(--text-primary);
 }
-.kv .k { color: var(--muted); }
-.kv .v { color: var(--text); word-break: break-all; }
-.preview {
+button.danger-text {
+  background: var(--surface-sunken);
+  color: var(--danger);
+}
+button:disabled {
+  background: var(--surface-sunken);
+  color: var(--text-disabled);
+  box-shadow: none;
+  cursor: default;
+}
+.hint {
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+  line-height: var(--leading-normal);
+}
+.meter-box {
   width: 100%;
-  border-radius: 10px;
-  background: #0b1220;
-  border: 1px solid var(--line);
-  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
 }
-.mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
-  background: #0b1220;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 8px;
-  white-space: pre-wrap;
-  word-break: break-all;
-  max-height: 220px;
-  overflow-y: auto;
-  color: #cbd5e1;
+.meter {
+  height: var(--space-2);
+  border-radius: var(--radius-full);
+  background: var(--surface-sunken);
+  overflow: hidden;
 }
-.file-item {
+.meter .bar {
+  height: 100%;
+  width: 0;
+  border-radius: var(--radius-full);
+  background: var(--action);
+  transition: width .3s linear;
+}
+.meter-meta {
   display: flex;
   justify-content: space-between;
-  gap: 8px;
-  padding: 6px 0;
-  border-bottom: 1px solid #263449;
-  font-size: 12px;
+  gap: var(--space-2);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  line-height: var(--leading-tight);
 }
-.file-item:last-child { border-bottom: none; }
-.ok-txt { color: var(--ok); }
-.warn-txt { color: var(--warn); }
-.err-txt { color: var(--err); }
-.gallery-grid {
+a.save {
+  display: none;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-bold);
+  color: var(--action);
+  text-decoration: underline;
+  padding: var(--space-1) var(--space-2);
+}
+#status {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  line-height: var(--leading-normal);
+}
+#status.error { color: var(--danger); }
+.gallery-pane {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+#strip {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: var(--space-3);
 }
-.gallery-card {
-  background: #0b1220;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 6px;
-}
-.gallery-card img {
+#strip img {
   width: 100%;
-  border-radius: 6px;
-  display: block;
+  aspect-ratio: 1 / 1;
+  object-fit: cover;
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-1);
+  cursor: pointer;
 }
-.small { font-size: 11px; color: var(--muted); margin-top: 4px; word-break: break-all; }
+.lightbox {
+  position: fixed;
+  inset: 0;
+  background: var(--surface-scrim);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4);
+  gap: var(--space-3);
+  z-index: 100;
+}
+.lightbox-stage {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.lightbox-stage img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-2);
+}
+.lightbox-bar {
+  width: 100%;
+  background: var(--surface-raised);
+  border-radius: var(--radius);
+  padding: var(--space-3) var(--space-4);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+.modal-card {
+  max-width: 440px;
+  width: 92%;
+}
+.log-box {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface-sunken);
+  border-radius: var(--radius);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  max-height: 160px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: normal;
+}
+.perf-pane {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.perf-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--space-3);
+}
+@media (min-width: 760px) {
+  .perf-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.perf-big {
+  font-size: var(--text-xl);
+  font-weight: var(--weight-bold);
+  color: var(--action);
+  line-height: var(--leading-tight);
+}
+.perf-chart {
+  width: 100%;
+  height: var(--space-8);
+  display: block;
+  background: var(--surface-sunken);
+  border-radius: var(--radius);
+}
+.core-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: var(--space-2);
+}
+.core-tile {
+  background: var(--surface-sunken);
+  border-radius: var(--radius);
+  padding: var(--space-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.core-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  line-height: var(--leading-tight);
+}
+.core-bar {
+  height: var(--space-1);
+  border-radius: var(--radius-full);
+  background: var(--surface-raised);
+  overflow: hidden;
+}
+.core-fill {
+  height: 100%;
+  background: var(--action);
+  border-radius: var(--radius-full);
+}
+.stat-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+.stat-item {
+  background: var(--surface-sunken);
+  border-radius: var(--radius);
+  padding: var(--space-2) var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.stat-k {
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+  line-height: var(--leading-tight);
+}
+.stat-v {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-bold);
+  color: var(--text-primary);
+  line-height: var(--leading-tight);
+}
+.badge {
+  font-size: var(--text-xs);
+  font-weight: var(--weight-bold);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-full);
+  background: var(--surface-tint);
+  color: var(--action);
+  line-height: var(--leading-tight);
+  flex-shrink: 0;
+}
+.badge.warn {
+  background: var(--surface-warn);
+  color: var(--danger);
+}
+.adv-inner {
+  margin-top: var(--space-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.perf-head {
+  margin-bottom: var(--space-2);
+}
+button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visible {
+  outline: 2px solid var(--border-strong);
+  outline-offset: 2px;
+}
 </style>
 </head>
 <body>
-<div class="header">
-  <div class="title">文生图 VK</div>
-  <div id="statusBadge" class="badge">检测中</div>
-</div>
-
-<div class="tabs">
-  <div class="tab active" data-tab="gen">生成</div>
-  <div class="tab" data-tab="models">模型包</div>
-  <div class="tab" data-tab="gallery">画廊</div>
-  <div class="tab" data-tab="logs">日志</div>
-</div>
-
-<div id="tab-gen">
-  <div class="card">
-    <div class="kv" id="healthKv">
-      <span class="k">后端</span><span class="v">ExecuTorch Vulkan 1.7.0（禁止 CPU 回退）</span>
-      <span class="k">设备</span><span class="v" id="socText">-</span>
-      <span class="k">模型</span><span class="v" id="packText">-</span>
-      <span class="k">内存</span><span class="v" id="memText">-</span>
+<div class="shell">
+  <header>
+    <div class="brand">
+      <h1>文生图</h1>
+      <p class="where" id="where">正在连接本机 Vulkan 引擎…</p>
     </div>
+    <nav class="tabbar">
+      <button class="tab active" data-tab="create" type="button">创作</button>
+      <button class="tab" data-tab="gallery" type="button">画廊</button>
+      <button class="tab" data-tab="perf" type="button">性能</button>
+    </nav>
+  </header>
+
+  <div class="banners">
+    <section class="card recovery" id="recoveryCard" hidden>
+      <p class="setup-title" id="recoveryTitle">上次任务已中断</p>
+      <p class="setup-desc" id="recoveryDesc"></p>
+      <div class="row">
+        <button class="quiet" id="recoverSafeBtn" type="button">切回 512 均衡档并恢复提示词</button>
+        <button class="quiet" id="dismissRecoveryBtn" type="button">知道了</button>
+      </div>
+    </section>
+
+    <section class="card setup" id="setupCard" hidden>
+      <div class="section-head">
+        <p class="setup-title" id="setupTitle">准备本地 MOSS-Image 模型（Vulkan GPU）</p>
+        <span class="badge" id="setupBadge">待准备</span>
+      </div>
+      <p class="setup-desc" id="setupDesc">直接扫描下载文件夹中的 MOSS 社区版 .safetensors 即可零拷贝预编译（类似游戏着色器预编译），无需手动移动文件，缺失的官方组件支持一键断点续传。</p>
+      <div class="comp-list" id="compList"></div>
+      <div class="meter-box" id="prepMeterBox" hidden>
+        <div class="meter"><div class="bar" id="prepBar"></div></div>
+        <div class="meter-meta">
+          <span id="prepText">准备中…</span>
+          <span id="prepEta"></span>
+        </div>
+      </div>
+      <div class="row">
+        <button class="quiet" id="scanFolderBtn" type="button">扫描模型文件夹</button>
+        <button class="quiet" id="pickFilesBtn" type="button">选择本地文件</button>
+        <button class="quiet" id="downloadBtn" type="button">一键下载缺失项</button>
+        <button class="quiet" id="compileBtn" type="button" hidden>开始本地预编译</button>
+        <button class="danger-text" id="prepCancelBtn" type="button" hidden>取消</button>
+      </div>
+      <span class="hint" id="prepHint"></span>
+    </section>
   </div>
 
-  <div class="card">
-    <label for="prompt">正向提示词（支持中英文）</label>
-    <textarea id="prompt" placeholder="a cute orange cat sitting on a sunlit windowsill, warm photography">a cute orange cat sitting on a sunlit windowsill, warm photography</textarea>
+  <main class="viewport">
+    <section class="studio" id="paneCreate">
+      <div class="stage-col">
+        <div class="card stage-card">
+          <div class="stage-box" id="stageBox">
+            <div class="frame" id="stageFrame">
+              <div class="ratio-overlay" id="idle">
+                <span class="ratio-tag" id="ratioBox">1:1</span>
+                <p class="ratio-dims" id="ratioDims">512 × 512 · 0.26 MP</p>
+              </div>
+              <img id="shot" alt="生成的图片">
+            </div>
+          </div>
 
-    <label for="negPrompt">反向提示词（可留空）</label>
-    <input type="text" id="negPrompt" placeholder="">
+          <div class="meter-box" id="meter" hidden>
+            <div class="meter"><div class="bar" id="bar"></div></div>
+            <div class="meter-meta">
+              <span id="meterStep">准备中…</span>
+              <span id="meterEta">预计剩余计算中…</span>
+            </div>
+            <div class="row">
+              <button class="quiet" id="cancelBtn" type="button" hidden>停止生成</button>
+              <span class="hint" id="meterMem"></span>
+            </div>
+          </div>
 
+          <div class="row" id="shotActions" hidden>
+            <button class="quiet" id="toAlbum" type="button">存进相册</button>
+            <button class="quiet" id="shareBtn" type="button">分享</button>
+            <a class="save" id="save" download="at2i-vk.png">保存图片</a>
+          </div>
+          <p id="status"></p>
+        </div>
+      </div>
+
+      <div class="controls-col">
+        <div class="card composer">
+          <div class="section-head">
+            <h2 class="section-title">出图设置</h2>
+            <span class="hint" id="ratioSub">512 快速 · 0.26 MP</span>
+          </div>
+
+          <textarea id="prompt" placeholder="写一句想看什么，比如：黄昏的海边灯塔，电影感逆光" aria-label="提示词"></textarea>
+
+          <div class="group">
+            <span class="group-label">画面比例</span>
+            <div class="chips" id="aspectChips">
+              <button class="chip" data-aspect="1:1" type="button">1:1</button>
+              <button class="chip" data-aspect="4:3" type="button">4:3</button>
+              <button class="chip" data-aspect="3:4" type="button">3:4</button>
+              <button class="chip" data-aspect="16:9" type="button">16:9</button>
+              <button class="chip" data-aspect="9:16" type="button">9:16</button>
+              <button class="chip" data-aspect="3:2" type="button">3:2</button>
+              <button class="chip" data-aspect="2:3" type="button">2:3</button>
+            </div>
+          </div>
+
+          <div class="group">
+            <span class="group-label">目标像素规模</span>
+            <div class="chips" id="tierChips">
+              <button class="chip" data-tier="512" type="button">512 快速</button>
+              <button class="chip" data-tier="768" type="button">768 均衡</button>
+              <button class="chip" data-tier="1024" type="button">1K 高清</button>
+            </div>
+          </div>
+
+          <div class="group">
+            <span class="group-label">采样步数</span>
+            <div class="chips" id="stepChips">
+              <button class="chip" data-steps="4" type="button">4 步</button>
+              <button class="chip" data-steps="8" type="button">8 步</button>
+              <button class="chip" data-steps="12" type="button">12 步</button>
+              <button class="chip" data-steps="16" type="button">16 步</button>
+              <button class="chip" data-steps="25" type="button">25 步</button>
+            </div>
+          </div>
+
+          <div class="actions">
+            <button class="primary" id="go" type="button">出图</button>
+            <button class="quiet" id="again" type="button" disabled>再来一张</button>
+            <span class="hint" id="specHint">MOSS-Image Vulkan</span>
+          </div>
+        </div>
+
+        <div class="card" id="settingsPanel">
+          <div class="section-head">
+            <h2 class="section-title">创作进阶</h2>
+            <span class="hint" id="modelStatus">正在检查模型…</span>
+          </div>
+
+          <div class="group" id="checkpointGroup">
+            <div class="section-head">
+              <span class="group-label">底座模型（MOSS 社区版 / 官方）</span>
+              <div class="row">
+                <button class="quiet" id="scanFolderBtn2" type="button">扫描文件夹</button>
+                <button class="quiet" id="importModelBtn" type="button">+ 导入模型</button>
+              </div>
+            </div>
+            <div class="chips" id="checkpointChips"></div>
+            <div class="row" id="checkpointActionRow" hidden>
+              <span class="hint" id="checkpointMeta"></span>
+              <button class="quiet" id="recompileBtn" type="button" hidden>预编译当前内核</button>
+              <button class="danger-text" id="deleteModelBtn" type="button">移除模型</button>
+            </div>
+            <span class="hint" id="checkpointHint">支持 BF16、FP16、FP8、INT8-ConvRot 与 AIO 整合包，直接读取系统文件句柄，无需手动搬运。</span>
+          </div>
+
+          <div class="group">
+            <span class="group-label">画质与速度</span>
+            <div class="chips" id="accelChips">
+              <button class="chip" data-accel="guided" type="button">均衡（推荐）</button>
+              <button class="chip" data-accel="full" type="button">精细画质</button>
+              <button class="chip" data-accel="turbo" type="button">极速预览</button>
+            </div>
+            <span class="hint" id="accelHint">前 60% 步数启用 CFG 引导，兼顾画面质量与生成速度。</span>
+          </div>
+
+          <details class="group" id="advancedGroup">
+            <summary class="group-label">高级选项（SoC 内核与设备）</summary>
+            <div class="adv-inner">
+              <div class="group">
+                <span class="group-label">Vulkan 量化内核</span>
+                <div class="chips" id="quantChips">
+                  <button class="chip" data-quant="int4_wo_g128" type="button">INT4 稳定（骁龙 / 通用）</button>
+                  <button class="chip" data-quant="w4a8_g128" type="button">W4A8 极速（天玑 9400+）</button>
+                </div>
+                <span class="hint" id="socHint">默认使用 INT4 稳定内核（Adreno / 通用 Vulkan 兼容性最佳）。</span>
+              </div>
+
+              <div class="group">
+                <span class="group-label">随机种子（-1 表示随机）</span>
+                <input id="seedInput" type="number" value="-1" aria-label="随机种子">
+              </div>
+
+              <div class="group">
+                <span class="group-label">网络与存储</span>
+                <div class="row">
+                  <button class="quiet" id="lanToggleBtn" type="button">局域网访问：关闭</button>
+                  <button class="quiet" id="clearCacheBtn" type="button">清理下载缓存</button>
+                </div>
+                <span class="hint" id="cacheHint">默认仅监听本机回环地址；开启局域网访问需重启应用生效。</span>
+              </div>
+
+              <div class="group">
+                <div class="section-head">
+                  <span class="group-label">运行日志</span>
+                  <div class="row">
+                    <button class="quiet" id="refreshLogsBtn" type="button">刷新</button>
+                    <button class="quiet" id="copyLogsBtn" type="button">复制</button>
+                  </div>
+                </div>
+                <pre class="log-box" id="logBox">暂无日志</pre>
+              </div>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <section class="gallery-pane" id="paneGallery" hidden>
+      <div class="card">
+        <div class="section-head">
+          <h2 class="section-title">画廊</h2>
+          <span class="hint" id="galleryCount">点击缩略图全屏查看、存相册或分享</span>
+        </div>
+        <div id="strip"></div>
+        <span class="hint" id="galleryEmpty">还没有历史图片</span>
+      </div>
+    </section>
+
+    <section class="perf-pane" id="panePerf" hidden>
+      <div class="section-head perf-head">
+        <h2 class="section-title">设备状态</h2>
+        <div class="chips" id="perfModeChips">
+          <button class="chip active" data-perf-mode="simple" type="button">普通视图</button>
+          <button class="chip" data-perf-mode="dev" type="button">开发者视图</button>
+        </div>
+      </div>
+
+      <div class="perf-grid" id="perfSimple">
+        <div class="card">
+          <div class="section-head">
+            <h2 class="section-title">Vulkan 生成引擎</h2>
+            <span class="badge" id="simpleStateBadge">待命</span>
+          </div>
+          <div class="stat-list">
+            <div class="stat-item"><span class="stat-k">当前工作</span><span class="stat-v" id="simplePhase">空闲待命</span></div>
+            <div class="stat-item"><span class="stat-k">实时功耗</span><span class="stat-v" id="simplePower">--</span></div>
+            <div class="stat-item"><span class="stat-k">机身温度</span><span class="stat-v" id="simpleTemp">--</span></div>
+            <div class="stat-item"><span class="stat-k">剩余电量</span><span class="stat-v" id="simpleBattery">--</span></div>
+          </div>
+          <span class="hint">全部推理强制运行在 Vulkan GPU，禁止回退 CPU。</span>
+        </div>
+
+        <div class="card">
+          <div class="section-head">
+            <h2 class="section-title">内存与系统</h2>
+            <span class="badge" id="simpleMemBadge">充裕</span>
+          </div>
+          <canvas class="perf-chart" id="simpleMemChart" width="420" height="64"></canvas>
+          <div class="stat-list">
+            <div class="stat-item"><span class="stat-k">可用内存</span><span class="stat-v" id="simpleMemAvail">--</span></div>
+            <div class="stat-item"><span class="stat-k">处理器占用</span><span class="stat-v" id="simpleCpu">--</span></div>
+          </div>
+          <span class="hint">生成期间内置 512 MB 低内存保护，防止后台强杀。</span>
+        </div>
+      </div>
+
+      <div class="perf-grid" id="perfDev" hidden>
+        <div class="card">
+          <div class="section-head">
+            <h2 class="section-title">Vulkan GPU 引擎</h2>
+            <span class="perf-big" id="perfGpuTotal">待命</span>
+          </div>
+          <div class="stat-list">
+            <div class="stat-item"><span class="stat-k">GPU 型号</span><span class="stat-v" id="perfGpuModel">--</span></div>
+            <div class="stat-item"><span class="stat-k">当前频率 / 峰值</span><span class="stat-v" id="perfGpuFreq">--</span></div>
+            <div class="stat-item"><span class="stat-k">量化内核</span><span class="stat-v" id="perfGpuQuant">--</span></div>
+            <div class="stat-item"><span class="stat-k">整机功耗（电池）</span><span class="stat-v" id="perfGpuPower">--</span></div>
+            <div class="stat-item"><span class="stat-k">电池温度 / 热档</span><span class="stat-v" id="perfGpuTemp">--</span></div>
+            <div class="stat-item"><span class="stat-k">硬件状态</span><span class="stat-v" id="perfGpuState">--</span></div>
+          </div>
+          <span class="hint" id="perfGpuNote">ExecuTorch Vulkan 1.7.0 纯 GPU 路径（CPU_ALLOWED = false）。</span>
+        </div>
+
+        <div class="card">
+          <div class="section-head">
+            <h2 class="section-title">内存压力（ARM 统一内存 UMA）</h2>
+            <span class="badge" id="perfMemBadge">正常</span>
+          </div>
+          <canvas class="perf-chart" id="memChart" width="420" height="64"></canvas>
+          <div class="stat-list">
+            <div class="stat-item"><span class="stat-k">实时可用 / 总量</span><span class="stat-v" id="perfMemAvail">--</span></div>
+            <div class="stat-item"><span class="stat-k">进程常驻 / 峰值 RSS</span><span class="stat-v" id="perfMemRss">--</span></div>
+            <div class="stat-item"><span class="stat-k">页缓存 / Swap 已用</span><span class="stat-v" id="perfMemCache">--</span></div>
+            <div class="stat-item"><span class="stat-k">PSI 压力（some / full）</span><span class="stat-v" id="perfMemPsi">--</span></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section-head">
+            <h2 class="section-title">CPU 处理器</h2>
+            <span class="perf-big" id="perfCpuTotal">--%</span>
+          </div>
+          <canvas class="perf-chart" id="cpuChart" width="420" height="64"></canvas>
+          <div class="stat-list">
+            <div class="stat-item"><span class="stat-k">进程 CPU</span><span class="stat-v" id="perfCpuProc">0.0%</span></div>
+            <div class="stat-item"><span class="stat-k">采样源</span><span class="stat-v" id="perfCpuSrc">--</span></div>
+          </div>
+          <div class="core-grid" id="cpuCores"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="lightbox" id="convrotWarnModal" hidden>
+  <div class="card modal-card">
+    <div class="section-head">
+      <h2 class="section-title">确认权重旋转编码（ConvRot）</h2>
+    </div>
+    <p class="setup-desc" id="convrotWarnText">检测到该 TorchAO Int8 模型文件名含 convrot，但头部未携带旋转元数据。请确认是否在预编译时执行逆 Hadamard 旋转（gs=256）。</p>
+    <div class="actions">
+      <button class="quiet" id="convrotCancelBtn" type="button">取消导入</button>
+      <button class="quiet" id="convrotNoBtn" type="button">不旋转</button>
+      <button class="quiet" id="convrotYesBtn" type="button">按 ConvRot 预编译</button>
+    </div>
+  </div>
+</div>
+
+<div class="lightbox" id="lightbox" hidden>
+  <div class="lightbox-stage" id="lightboxStage">
+    <img id="lightboxImg" alt="放大预览">
+  </div>
+  <div class="lightbox-bar">
+    <span class="hint" id="lightboxName"></span>
     <div class="row">
-      <div>
-        <label for="steps">步数</label>
-        <input type="number" id="steps" value="12" min="1" max="50">
-      </div>
-      <div>
-        <label for="cfg">CFG</label>
-        <input type="number" id="cfg" value="3.0" step="0.1" min="1.0" max="12.0">
-      </div>
-      <div>
-        <label for="seed">种子</label>
-        <input type="number" id="seed" value="42">
-      </div>
+      <button class="quiet" id="lbAlbumBtn" type="button">存进相册</button>
+      <button class="quiet" id="lbShareBtn" type="button">分享</button>
+      <button class="danger-text" id="lbDeleteBtn" type="button">删除</button>
+      <button class="quiet" id="lbCloseBtn" type="button">关闭</button>
     </div>
-
-    <div class="check-row">
-      <input type="checkbox" id="keepDit" checked>
-      <label for="keepDit" style="margin:0;color:var(--text);">采样期保持 DiT 分片常驻（避免每步重编着色器）</label>
-    </div>
-
-    <div class="row" style="margin-top:12px;">
-      <button id="genBtn" class="btn" style="flex:2;">生成图像</button>
-      <button id="cancelBtn" class="btn danger" style="flex:1;" disabled>取消</button>
-    </div>
-
-    <div class="bar-wrap"><div id="progBar" class="bar"></div></div>
-    <div id="progText" class="small">就绪</div>
-  </div>
-
-  <div id="resultCard" class="card hidden">
-    <div style="display:flex;justify-content:space-between;align-items:center;">
-      <strong>最新结果</strong>
-      <span id="healthTag" class="small"></span>
-    </div>
-    <img id="resultImg" class="preview" src="" alt="generated">
-    <div id="timingText" class="small"></div>
-    <div class="row" style="margin-top:10px;">
-      <button id="saveBtn" class="btn secondary" style="flex:1;">存入相册</button>
-      <button id="shareBtn" class="btn secondary" style="flex:1;">分享</button>
-    </div>
-  </div>
-</div>
-
-<div id="tab-models" class="hidden">
-  <div class="card">
-    <div class="small" style="margin-top:0;">模型目录（可通过 adb push 推入，或点下方文件选择器导入）：</div>
-    <div id="modelsDir" class="mono" style="margin-top:6px;">-</div>
-    <div class="row" style="margin-top:10px;">
-      <button id="copyDirBtn" class="btn secondary" style="flex:1;">复制路径</button>
-      <button id="pickFileBtn" class="btn secondary" style="flex:1;">导入文件</button>
-    </div>
-    <div class="row" style="margin-top:8px;">
-      <button id="verifyBtn" class="btn secondary" style="flex:1;">校验 SHA-256</button>
-      <button id="dlBtn" class="btn" style="flex:1;">按清单下载</button>
-    </div>
-    <div id="dlText" class="small"></div>
-  </div>
-
-  <div class="card">
-    <label for="manifestInput">导入或更新 vk_manifest.json</label>
-    <textarea id="manifestInput" placeholder="粘贴 vk_manifest.json 内容"></textarea>
-    <button id="saveManifestBtn" class="btn block">保存清单</button>
-  </div>
-
-  <div class="card">
-    <strong>分片状态</strong>
-    <div id="packSummary" class="small"></div>
-    <div id="fileList" style="margin-top:6px;"></div>
-  </div>
-</div>
-
-<div id="tab-gallery" class="hidden">
-  <div class="card">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-      <strong>本地画廊</strong>
-      <button id="refreshGalleryBtn" class="btn secondary" style="padding:5px 10px;font-size:12px;">刷新</button>
-    </div>
-    <div id="galleryGrid" class="gallery-grid"></div>
-  </div>
-</div>
-
-<div id="tab-logs" class="hidden">
-  <div class="card">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-      <strong>运行日志（ctx=app）</strong>
-      <div class="row" style="gap:6px;">
-        <button id="refreshLogsBtn" class="btn secondary" style="padding:5px 10px;font-size:12px;">刷新</button>
-        <button id="copyLogsBtn" class="btn secondary" style="padding:5px 10px;font-size:12px;">复制</button>
-      </div>
-    </div>
-    <div id="logsBox" class="mono">暂无日志</div>
   </div>
 </div>
 
 <script>
-var lastImage = "";
-var pollTimer = null;
-
-function byId(id) { return document.getElementById(id); }
-
-function fmtMb(bytes) {
-  return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+const given = new URLSearchParams(location.search).get('token');
+if (given) { try { localStorage.setItem('at2i-vk-token', given); } catch (e) { } }
+function getToken() { try { return localStorage.getItem('at2i-vk-token') || ''; } catch (e) { return ''; } }
+function apiPost(url, payload) {
+  return fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-AT2I-Token': getToken() },
+    body: JSON.stringify(payload || {})
+  });
 }
 
-function fmtKbMb(kb) {
-  if (!kb || kb < 0) { return "-"; }
-  return (kb / 1024).toFixed(0) + " MB";
+const el = function (id) { return document.getElementById(id); };
+const box = el('prompt');
+const go = el('go');
+const again = el('again');
+const statusEl = el('status');
+const shot = el('shot');
+const idle = el('idle');
+const shotActions = el('shotActions');
+const saveLink = el('save');
+const strip = el('strip');
+const galleryEmpty = el('galleryEmpty');
+const where = el('where');
+const meter = el('meter');
+const bar = el('bar');
+const meterStep = el('meterStep');
+const meterEta = el('meterEta');
+const meterMem = el('meterMem');
+const cancelBtn = el('cancelBtn');
+const stageBox = el('stageBox');
+const stageFrame = el('stageFrame');
+const ratioBox = el('ratioBox');
+const ratioDims = el('ratioDims');
+const ratioSub = el('ratioSub');
+const setupCard = el('setupCard');
+const setupBadge = el('setupBadge');
+const compList = el('compList');
+const prepMeterBox = el('prepMeterBox');
+const prepBar = el('prepBar');
+const prepText = el('prepText');
+const prepEta = el('prepEta');
+const prepHint = el('prepHint');
+const compileBtn = el('compileBtn');
+const downloadBtn = el('downloadBtn');
+const prepCancelBtn = el('prepCancelBtn');
+const recoveryCard = el('recoveryCard');
+const recoveryDesc = el('recoveryDesc');
+const checkpointChips = el('checkpointChips');
+const checkpointActionRow = el('checkpointActionRow');
+const checkpointMeta = el('checkpointMeta');
+const recompileBtn = el('recompileBtn');
+const modelStatus = el('modelStatus');
+const accelHint = el('accelHint');
+const socHint = el('socHint');
+const seedInput = el('seedInput');
+const lanToggleBtn = el('lanToggleBtn');
+const cacheHint = el('cacheHint');
+const logBox = el('logBox');
+const lightbox = el('lightbox');
+const lightboxImg = el('lightboxImg');
+const lightboxName = el('lightboxName');
+const convrotWarnModal = el('convrotWarnModal');
+const convrotWarnText = el('convrotWarnText');
+
+let state = {
+  aspect: '1:1',
+  tier: '512',
+  steps: 12,
+  accel: 'guided',
+  quant: 'int4_wo_g128',
+  seed: -1,
+  lan_enabled: false,
+  active_checkpoint: '',
+  checkpoints: [],
+  ready: false,
+  last_job: null
+};
+let currentTab = 'create';
+let currentImageName = '';
+let activeLightboxName = '';
+let pollTimer = null;
+let telTimer = null;
+let histMem = [];
+let histCpu = [];
+
+const TIER_HW_CAP = { '512': 1024, '768': 2304, '1024': 4096 };
+const TIER_LABELS = { '512': '512 快速', '768': '768 均衡', '1024': '1K 高清' };
+const ACCEL_HINTS = {
+  'guided': '前 60% 步数启用 CFG 引导，兼顾画面质量与生成速度。',
+  'full': '全程启用 CFG 引导，适合复杂构图，耗时更长。',
+  'turbo': '单路快速出图，跳过负面引导，速度最快。'
+};
+
+function fmtDuration(sec) {
+  const s = Math.max(0, Math.round(sec || 0));
+  if (s < 60) { return s + ' 秒'; }
+  return Math.floor(s / 60) + ' 分 ' + (s % 60) + ' 秒';
+}
+
+function fmtSize(bytes) {
+  const b = Number(bytes || 0);
+  if (b <= 0) { return '0 MB'; }
+  if (b >= 1024 * 1024 * 1024) { return (b / (1024 * 1024 * 1024)).toFixed(2) + ' GB'; }
+  return (b / (1024 * 1024)).toFixed(0) + ' MB';
+}
+
+function say(text, bad) {
+  statusEl.textContent = text || '';
+  statusEl.className = bad ? 'error' : '';
+}
+
+function setActive(containerId, attr, value) {
+  const nodes = document.querySelectorAll('#' + containerId + ' .chip');
+  for (let i = 0; i < nodes.length; i++) {
+    nodes[i].classList.toggle('active', nodes[i].getAttribute(attr) === String(value));
+  }
+}
+
+function computeDims(aspect, tier) {
+  const parts = String(aspect || '1:1').split(':');
+  const rw = parseInt(parts[0], 10) || 1;
+  const rh = parseInt(parts[1], 10) || 1;
+  const hwCap = TIER_HW_CAP[tier] || 1024;
+  const targetPx = hwCap * 256;
+  let w = Math.round(Math.sqrt(targetPx * rw / rh) / 16) * 16;
+  let h = Math.round(Math.sqrt(targetPx * rh / rw) / 16) * 16;
+  w = Math.max(256, Math.min(2048, w));
+  h = Math.max(256, Math.min(2048, h));
+  while ((w / 16) * (h / 16) > hwCap) {
+    if (w >= h && w > 256) { w -= 16; }
+    else if (h > 256) { h -= 16; }
+    else { break; }
+  }
+  return { w: w, h: h };
+}
+
+function fitPreviewFrame() {
+  const dims = computeDims(state.aspect, state.tier);
+  const availW = Math.max(120, stageBox.clientWidth - 16);
+  const availH = Math.max(120, stageBox.clientHeight - 16);
+  const scale = Math.min(availW / dims.w, availH / dims.h);
+  stageFrame.style.width = Math.max(64, Math.floor(dims.w * scale)) + 'px';
+  stageFrame.style.height = Math.max(64, Math.floor(dims.h * scale)) + 'px';
+}
+
+function updateRatioPreview(resetImg) {
+  const dims = computeDims(state.aspect, state.tier);
+  const mp = ((dims.w * dims.h) / 1000000).toFixed(2);
+  ratioBox.textContent = state.aspect;
+  ratioDims.textContent = dims.w + ' × ' + dims.h + ' · ' + mp + ' MP';
+  ratioSub.textContent = (TIER_LABELS[state.tier] || '512 快速') + ' · ' + mp + ' MP';
+  if (resetImg) {
+    shot.style.display = 'none';
+    idle.hidden = false;
+    shotActions.hidden = true;
+    stageFrame.classList.remove('has-image');
+  }
+  fitPreviewFrame();
 }
 
 function switchTab(name) {
-  var tabs = document.querySelectorAll(".tab");
-  for (var i = 0; i < tabs.length; i++) {
-    var t = tabs[i];
-    var act = t.getAttribute("data-tab") === name;
-    t.className = act ? "tab active" : "tab";
-    byId("tab-" + t.getAttribute("data-tab")).className = act ? "" : "hidden";
+  currentTab = name;
+  el('paneCreate').hidden = name !== 'create';
+  el('paneGallery').hidden = name !== 'gallery';
+  el('panePerf').hidden = name !== 'perf';
+  const tabs = document.querySelectorAll('nav.tabbar .tab');
+  for (let i = 0; i < tabs.length; i++) {
+    tabs[i].classList.toggle('active', tabs[i].getAttribute('data-tab') === name);
   }
-  if (name === "models") { loadModels(); }
-  if (name === "gallery") { loadGallery(); }
-  if (name === "logs") { loadLogs(); }
+  if (name === 'gallery') {
+    refreshGallery();
+  } else if (name === 'perf') {
+    pollTelemetry();
+    resetTelTimer();
+  } else {
+    requestAnimationFrame(fitPreviewFrame);
+    resetTelTimer();
+  }
 }
 
-function apiJson(url, opts) {
-  return fetch(url, opts || {}).then(function(r) {
-    return r.json().then(function(d) {
-      if (!r.ok) { throw new Error(d.error || ("HTTP " + r.status)); }
-      return d;
-    });
-  });
-}
-
-function loadHealth() {
-  return apiJson("/health").then(function(d) {
-    var badge = byId("statusBadge");
-    if (d.ready) {
-      badge.textContent = "模型已就绪";
-      badge.className = "badge ready";
+function setPerfMode(mode) {
+  const dev = mode === 'dev';
+  el('perfSimple').hidden = dev;
+  el('perfDev').hidden = !dev;
+  setActive('perfModeChips', 'data-perf-mode', dev ? 'dev' : 'simple');
+  try { localStorage.setItem('at2i_vk_perf_mode', dev ? 'dev' : 'simple'); } catch (e) { }
+  if (currentTab === 'perf') {
+    if (dev) {
+      drawSparkline(el('cpuChart'), histCpu);
+      drawSparkline(el('memChart'), histMem);
     } else {
-      badge.textContent = "缺少 " + d.missing_count + " 文件";
-      badge.className = "badge missing";
+      drawSparkline(el('simpleMemChart'), histMem);
     }
-    byId("socText").textContent = (d.device_model || "-") + " / " + (d.soc_model || "-");
-    byId("packText").textContent = d.pack_name ? (d.pack_name + " (" + d.width + "x" + d.height + ", " + d.quant + ")") : "未导入模型包";
-    byId("memText").textContent = "可用 " + fmtKbMb(d.mem_avail_kb) + " / 总 " + fmtKbMb(d.mem_total_kb) + " / VmHWM " + fmtKbMb(d.vm_hwm_kb);
-    byId("modelsDir").textContent = d.models_dir || "-";
-    if (d.downloading) {
-      byId("dlText").textContent = "下载中 " + d.download_percent + "%: " + d.download_text;
-    } else if (d.download_text) {
-      byId("dlText").textContent = d.download_text;
-    }
-    if (d.running && !pollTimer) {
-      startPolling();
-    }
-  }).catch(function(e) {
-    byId("progText").textContent = "服务连接中: " + e.message;
-  });
+  }
 }
 
-function loadModels() {
-  return apiJson("/models").then(function(d) {
-    byId("modelsDir").textContent = d.models_dir || "-";
-    if (!d.has_manifest) {
-      byId("packSummary").textContent = "尚未检测到 vk_manifest.json";
-      byId("fileList").innerHTML = "";
+function drawSparkline(canvas, values) {
+  if (!canvas || !canvas.getContext) { return; }
+  const ctx = canvas.getContext('2d');
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  if (!values || values.length < 2) { return; }
+  const rootStyle = getComputedStyle(document.documentElement);
+  const stroke = rootStyle.getPropertyValue('--action').trim() || 'hsl(208, 88%, 38%)';
+  ctx.strokeStyle = stroke;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  for (let i = 0; i < values.length; i++) {
+    const x = (i / Math.max(1, values.length - 1)) * w;
+    const v = Math.max(0, Math.min(100, values[i]));
+    const y = h - 4 - ((v / 100) * (h - 8));
+    if (i === 0) { ctx.moveTo(x, y); } else { ctx.lineTo(x, y); }
+  }
+  ctx.stroke();
+}
+
+function renderCheckpoints(list) {
+  checkpointChips.innerHTML = '';
+  const items = Array.isArray(list) ? list : [];
+  if (items.length === 0) {
+    const span = document.createElement('span');
+    span.className = 'hint';
+    span.textContent = '尚未导入任何底座模型';
+    checkpointChips.appendChild(span);
+    checkpointActionRow.hidden = true;
+    return;
+  }
+  let activeObj = null;
+  for (let i = 0; i < items.length; i++) {
+    const c = items[i];
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'chip' + (c.id === state.active_checkpoint ? ' active' : '');
+    btn.setAttribute('data-checkpoint', c.id);
+    btn.textContent = c.label + (c.compiled_ok ? '' : '（待编译）');
+    checkpointChips.appendChild(btn);
+    if (c.id === state.active_checkpoint) { activeObj = c; }
+  }
+  if (activeObj) {
+    checkpointActionRow.hidden = false;
+    const tag = (activeObj.quant_format || '未知').toUpperCase()
+      + (activeObj.convrot ? ' · ConvRot' : '')
+      + (activeObj.is_aio ? ' · AIO' : '')
+      + (activeObj.compiled_ok ? (' · 已编译 ' + (activeObj.compiled_tier || '')) : ' · 需预编译');
+    checkpointMeta.textContent = tag;
+    recompileBtn.hidden = !!activeObj.compiled_ok || !activeObj.has_source;
+  } else {
+    checkpointActionRow.hidden = true;
+  }
+}
+
+function applySettings(snap) {
+  if (!snap) { return; }
+  state = Object.assign(state, snap);
+  setActive('aspectChips', 'data-aspect', state.aspect);
+  setActive('tierChips', 'data-tier', state.tier);
+  setActive('stepChips', 'data-steps', state.steps);
+  setActive('accelChips', 'data-accel', state.accel);
+  setActive('quantChips', 'data-quant', state.quant);
+  accelHint.textContent = ACCEL_HINTS[state.accel] || ACCEL_HINTS.guided;
+  if (snap.soc_hint) { socHint.textContent = snap.soc_hint; }
+  seedInput.value = String(state.seed);
+  lanToggleBtn.textContent = '局域网访问：' + (state.lan_enabled ? '开启' : '关闭');
+  renderCheckpoints(state.checkpoints);
+  updateRatioPreview(false);
+  if (snap.last_job && snap.last_job.status === 'interrupted') {
+    recoveryCard.hidden = false;
+    recoveryDesc.textContent = (snap.last_job.error || '上次生图意外中断') + '。';
+  } else {
+    recoveryCard.hidden = true;
+  }
+}
+
+function applyModels(data) {
+  if (!data) { return; }
+  const ready = !!data.ready;
+  const needsCompile = !!data.needs_compile;
+  state.ready = ready;
+  renderCheckpoints(data.checkpoints);
+  compList.innerHTML = '';
+  const comps = Array.isArray(data.components) ? data.components : [];
+  for (let i = 0; i < comps.length; i++) {
+    const c = comps[i];
+    const row = document.createElement('div');
+    row.className = 'comp-item';
+    const meta = document.createElement('div');
+    meta.className = 'comp-meta';
+    const nm = document.createElement('span');
+    nm.className = 'comp-name';
+    nm.textContent = c.label;
+    const sub = document.createElement('span');
+    sub.className = 'comp-sub';
+    if (c.error) { sub.textContent = c.error; }
+    else if (c.display_name) { sub.textContent = c.display_name + (c.quant_format ? ' · ' + c.quant_format : ''); }
+    else { sub.textContent = '未检测到'; }
+    meta.appendChild(nm);
+    meta.appendChild(sub);
+    const badge = document.createElement('span');
+    badge.className = 'badge' + (c.compiled ? '' : (c.error ? ' warn' : ''));
+    badge.textContent = c.compiled ? '已就绪' : (c.has_source ? '待预编译' : '缺失');
+    row.appendChild(meta);
+    row.appendChild(badge);
+    compList.appendChild(row);
+  }
+  const showSetup = !ready || needsCompile;
+  setupCard.hidden = !showSetup;
+  compileBtn.hidden = !needsCompile;
+  if (ready && !needsCompile) {
+    modelStatus.textContent = 'Vulkan 就绪（' + (data.quant === 'w4a8_g128' ? 'W4A8' : 'INT4') + '）';
+  } else if (needsCompile) {
+    setupBadge.textContent = '待预编译';
+    modelStatus.textContent = '已识别文件，点击上方预编译';
+  } else {
+    setupBadge.textContent = '待准备';
+    modelStatus.textContent = '缺少必要模型组件';
+  }
+  cacheHint.textContent = '内部可用 ' + fmtSize(data.free_bytes) + ' · 已编译 ' + fmtSize(data.compiled_bytes) + ' · 下载缓存 ' + fmtSize(data.raw_cache_bytes) + '。默认仅监听本机回环地址。';
+  if (data.pending_import) {
+    window.at2iConvrotConfirm(data.pending_import);
+  }
+}
+
+async function refreshAll() {
+  try {
+    const [hRes, sRes, mRes] = await Promise.all([fetch('/health'), fetch('/settings'), fetch('/models')]);
+    if (hRes.ok) {
+      const h = await hRes.json();
+      where.textContent = (h.soc_model || h.device_model || 'Android') + ' · Vulkan ' + (h.version || '0.5.0');
+    }
+    if (sRes.ok) { applySettings(await sRes.json()); }
+    if (mRes.ok) { applyModels(await mRes.json()); }
+  } catch (e) {
+    where.textContent = '正在重连本机引擎…';
+  }
+}
+
+async function postSettingPatch(patch) {
+  try {
+    const res = await apiPost('/settings', patch);
+    if (res.ok) {
+      const snap = await res.json();
+      applySettings(snap);
+      if (snap.restart_hint) { say(snap.restart_hint, false); }
+      const mRes = await fetch('/models');
+      if (mRes.ok) { applyModels(await mRes.json()); }
+    }
+  } catch (e) {
+    say('保存设置失败：' + e.message, true);
+  }
+}
+
+async function runGenerate() {
+  const prompt = box.value.trim();
+  if (!prompt) { say('先写一句提示词再出图', true); return; }
+  go.disabled = true;
+  again.disabled = true;
+  meter.hidden = false;
+  cancelBtn.hidden = false;
+  bar.style.width = '2%';
+  meterStep.textContent = '启动任务…';
+  meterEta.textContent = '预计剩余计算中…';
+  say('');
+  try {
+    const res = await apiPost('/v1/images/generations', {
+      prompt: prompt,
+      aspect: state.aspect,
+      tier: state.tier,
+      steps: state.steps,
+      accel: state.accel,
+      quant: state.quant,
+      seed: Number(seedInput.value || -1),
+      checkpoint: state.active_checkpoint,
+      backend: 'vulkan',
+      async: true
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      say(data.error || '启动生成失败', true);
+      go.disabled = false;
+      meter.hidden = true;
       return;
     }
-    byId("packSummary").textContent = d.name + " | 已就绪 " + fmtMb(d.present_bytes) + " / " + fmtMb(d.total_bytes);
-    var html = "";
-    for (var i = 0; i < d.files.length; i++) {
-      var f = d.files[i];
-      var cls = f.ok ? "ok-txt" : "warn-txt";
-      var st = f.ok ? "OK" : (f.actual_bytes > 0 ? "大小不符" : "缺失");
-      html += "<div class='file-item'><span>" + f.file + "</span><span class='" + cls + "'>" + fmtMb(f.actual_bytes) + " / " + fmtMb(f.expected_bytes) + " (" + st + ")</span></div>";
-    }
-    byId("fileList").innerHTML = html;
-  }).catch(function(e) {
-    byId("packSummary").textContent = "读取失败: " + e.message;
-  });
+    ensurePolling();
+  } catch (e) {
+    say('请求失败：' + e.message, true);
+    go.disabled = false;
+    meter.hidden = true;
+  }
 }
 
-function loadGallery() {
-  return apiJson("/gallery").then(function(list) {
-    var grid = byId("galleryGrid");
-    if (!list.length) {
-      grid.innerHTML = "<div class='small'>暂无图片</div>";
-      return;
-    }
-    var html = "";
-    for (var i = 0; i < list.length; i++) {
-      var name = list[i];
-      html += "<div class='gallery-card'><img src='/gallery/" + name + "' alt='" + name + "'><div class='small'>" + name + "</div></div>";
-    }
-    grid.innerHTML = html;
-  });
+function ensurePolling() {
+  if (pollTimer) { return; }
+  pollTimer = setInterval(pollProgress, 600);
+  pollProgress();
 }
 
-function loadLogs() {
-  return apiJson("/logs").then(function(d) {
-    var txt = "ctx=" + d.ctx + " vm_hwm_kb=" + d.vm_hwm_kb + " mem_avail_kb=" + d.mem_avail_kb + "\n";
-    if (d.error) { txt += "ERROR: " + d.error + "\n"; }
-    txt += d.logs || "(empty)";
-    byId("logsBox").textContent = txt;
-  });
-}
-
-function startPolling() {
-  byId("genBtn").disabled = true;
-  byId("cancelBtn").disabled = false;
-  if (pollTimer) { clearInterval(pollTimer); }
-  pollTimer = setInterval(function() {
-    apiJson("/progress").then(function(p) {
-      byId("progBar").style.width = (p.percent || 0) + "%";
-      byId("progText").textContent = (p.detail || p.phase || "") + " (" + (p.percent || 0) + "%)";
-      if (!p.running) {
-        clearInterval(pollTimer);
-        pollTimer = null;
-        byId("genBtn").disabled = false;
-        byId("cancelBtn").disabled = true;
-        if (p.error) {
-          byId("progText").textContent = "失败: " + p.error;
-        } else if (p.image) {
-          lastImage = p.image;
-          byId("resultCard").className = "card";
-          byId("resultImg").src = "/gallery/" + p.image + "?t=" + Date.now();
-          byId("healthTag").textContent = p.healthy ? "像素正常" : "像素异常警告";
-          byId("healthTag").className = p.healthy ? "small ok-txt" : "small err-txt";
-          byId("timingText").textContent = "总计 " + (p.elapsed_ms / 1000).toFixed(1) + "s | TE " + (p.te_ms / 1000).toFixed(1) + "s | DiT " + (p.dit_ms / 1000).toFixed(1) + "s | VAE " + (p.vae_ms / 1000).toFixed(1) + "s | VmHWM " + fmtKbMb(p.vm_hwm_kb);
+async function pollProgress() {
+  try {
+    const res = await fetch('/progress');
+    if (!res.ok) { return; }
+    const p = await res.json();
+    if (p.busy) {
+      if (p.mode === 'download' || p.mode === 'compile' || p.mode === 'repack') {
+        setupCard.hidden = false;
+        prepMeterBox.hidden = false;
+        prepCancelBtn.hidden = false;
+        prepBar.style.width = Math.max(2, p.percent || 0) + '%';
+        prepText.textContent = p.detail || '处理中…';
+        prepEta.textContent = p.eta_s > 0 ? ('剩余约 ' + fmtDuration(p.eta_s)) : '';
+        downloadBtn.disabled = true;
+        compileBtn.disabled = true;
+      } else {
+        meter.hidden = false;
+        cancelBtn.hidden = false;
+        go.disabled = true;
+        bar.style.width = Math.max(2, p.percent || 0) + '%';
+        meterStep.textContent = p.detail || p.phase;
+        meterEta.textContent = p.eta_s > 0 ? ('剩余约 ' + fmtDuration(p.eta_s)) : '预计剩余计算中…';
+        if (p.mem_avail_kb > 0) {
+          meterMem.textContent = '可用内存 ' + Math.round(p.mem_avail_kb / 1024) + ' MB';
         }
-        loadHealth();
-        loadLogs();
       }
-    }).catch(function() {});
-  }, 600);
+      return;
+    }
+    clearInterval(pollTimer);
+    pollTimer = null;
+    downloadBtn.disabled = false;
+    compileBtn.disabled = false;
+    prepCancelBtn.hidden = true;
+    go.disabled = false;
+    cancelBtn.hidden = true;
+    if (p.phase === 'done' && p.image) {
+      meter.hidden = true;
+      currentImageName = p.image;
+      const url = '/gallery/' + encodeURIComponent(p.image);
+      shot.src = url;
+      shot.style.display = 'block';
+      idle.hidden = true;
+      shotActions.hidden = false;
+      saveLink.href = url;
+      saveLink.download = p.image;
+      saveLink.style.display = 'inline';
+      stageFrame.classList.add('has-image');
+      again.disabled = false;
+      const summary = '完成 · 耗时 ' + (p.elapsed_ms / 1000).toFixed(1) + ' 秒 · 峰值 RSS ' + Math.round((p.vm_hwm_kb || 0) / 1024) + ' MB';
+      say(p.healthy ? summary : (summary + '（像素异常警告）'), !p.healthy);
+      refreshGallery();
+    } else if (p.phase === 'done') {
+      prepMeterBox.hidden = true;
+      prepHint.textContent = p.detail || '完成';
+      refreshAll();
+    } else if (p.error) {
+      prepMeterBox.hidden = true;
+      meter.hidden = true;
+      prepHint.textContent = p.error;
+      say(p.error, true);
+      refreshAll();
+    } else {
+      meter.hidden = true;
+      prepMeterBox.hidden = true;
+    }
+  } catch (e) { }
 }
 
-window.refreshAll = function() {
-  loadHealth();
-  loadModels();
+async function refreshGallery() {
+  try {
+    const res = await fetch('/gallery');
+    if (!res.ok) { return; }
+    const names = await res.json();
+    strip.innerHTML = '';
+    galleryEmpty.hidden = names.length > 0;
+    el('galleryCount').textContent = names.length > 0 ? ('共 ' + names.length + ' 张，点击放大查看') : '点击缩略图全屏查看、存相册或分享';
+    for (let i = 0; i < names.length; i++) {
+      const name = names[i];
+      const img = document.createElement('img');
+      img.src = '/gallery/' + encodeURIComponent(name);
+      img.alt = name;
+      img.addEventListener('click', function () {
+        activeLightboxName = name;
+        lightboxImg.src = '/gallery/' + encodeURIComponent(name);
+        lightboxName.textContent = name;
+        lightbox.hidden = false;
+      });
+      strip.appendChild(img);
+    }
+  } catch (e) { }
+}
+
+async function pollTelemetry() {
+  try {
+    const res = await fetch('/telemetry');
+    if (!res.ok) { return; }
+    const t = await res.json();
+    const mem = t.mem || {};
+    const bat = t.battery || {};
+    const gpu = t.gpu || {};
+    const cpu = t.cpu || {};
+    const pct = Number(mem.used_pct || 0);
+    histMem.push(pct);
+    if (histMem.length > 40) { histMem.shift(); }
+    const cpct = cpu.total_pct >= 0 ? cpu.total_pct : 0;
+    histCpu.push(cpct);
+    if (histCpu.length > 40) { histCpu.shift(); }
+
+    el('simpleStateBadge').textContent = t.running ? '运算中' : '待命';
+    el('simplePhase').textContent = gpu.phase || '空闲待命';
+    el('simplePower').textContent = bat.power_mw > 0 ? ((bat.power_mw / 1000).toFixed(2) + ' W') : '--';
+    el('simpleTemp').textContent = bat.temp_c > 0 ? (bat.temp_c.toFixed(1) + ' °C') : '--';
+    el('simpleBattery').textContent = bat.capacity_pct >= 0 ? (bat.capacity_pct + '%') : '--';
+    el('simpleMemAvail').textContent = (mem.avail_mb || 0) + ' / ' + (mem.total_mb || 0) + ' MB';
+    el('simpleCpu').textContent = cpu.total_pct >= 0 ? (cpu.total_pct + '%') : '--';
+    const pressureText = mem.pressure === 'danger' ? '紧张' : (mem.pressure === 'high' ? '偏高' : '充裕');
+    el('simpleMemBadge').textContent = pressureText;
+    el('simpleMemBadge').className = 'badge' + (mem.pressure === 'danger' ? ' warn' : '');
+    drawSparkline(el('simpleMemChart'), histMem);
+
+    el('perfGpuTotal').textContent = gpu.load_pct >= 0 ? (gpu.load_pct + '%') : (t.running ? '活跃' : '待命');
+    el('perfGpuModel').textContent = gpu.model || '--';
+    el('perfGpuFreq').textContent = gpu.cur_mhz > 0 ? (gpu.cur_mhz + ' / ' + (gpu.max_mhz > 0 ? gpu.max_mhz : '--') + ' MHz') : '--';
+    el('perfGpuQuant').textContent = gpu.quant === 'w4a8_g128' ? 'W4A8' : 'INT4';
+    el('perfGpuPower').textContent = bat.power_mw > 0 ? ((bat.power_mw / 1000).toFixed(2) + ' W') : '--';
+    el('perfGpuTemp').textContent = (bat.temp_c > 0 ? bat.temp_c.toFixed(1) + ' °C' : '--') + ' / ' + ((t.thermal && t.thermal.status >= 0) ? t.thermal.status : '--');
+    el('perfGpuState').textContent = gpu.status || '--';
+    el('perfMemBadge').textContent = pressureText;
+    el('perfMemBadge').className = 'badge' + (mem.pressure === 'danger' ? ' warn' : '');
+    el('perfMemAvail').textContent = (mem.avail_mb || 0) + ' / ' + (mem.total_mb || 0) + ' MB';
+    el('perfMemRss').textContent = (mem.rss_mb || 0) + ' / ' + (mem.peak_rss_mb || 0) + ' MB';
+    el('perfMemCache').textContent = (mem.cached_mb || 0) + ' / ' + (mem.swap_used_mb || 0) + ' MB';
+    el('perfMemPsi').textContent = (mem.psi_some >= 0 ? mem.psi_some : '--') + ' / ' + (mem.psi_full >= 0 ? mem.psi_full : '--');
+    drawSparkline(el('memChart'), histMem);
+    el('perfCpuTotal').textContent = cpu.total_pct >= 0 ? (cpu.total_pct + '%') : '--%';
+    el('perfCpuProc').textContent = (cpu.proc_pct || 0).toFixed(1) + '%';
+    el('perfCpuSrc').textContent = cpu.source || '--';
+    drawSparkline(el('cpuChart'), histCpu);
+    const coresEl = el('cpuCores');
+    coresEl.innerHTML = '';
+    const per = Array.isArray(cpu.per_core) ? cpu.per_core : [];
+    for (let i = 0; i < per.length; i++) {
+      const core = per[i];
+      const tile = document.createElement('div');
+      tile.className = 'core-tile';
+      const head = document.createElement('div');
+      head.className = 'core-head';
+      head.innerHTML = '<span>C' + core.id + '</span><span>' + (core.pct >= 0 ? core.pct + '%' : '--') + '</span>';
+      const cb = document.createElement('div');
+      cb.className = 'core-bar';
+      const cf = document.createElement('div');
+      cf.className = 'core-fill';
+      cf.style.width = Math.max(0, Math.min(100, core.pct >= 0 ? core.pct : 0)) + '%';
+      cb.appendChild(cf);
+      tile.appendChild(head);
+      tile.appendChild(cb);
+      coresEl.appendChild(tile);
+    }
+  } catch (e) { }
+}
+
+function resetTelTimer() {
+  if (telTimer) { clearInterval(telTimer); telTimer = null; }
+  if (currentTab === 'perf') {
+    telTimer = setInterval(pollTelemetry, 2000);
+  }
+}
+
+window.at2iImportResult = async function (results) {
+  const list = Array.isArray(results) ? results : [];
+  let okCount = 0;
+  let lastErr = '';
+  for (let i = 0; i < list.length; i++) {
+    if (list[i].ok) { okCount++; }
+    else if (list[i].error) { lastErr = list[i].display_name + '：' + list[i].error; }
+  }
+  if (okCount > 0) {
+    prepHint.textContent = '已识别 ' + okCount + ' 个模型文件，请点击开始本地预编译。';
+    say('已识别 ' + okCount + ' 个本地模型文件', false);
+  } else if (lastErr) {
+    prepHint.textContent = lastErr;
+    say(lastErr, true);
+  }
+  await refreshAll();
 };
 
-var tabBtns = document.querySelectorAll(".tab");
-for (var i = 0; i < tabBtns.length; i++) {
-  tabBtns[i].addEventListener("click", function() {
-    switchTab(this.getAttribute("data-tab"));
-  });
+window.at2iConvrotConfirm = function (info) {
+  if (!info) { return; }
+  convrotWarnText.textContent = '检测到 ' + (info.display_name || '该模型') + ' 为 TorchAO Int8 格式且文件名含 convrot，但头部缺少旋转元数据。是否按 ConvRot（gs=256）逆旋转预编译？';
+  convrotWarnModal.hidden = false;
+};
+
+document.querySelectorAll('nav.tabbar .tab').forEach(function (btn) {
+  btn.addEventListener('click', function () { switchTab(btn.getAttribute('data-tab')); });
+});
+el('aspectChips').addEventListener('click', function (ev) {
+  const b = ev.target.closest('.chip');
+  if (b) { postSettingPatch({ aspect: b.getAttribute('data-aspect') }); }
+});
+el('tierChips').addEventListener('click', function (ev) {
+  const b = ev.target.closest('.chip');
+  if (b) { postSettingPatch({ tier: b.getAttribute('data-tier') }); }
+});
+el('stepChips').addEventListener('click', function (ev) {
+  const b = ev.target.closest('.chip');
+  if (b) { postSettingPatch({ steps: Number(b.getAttribute('data-steps')) }); }
+});
+el('accelChips').addEventListener('click', function (ev) {
+  const b = ev.target.closest('.chip');
+  if (b) { postSettingPatch({ accel: b.getAttribute('data-accel') }); }
+});
+el('quantChips').addEventListener('click', function (ev) {
+  const b = ev.target.closest('.chip');
+  if (b) { postSettingPatch({ quant: b.getAttribute('data-quant') }); }
+});
+checkpointChips.addEventListener('click', function (ev) {
+  const b = ev.target.closest('.chip');
+  if (b) { postSettingPatch({ active_checkpoint: b.getAttribute('data-checkpoint') || '' }); }
+});
+seedInput.addEventListener('change', function () {
+  postSettingPatch({ seed: Number(seedInput.value || -1) });
+});
+lanToggleBtn.addEventListener('click', function () {
+  postSettingPatch({ lan_enabled: !state.lan_enabled });
+});
+el('clearCacheBtn').addEventListener('click', async function () {
+  const res = await apiPost('/models/clear-cache', {});
+  if (res.ok) {
+    const d = await res.json();
+    applyModels(d);
+    say('已清理下载缓存 ' + fmtSize(d.freed_bytes), false);
+  }
+});
+el('refreshLogsBtn').addEventListener('click', async function () {
+  const res = await fetch('/logs');
+  if (res.ok) {
+    const d = await res.json();
+    logBox.textContent = d.logs || d.error || '暂无日志';
+  }
+});
+el('copyLogsBtn').addEventListener('click', function () {
+  if (window.androidVk && window.androidVk.copyText) {
+    window.androidVk.copyText(logBox.textContent || '');
+  }
+});
+
+function triggerPickFiles() {
+  if (window.androidVk && window.androidVk.pickModelFiles) { window.androidVk.pickModelFiles(); }
+  else { say('请在安卓应用内选择本地模型文件', true); }
+}
+function triggerPickFolder() {
+  if (window.androidVk && window.androidVk.pickModelFolder) { window.androidVk.pickModelFolder(); }
+  else { say('请在安卓应用内扫描模型文件夹', true); }
+}
+el('scanFolderBtn').addEventListener('click', triggerPickFolder);
+el('scanFolderBtn2').addEventListener('click', triggerPickFolder);
+el('pickFilesBtn').addEventListener('click', triggerPickFiles);
+el('importModelBtn').addEventListener('click', triggerPickFiles);
+
+downloadBtn.addEventListener('click', async function () {
+  downloadBtn.disabled = true;
+  prepMeterBox.hidden = false;
+  prepHint.textContent = '';
+  const res = await apiPost('/models/download', {});
+  if (!res.ok) {
+    const d = await res.json();
+    say(d.error || '下载启动失败', true);
+    downloadBtn.disabled = false;
+    return;
+  }
+  ensurePolling();
+});
+
+async function triggerCompile() {
+  compileBtn.disabled = true;
+  prepMeterBox.hidden = false;
+  prepHint.textContent = '';
+  const res = await apiPost('/models/compile', {});
+  if (!res.ok) {
+    const d = await res.json();
+    say(d.error || '预编译启动失败', true);
+    compileBtn.disabled = false;
+    return;
+  }
+  ensurePolling();
+}
+compileBtn.addEventListener('click', triggerCompile);
+recompileBtn.addEventListener('click', triggerCompile);
+
+prepCancelBtn.addEventListener('click', async function () {
+  await apiPost('/models/compile/cancel', {});
+});
+cancelBtn.addEventListener('click', async function () {
+  await apiPost('/cancel', {});
+});
+el('deleteModelBtn').addEventListener('click', async function () {
+  if (!state.active_checkpoint) { return; }
+  const res = await apiPost('/models/delete', { id: state.active_checkpoint });
+  if (res.ok) {
+    say('已移除所选底座模型', false);
+    refreshAll();
+  }
+});
+
+el('convrotCancelBtn').addEventListener('click', async function () {
+  convrotWarnModal.hidden = true;
+  const res = await apiPost('/models/import/cancel', {});
+  if (res.ok) { applyModels(await res.json()); }
+});
+el('convrotNoBtn').addEventListener('click', async function () {
+  convrotWarnModal.hidden = true;
+  const res = await apiPost('/models/import/confirm', { force_convrot: false, convrot_gs: 0 });
+  if (res.ok) { const d = await res.json(); applyModels(d.models); }
+});
+el('convrotYesBtn').addEventListener('click', async function () {
+  convrotWarnModal.hidden = true;
+  const res = await apiPost('/models/import/confirm', { force_convrot: true, convrot_gs: 256 });
+  if (res.ok) { const d = await res.json(); applyModels(d.models); }
+});
+
+el('recoverSafeBtn').addEventListener('click', async function () {
+  if (state.last_job && state.last_job.prompt) { box.value = state.last_job.prompt; }
+  await postSettingPatch({ tier: '512', steps: 12, accel: 'guided', quant: 'int4_wo_g128' });
+  await apiPost('/dismiss-job', {});
+  recoveryCard.hidden = true;
+});
+el('dismissRecoveryBtn').addEventListener('click', async function () {
+  recoveryCard.hidden = true;
+  await apiPost('/dismiss-job', {});
+});
+
+go.addEventListener('click', runGenerate);
+again.addEventListener('click', runGenerate);
+box.addEventListener('keydown', function (ev) {
+  if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { runGenerate(); }
+});
+el('toAlbum').addEventListener('click', function () {
+  if (currentImageName && window.androidVk && window.androidVk.saveToAlbum) {
+    window.androidVk.saveToAlbum(currentImageName);
+  }
+});
+el('shareBtn').addEventListener('click', function () {
+  if (currentImageName && window.androidVk && window.androidVk.shareImage) {
+    window.androidVk.shareImage(currentImageName);
+  }
+});
+el('lbAlbumBtn').addEventListener('click', function () {
+  if (activeLightboxName && window.androidVk && window.androidVk.saveToAlbum) {
+    window.androidVk.saveToAlbum(activeLightboxName);
+  }
+});
+el('lbShareBtn').addEventListener('click', function () {
+  if (activeLightboxName && window.androidVk && window.androidVk.shareImage) {
+    window.androidVk.shareImage(activeLightboxName);
+  }
+});
+el('lbDeleteBtn').addEventListener('click', async function () {
+  if (!activeLightboxName) { return; }
+  const res = await apiPost('/gallery/delete', { name: activeLightboxName });
+  if (res.ok) {
+    lightbox.hidden = true;
+    refreshGallery();
+  }
+});
+el('lbCloseBtn').addEventListener('click', function () { lightbox.hidden = true; });
+el('lightboxStage').addEventListener('click', function (ev) {
+  if (ev.target === el('lightboxStage')) { lightbox.hidden = true; }
+});
+el('perfModeChips').addEventListener('click', function (ev) {
+  const b = ev.target.closest('.chip');
+  if (b) { setPerfMode(b.getAttribute('data-perf-mode')); }
+});
+
+window.addEventListener('resize', fitPreviewFrame);
+if (typeof ResizeObserver !== 'undefined') {
+  new ResizeObserver(fitPreviewFrame).observe(stageBox);
 }
 
-byId("genBtn").addEventListener("click", function() {
-  var payload = {
-    prompt: byId("prompt").value,
-    negative_prompt: byId("negPrompt").value,
-    steps: parseInt(byId("steps").value || "12", 10),
-    cfg: parseFloat(byId("cfg").value || "3.0"),
-    seed: parseInt(byId("seed").value || "42", 10),
-    keep_dit_resident: byId("keepDit").checked,
-    backend: "vulkan",
-    async: true
-  };
-  apiJson("/v1/images/generations", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload)
-  }).then(function() {
-    startPolling();
-  }).catch(function(e) {
-    byId("progText").textContent = "无法启动: " + e.message;
-  });
+let savedPerf = 'simple';
+try { savedPerf = localStorage.getItem('at2i_vk_perf_mode') || 'simple'; } catch (e) { }
+setPerfMode(savedPerf);
+updateRatioPreview(true);
+refreshAll().then(function () {
+  ensurePolling();
+  refreshGallery();
 });
-
-byId("cancelBtn").addEventListener("click", function() {
-  apiJson("/cancel", { method: "POST" }).catch(function() {});
-});
-
-byId("saveBtn").addEventListener("click", function() {
-  if (lastImage && window.androidVk) { window.androidVk.saveToAlbum(lastImage); }
-});
-
-byId("shareBtn").addEventListener("click", function() {
-  if (lastImage && window.androidVk) { window.androidVk.shareImage(lastImage); }
-});
-
-byId("copyDirBtn").addEventListener("click", function() {
-  if (window.androidVk) { window.androidVk.copyText(byId("modelsDir").textContent); }
-});
-
-byId("pickFileBtn").addEventListener("click", function() {
-  if (window.androidVk) { window.androidVk.pickModelFile(); }
-});
-
-byId("verifyBtn").addEventListener("click", function() {
-  byId("dlText").textContent = "校验 SHA-256 中...";
-  apiJson("/models/verify", { method: "POST" }).then(function(d) {
-    byId("dlText").textContent = d.ok ? "全部文件 SHA-256 校验通过" : "存在缺失或哈希不匹配文件";
-  }).catch(function(e) {
-    byId("dlText").textContent = "校验失败: " + e.message;
-  });
-});
-
-byId("dlBtn").addEventListener("click", function() {
-  apiJson("/models/download", { method: "POST" }).then(function() {
-    byId("dlText").textContent = "已开始后台下载...";
-    setTimeout(loadHealth, 800);
-  }).catch(function(e) {
-    byId("dlText").textContent = "下载启动失败: " + e.message;
-  });
-});
-
-byId("saveManifestBtn").addEventListener("click", function() {
-  apiJson("/models/manifest", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: byId("manifestInput").value
-  }).then(function() {
-    byId("dlText").textContent = "清单已保存";
-    loadHealth();
-    loadModels();
-  }).catch(function(e) {
-    byId("dlText").textContent = "清单格式错误: " + e.message;
-  });
-});
-
-byId("refreshGalleryBtn").addEventListener("click", loadGallery);
-byId("refreshLogsBtn").addEventListener("click", loadLogs);
-byId("copyLogsBtn").addEventListener("click", function() {
-  if (window.androidVk) { window.androidVk.copyText(byId("logsBox").textContent); }
-});
-
-loadHealth();
-setInterval(loadHealth, 4000);
 </script>
 </body>
 </html>

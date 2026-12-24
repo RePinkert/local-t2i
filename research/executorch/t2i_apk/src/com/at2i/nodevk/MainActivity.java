@@ -7,11 +7,13 @@ import android.content.ClipboardManager;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.view.View;
@@ -23,34 +25,58 @@ import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.io.File;
-import java.io.FileOutputStream;
-import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 
 public class MainActivity extends Activity {
 
-    private static final String LOCAL_URL = "http://127.0.0.1:" + NodeServer.HTTP_PORT + "/";
-    private static final int REQ_PICK_PACK_FILE = 4721;
+    private static final int REQ_PICK_FILES = 4721;
+    private static final int REQ_PICK_FOLDER = 4722;
 
     private WebView web;
     private int reloads = 0;
+    private boolean pageLoaded = false;
+    private final Map<String, Uri> albumUriCache = new HashMap<String, Uri>();
+
+    private boolean isDarkMode() {
+        int mask = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        return mask == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    private String currentLocalUrl() {
+        NodeServer srv = NodeService.activeServer;
+        int port = NodeService.boundPort;
+        if (srv != null) {
+            return "http://127.0.0.1:" + port + "/?token=" + srv.sessionToken();
+        }
+        return "http://127.0.0.1:" + port + "/";
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        int bgColor = isDarkMode() ? 0xFF102A43 : 0xFFF0F4F8;
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(0xFF0F172A);
+        root.setBackgroundColor(bgColor);
 
         web = new WebView(this);
-        web.setBackgroundColor(0xFF0F172A);
+        web.setBackgroundColor(bgColor);
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setDomStorageEnabled(true);
         web.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageFinished(WebView view, String url) {
                 reloads = 0;
+                pageLoaded = true;
             }
 
             @Override
@@ -58,14 +84,14 @@ public class MainActivity extends Activity {
                 if (request != null && !request.isForMainFrame()) {
                     return;
                 }
-                if (reloads < 12) {
+                if (reloads < 20) {
                     reloads++;
                     web.postDelayed(new Runnable() {
                         @Override
                         public void run() {
-                            web.loadUrl(LOCAL_URL);
+                            web.loadUrl(currentLocalUrl());
                         }
-                    }, 900);
+                    }, 600);
                 }
             }
         });
@@ -94,12 +120,23 @@ public class MainActivity extends Activity {
             toast("服务启动失败：" + t.getMessage());
         }
 
+        waitAndLoad(0);
+    }
+
+    private void waitAndLoad(final int attempt) {
+        if (pageLoaded) {
+            return;
+        }
+        if (NodeService.activeServer != null || attempt >= 20) {
+            web.loadUrl(currentLocalUrl());
+            return;
+        }
         web.postDelayed(new Runnable() {
             @Override
             public void run() {
-                web.loadUrl(LOCAL_URL);
+                waitAndLoad(attempt + 1);
             }
-        }, 500);
+        }, 200);
     }
 
     private void toast(final String msg) {
@@ -111,37 +148,94 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void callJs(final String script) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (web != null) {
+                    web.evaluateJavascript(script, null);
+                }
+            }
+        });
+    }
+
     private String queryDisplayName(Uri uri) {
-        String name = "import.bin";
-        Cursor c = getContentResolver().query(uri, null, null, null, null);
-        if (c != null) {
-            try {
-                if (c.moveToFirst()) {
-                    int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
-                    if (idx >= 0) {
-                        String found = c.getString(idx);
-                        if (found != null && !found.trim().isEmpty()) {
-                            name = found.trim();
+        String name = "";
+        try {
+            Cursor c = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null);
+            if (c != null) {
+                try {
+                    if (c.moveToFirst()) {
+                        int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                        if (idx >= 0) {
+                            String found = c.getString(idx);
+                            if (found != null && !found.trim().isEmpty()) {
+                                name = found.trim();
+                            }
                         }
                     }
+                } finally {
+                    c.close();
                 }
-            } finally {
-                c.close();
+            }
+        } catch (Exception ignored) {
+        }
+        if (name.isEmpty()) {
+            String last = uri.getLastPathSegment();
+            if (last != null) {
+                int slash = Math.max(last.lastIndexOf('/'), last.lastIndexOf(':'));
+                name = slash >= 0 ? last.substring(slash + 1) : last;
             }
         }
-        return name.replace("/", "_").replace("\\", "_");
+        name = CompiledStore.safeName(name.replace("/", "_").replace("\\", "_"));
+        return name.isEmpty() ? "model.safetensors" : name;
+    }
+
+    private long queryFileSize(Uri uri) {
+        try {
+            Cursor c = getContentResolver().query(uri, new String[]{OpenableColumns.SIZE}, null, null, null);
+            if (c != null) {
+                try {
+                    if (c.moveToFirst()) {
+                        int idx = c.getColumnIndex(OpenableColumns.SIZE);
+                        if (idx >= 0 && !c.isNull(idx)) {
+                            return c.getLong(idx);
+                        }
+                    }
+                } finally {
+                    c.close();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return -1L;
     }
 
     private Uri saveGalleryImageToAlbum(String name) throws Exception {
-        if (name.contains("/") || name.contains("..") || !name.endsWith(".png")) {
-            throw new IllegalArgumentException("Invalid image name");
-        }
-        ModelPack pack = new ModelPack(this);
-        File src = new File(pack.galleryDir(), name);
+        NodeServer srv = NodeService.activeServer;
+        CompiledStore store = srv != null ? srv.store() : new CompiledStore(this);
+        File src = store.galleryFile(name);
         if (!src.isFile()) {
-            throw new IllegalStateException("Image not found");
+            throw new IllegalStateException("找不到图片");
         }
-        byte[] raw = ModelPack.readBytes(src);
+        synchronized (albumUriCache) {
+            Uri cached = albumUriCache.get(name);
+            if (cached != null) {
+                try {
+                    Cursor c = getContentResolver().query(cached, new String[]{MediaStore.Images.Media._ID}, null, null, null);
+                    if (c != null) {
+                        boolean alive = c.moveToFirst();
+                        c.close();
+                        if (alive) {
+                            return cached;
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+                albumUriCache.remove(name);
+            }
+        }
+        byte[] raw = CompiledStore.readBytes(src);
         ContentValues values = new ContentValues();
         values.put(MediaStore.Images.Media.DISPLAY_NAME, name);
         values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
@@ -153,58 +247,142 @@ public class MainActivity extends Activity {
             return null;
         }
         OutputStream out = getContentResolver().openOutputStream(uri);
+        if (out == null) {
+            return null;
+        }
         try {
             out.write(raw);
         } finally {
             out.close();
         }
+        synchronized (albumUriCache) {
+            albumUriCache.put(name, uri);
+        }
         return uri;
     }
 
-    @Override
-    protected void onActivityResult(int requestCode, int resultCode, final Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQ_PICK_PACK_FILE) {
-            if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+    private void collectTreeCandidates(Uri treeUri, String parentDocId, int depth, List<Uri> outUris, List<String> outNames, List<Long> outSizes) {
+        if (depth > 2) {
+            return;
+        }
+        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId);
+        String[] proj = new String[]{
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE
+        };
+        Cursor c = null;
+        try {
+            c = getContentResolver().query(childrenUri, proj, null, null, null);
+            if (c == null) {
                 return;
             }
-            final Uri uri = data.getData();
+            while (c.moveToNext()) {
+                String docId = c.getString(0);
+                String name = c.getString(1);
+                String mime = c.getString(2);
+                long size = c.isNull(3) ? -1L : c.getLong(3);
+                if (name == null) {
+                    continue;
+                }
+                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                    collectTreeCandidates(treeUri, docId, depth + 1, outUris, outNames, outSizes);
+                    continue;
+                }
+                String lower = name.toLowerCase(Locale.US);
+                if (lower.endsWith(".safetensors") || lower.equals("tokenizer.json") || lower.endsWith(".gguf")) {
+                    Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
+                    outUris.add(docUri);
+                    outNames.add(name);
+                    outSizes.add(size);
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) {
+                c.close();
+            }
+        }
+    }
+
+    private void processPickedList(final List<Uri> uris, final List<String> names, final List<Long> sizes) {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                NodeServer srv = NodeService.activeServer;
+                CompiledStore store = srv != null ? srv.store() : new CompiledStore(MainActivity.this);
+                JSONArray results = new JSONArray();
+                JSONObject needConfirm = null;
+                for (int i = 0; i < uris.size(); i++) {
+                    Uri u = uris.get(i);
+                    String name = (names != null && i < names.size()) ? names.get(i) : queryDisplayName(u);
+                    long sz = (sizes != null && i < sizes.size()) ? sizes.get(i) : queryFileSize(u);
+                    JSONObject res = store.inspectAndRegisterUri(u, name, sz);
+                    try {
+                        res.put("display_name", name);
+                    } catch (Exception ignored) {
+                    }
+                    results.put(res);
+                    if (res.optBoolean("needs_convrot_confirm", false) && needConfirm == null) {
+                        needConfirm = res;
+                    }
+                }
+                if (needConfirm != null) {
+                    callJs("window.at2iConvrotConfirm && window.at2iConvrotConfirm(" + needConfirm.toString() + ")");
+                }
+                callJs("window.at2iImportResult && window.at2iImportResult(" + results.toString() + ")");
+            }
+        }).start();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (resultCode != RESULT_OK || data == null) {
+            callJs("window.at2iImportResult && window.at2iImportResult([])");
+            return;
+        }
+        if (requestCode == REQ_PICK_FILES) {
+            List<Uri> uris = new ArrayList<Uri>();
+            ClipData clip = data.getClipData();
+            if (clip != null) {
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    Uri u = clip.getItemAt(i).getUri();
+                    if (u != null) {
+                        uris.add(u);
+                    }
+                }
+            } else if (data.getData() != null) {
+                uris.add(data.getData());
+            }
+            if (!uris.isEmpty()) {
+                processPickedList(uris, null, null);
+            } else {
+                callJs("window.at2iImportResult && window.at2iImportResult([])");
+            }
+            return;
+        }
+        if (requestCode == REQ_PICK_FOLDER && data.getData() != null) {
+            final Uri treeUri = data.getData();
+            try {
+                getContentResolver().takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (Exception ignored) {
+            }
             new Thread(new Runnable() {
                 @Override
                 public void run() {
-                    try {
-                        String name = queryDisplayName(uri);
-                        ModelPack pack = new ModelPack(MainActivity.this);
-                        File dst = new File(pack.rootDir(), name);
-                        File tmp = new File(pack.rootDir(), name + ".tmp");
-                        InputStream in = getContentResolver().openInputStream(uri);
-                        FileOutputStream fos = new FileOutputStream(tmp);
-                        byte[] buf = new byte[65536];
-                        try {
-                            int n;
-                            while ((n = in.read(buf)) >= 0) {
-                                fos.write(buf, 0, n);
-                            }
-                        } finally {
-                            fos.close();
-                            in.close();
-                        }
-                        if (dst.exists()) {
-                            dst.delete();
-                        }
-                        if (!tmp.renameTo(dst)) {
-                            throw new IllegalStateException("rename failed");
-                        }
-                        toast("已导入 " + name);
-                        runOnUiThread(new Runnable() {
-                            @Override
-                            public void run() {
-                                web.evaluateJavascript("window.refreshAll && window.refreshAll()", null);
-                            }
-                        });
-                    } catch (Exception e) {
-                        toast("导入失败：" + e.getMessage());
+                    List<Uri> uris = new ArrayList<Uri>();
+                    List<String> names = new ArrayList<String>();
+                    List<Long> sizes = new ArrayList<Long>();
+                    String rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
+                    collectTreeCandidates(treeUri, rootDocId, 0, uris, names, sizes);
+                    if (uris.isEmpty()) {
+                        toast("该文件夹中未找到 .safetensors 或 tokenizer.json");
+                        callJs("window.at2iImportResult && window.at2iImportResult([])");
+                        return;
                     }
+                    processPickedList(uris, names, sizes);
                 }
             }).start();
         }
@@ -212,46 +390,87 @@ public class MainActivity extends Activity {
 
     private final class Bridge {
         @JavascriptInterface
-        public void copyText(String text) {
-            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-            cm.setPrimaryClip(ClipData.newPlainText("at2i_vk", text));
-            toast("已复制");
-        }
-
-        @JavascriptInterface
-        public void saveToAlbum(String fileName) {
-            try {
-                Uri uri = saveGalleryImageToAlbum(fileName);
-                toast(uri != null ? "已保存到相册 Pictures/at2i-vk" : "保存失败");
-            } catch (Exception e) {
-                toast("保存失败：" + e.getMessage());
-            }
-        }
-
-        @JavascriptInterface
-        public void shareImage(String fileName) {
-            try {
-                Uri uri = saveGalleryImageToAlbum(fileName);
-                if (uri == null) {
-                    toast("分享失败");
-                    return;
+        public void copyText(final String text) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(ClipData.newPlainText("at2i_vk", text));
+                    }
+                    Toast.makeText(MainActivity.this, "已复制", Toast.LENGTH_SHORT).show();
                 }
-                Intent send = new Intent(Intent.ACTION_SEND);
-                send.setType("image/png");
-                send.putExtra(Intent.EXTRA_STREAM, uri);
-                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                startActivity(Intent.createChooser(send, "分享图片"));
-            } catch (Exception e) {
-                toast("分享失败：" + e.getMessage());
-            }
+            });
         }
 
         @JavascriptInterface
-        public void pickModelFile() {
-            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-            intent.addCategory(Intent.CATEGORY_OPENABLE);
-            intent.setType("*/*");
-            startActivityForResult(intent, REQ_PICK_PACK_FILE);
+        public void saveToAlbum(final String fileName) {
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        Uri uri = saveGalleryImageToAlbum(fileName);
+                        toast(uri != null ? "已保存到相册 Pictures/at2i-vk" : "保存失败");
+                    } catch (Exception e) {
+                        toast("保存失败：" + e.getMessage());
+                    }
+                }
+            }).start();
+        }
+
+        @JavascriptInterface
+        public void shareImage(final String fileName) {
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        final Uri uri = saveGalleryImageToAlbum(fileName);
+                        if (uri == null) {
+                            toast("分享失败");
+                            return;
+                        }
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                Intent send = new Intent(Intent.ACTION_SEND);
+                                send.setType("image/png");
+                                send.putExtra(Intent.EXTRA_STREAM, uri);
+                                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                startActivity(Intent.createChooser(send, "分享图片"));
+                            }
+                        });
+                    } catch (Exception e) {
+                        toast("分享失败：" + e.getMessage());
+                    }
+                }
+            }).start();
+        }
+
+        @JavascriptInterface
+        public void pickModelFiles() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType("*/*");
+                    intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                    startActivityForResult(intent, REQ_PICK_FILES);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void pickModelFolder() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                    startActivityForResult(intent, REQ_PICK_FOLDER);
+                }
+            });
         }
     }
 }

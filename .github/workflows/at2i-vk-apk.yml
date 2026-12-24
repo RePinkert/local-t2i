@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: Publish prerelease at2i-vk-v0.4.1
+        description: Publish prerelease at2i-vk-v0.5.0
         required: false
-        default: "true"
+        default: "false"
         type: string
   push:
     branches:
@@ -14,6 +14,7 @@ on:
       - .github/workflows/at2i-vk-apk.yml
       - research/executorch/t2i_apk/**
       - research/executorch/build_t2i_apk.py
+      - tests/test_vk_app.py
 permissions:
   contents: write
 jobs:
@@ -30,10 +31,16 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - name: Install Android SDK build-tools 35 and platform 35
+      - name: Install pytest
+        run: python3 -m pip install pytest
+      - name: Run static checks and VK unit tests
+        run: |
+          python3 scripts/check.py
+          python3 -m pytest -q tests/test_vk_app.py tests/test_design_rules.py tests/test_redline_rules.py
+      - name: Install Android SDK build-tools 35, platform 35, and NDK 28.2
         run: |
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0" "platforms;android-35" > /dev/null
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0" "platforms;android-35" "ndk;28.2.13676358" > /dev/null
           if [ "$SDK" != "/opt/android-sdk" ]; then
             sudo ln -sfn "$SDK" /opt/android-sdk
           fi
@@ -49,23 +56,23 @@ jobs:
           python3 research/executorch/build_t2i_apk.py
           /opt/android-sdk/build-tools/35.0.0/apksigner verify --verbose artifacts/at2i-vk.apk | head -n 12
           /opt/android-sdk/build-tools/35.0.0/zipalign -c -P 16 4 artifacts/at2i-vk.apk
-          cp artifacts/at2i-vk.apk artifacts/at2i-vk-v0.4.1.apk
-          sha256sum artifacts/at2i-vk-v0.4.1.apk > artifacts/at2i-vk-v0.4.1.sha256
+          cp artifacts/at2i-vk.apk artifacts/at2i-vk-v0.5.0.apk
+          sha256sum artifacts/at2i-vk-v0.5.0.apk > artifacts/at2i-vk-v0.5.0.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: at2i-vk-v0.4.1
+          name: at2i-vk-v0.5.0
           path: |
-            artifacts/at2i-vk-v0.4.1.apk
-            artifacts/at2i-vk-v0.4.1.sha256
+            artifacts/at2i-vk-v0.5.0.apk
+            artifacts/at2i-vk-v0.5.0.sha256
       - name: Publish prerelease
-        if: github.event_name == 'push' || inputs.publish_release == 'true'
+        if: inputs.publish_release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete at2i-vk-v0.4.1 --yes 2>/dev/null || true
-          gh release create at2i-vk-v0.4.1 \
+          gh release delete at2i-vk-v0.5.0 --yes 2>/dev/null || true
+          gh release create at2i-vk-v0.5.0 \
             --target "${{ github.sha }}" \
             --prerelease \
-            --title "at2i-vk v0.4.1 (fix launch crash: manifest class FQN)" \
-            --notes "Fixes instant startup ClassNotFoundException in v0.4.0 where package com.at2i.node.vk used shorthand .MainActivity/.NodeService instead of com.at2i.nodevk.MainActivity/NodeService. Also adds explicit FOREGROUND_SERVICE_TYPE_DATA_SYNC on API 29+, build-time manifest class check, extractNativeLibs=true matching et-vk-probe-v0.3.2, 16KB page alignment, v2/v3 signed, CPU_ALLOWED=false." \
-            artifacts/at2i-vk-v0.4.1.apk artifacts/at2i-vk-v0.4.1.sha256
+            --title "at2i-vk v0.5.0 (on-device safetensors pre-compiler + v3 UI)" \
+            --notes "Overhauls at2i-vk to v0.5.0 with zero-copy SAF safetensors inspection and on-device C++17/NEON pre-compilation via bundled AT2T templates, Q-chunked and norm-chunked DiT tiers (512/768/1K), built-in official manifest with resumable downloads, Dual-SoC INT4/W4A8 kernels, unified v3.0.0 UI design system, loopback session-auth security, runtime Vulkan backend enforcement, and 16KB ELF/ZIP alignment." \
+            artifacts/at2i-vk-v0.5.0.apk artifacts/at2i-vk-v0.5.0.sha256

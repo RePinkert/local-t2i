@@ -15,11 +15,14 @@ public class NodeService extends Service {
 
     public static final String TAG = "at2i-vk";
     public static final String CHANNEL = "at2i-node-vk";
+    public static volatile NodeServer activeServer;
+    public static volatile int boundPort = NodeServer.HTTP_PORT;
 
     private NodeServer server;
+    private NotificationManager manager;
 
-    private void promoteForeground(String text) {
-        Notification n = buildNotification(text);
+    private void promoteForeground(String title, String text, int percent, boolean active) {
+        Notification n = buildNotification(title, text, percent, active);
         try {
             if (Build.VERSION.SDK_INT >= 29) {
                 startForeground(17, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
@@ -31,27 +34,47 @@ public class NodeService extends Service {
         }
     }
 
+    private void updateNotification(String title, String text, int percent, boolean active) {
+        if (manager == null) {
+            return;
+        }
+        try {
+            manager.notify(17, buildNotification(title, text, percent, active));
+        } catch (Throwable t) {
+            Log.e(TAG, "notify failed", t);
+        }
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
         try {
+            manager = getSystemService(NotificationManager.class);
             NotificationChannel channel = new NotificationChannel(
                     CHANNEL, "文生图 VK", NotificationManager.IMPORTANCE_LOW);
-            NotificationManager manager = getSystemService(NotificationManager.class);
             if (manager != null) {
                 manager.createNotificationChannel(channel);
             }
         } catch (Throwable t) {
             Log.e(TAG, "channel init failed", t);
         }
-        promoteForeground("Vulkan 服务启动中");
+        promoteForeground("文生图 VK", "Vulkan 服务启动中", -1, false);
         try {
             server = new NodeServer(this);
+            server.store().markRunningJobInterrupted();
+            server.setStatusListener(new NodeServer.StatusListener() {
+                @Override
+                public void onStatus(String title, String text, int percent, boolean active) {
+                    updateNotification(title, text, percent, active);
+                }
+            });
             server.start(NodeServer.HTTP_PORT);
-            promoteForeground("已在 " + server.port() + " 端口待命 (Vulkan)");
+            boundPort = server.port();
+            activeServer = server;
+            promoteForeground("文生图 VK", "已在 127.0.0.1:" + boundPort + " 待命 (Vulkan)", -1, false);
         } catch (Throwable e) {
             Log.e(TAG, "server start failed", e);
-            promoteForeground("启动失败：" + e.getMessage());
+            promoteForeground("文生图 VK", "启动失败：" + e.getMessage(), -1, false);
         }
     }
 
@@ -60,15 +83,23 @@ public class NodeService extends Service {
         return START_NOT_STICKY;
     }
 
-    private Notification buildNotification(String text) {
+    private Notification buildNotification(String title, String text, int percent, boolean active) {
         Intent open = new Intent(this, MainActivity.class);
         PendingIntent pending = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE);
-        return new Notification.Builder(this, CHANNEL)
-                .setContentTitle("文生图 VK")
-                .setContentText(text)
+        Notification.Builder b = new Notification.Builder(this, CHANNEL)
+                .setContentTitle(title == null || title.isEmpty() ? "文生图 VK" : title)
+                .setContentText(text == null ? "" : text)
                 .setSmallIcon(android.R.drawable.ic_menu_gallery)
                 .setContentIntent(pending)
-                .build();
+                .setOngoing(active);
+        if (active && percent >= 0 && percent <= 100) {
+            b.setProgress(100, percent, false);
+        } else if (active) {
+            b.setProgress(0, 0, true);
+        } else {
+            b.setProgress(0, 0, false);
+        }
+        return b.build();
     }
 
     @Override
@@ -78,6 +109,9 @@ public class NodeService extends Service {
 
     @Override
     public void onDestroy() {
+        if (activeServer == server) {
+            activeServer = null;
+        }
         if (server != null) {
             server.stop();
         }

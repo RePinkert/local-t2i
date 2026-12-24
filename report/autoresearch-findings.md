@@ -272,5 +272,38 @@
   - 纯 Java 组件已对照 Python 实测：`ByteLevelBpe` `6/6` 一致（`1.73s` 加载官方 `tokenizer.json`）、`HadConvRot.lookupEmbedRows` 误差 `1.788e-07`（padding 区 `0.0`）、`MossScheduler` 12 步 schedule 逐点一致、4D RoPE 误差 `4.619e-07`。
   - **仍待真机实测**：`com.at2i.node.vk` APK 推送 `6.99 GiB` 模型包后的 SM8475 / MT6991 端到端出图速度、12 步稳定性、温度与 `ctx=app` 峰值 `VmHWM` 尚未验证。
 
+## 12. at2i-vk v0.5.0 本地 Safetensors 预编译引擎与 UI/架构重整
 
+- **问题根因与重整目标**：`v0.4.1` 存在四类核心体验缺陷：(1) 导入本地文件无效；(2) Scoped Storage 阻止用户把权重拷入 `Android/data/`；(3) 点击下载前强制要求用户先导入 `vk_manifest.json`；(4) UI 与 `main` `v3.0.0` 设计系统不一致。`v0.5.0`（分支 `feat/at2i-vk-v0.5`，不动 `main`）引入类似“着色器预编译”的端侧零拷贝预编译引擎，直接复用社区 MOSS `.safetensors`，同时兼顾骁龙 8+ Gen 1（`SM8475` / Adreno 730）与天玑 9400+（`MT6991` / Immortalis-G925）。
+- **1K 分辨率 `DispatchGrid.cpp:405` 根因修复与分档模板**：
+  - 实测 `ffn_raw`（`seq=4224`, `[1, 4224, 16384]`）在 Lavapipe `v1.7.0` 正常通过；真正触发 `DispatchGrid.cpp:405` 的是 `q_norm`/`k_norm`（`et_vk.rms_norm.default` 在 `[1, 4224, 24, 128]` 上派发 `4224 * 24 = 101,376 > maxComputeWorkGroupCount[0]=65,535`）。
+  - 改为 Q 分块注意力 + 头部 `rms_norm` 分块（`max_rows=2112`，`50,688 <= 65,535`）后三档全部在 Lavapipe `v1.7.0` 达成 `parts=1, outside=[], rc=0`：`t512`（`seq=1152, qc=256`, `mae=7.53e-08`）、`t768`（`seq=2432, qc=256`, `mae=1.81e-08`）、`t1024`（`seq=4224, qc=192`, `mae=1.85e-08`）。
+  - [export_vk_templates.py](research/executorch/export_vk_templates.py) 导出全部 **26 个** `.at2t.gz` 稀疏模板及 `templates_index.json`（覆盖 `flux2_vae_t256_fp16`、`moss_head_dyn_fp32`、`moss_stem_dyn_{int4_wo_g128,w4a8_g128}`、`qwen35_c4{,_last}_{int4_wo_g128,w4a8_g128}` 及 `moss_c{1,8,11}_t{512,768,1024}_{int4_wo_g128,w4a8_g128}`），全部满足 `parts=1, outside=[]`；总压缩体积仅 **`2,356,507 B`（`2.25 MiB`）**（`flux2_vae_t256_fp16`: `24 KB`；`moss_head_dyn_fp32`: `1.8 KB`；`moss_c11_t1024_int4_wo_g128`: `632.54 MB -> 0.26 MB`；`moss_c11_t1024_w4a8_g128`: `669.71 MB -> 0.28 MB`）。
+  - `.pte` FlatBuffer 头部中仅有的非权重差分字节为 `uint32(64) + 64` 位小写十六进制 `named_key` 字符串（`flux2_vae_t256_fp16` 中共 `16,704 B` / `1,392` 段），经限制性掩码剔除后已在 Lavapipe `v1.7.0` 实测可正常加载执行。
+- **端侧 C++17/NEON 预编译器（`libat2i_compiler.so`）与 Lavapipe `v1.7.0` 全矩阵实测（`ctx=shell`）**：
+  - `jni/at2i_compiler_core.{hpp,cpp}` 通过 Android SAF `ParcelFileDescriptor` + `pread(fd, ...)` 零拷贝读取外部 `.safetensors`，内置 SHA-256、多格式识别（BF16 / FP16 / FP32 / FP8+`weight_scale` / 文件级与逐层 `comfy_quant` `int8_convrot` / TorchAO `Int8Tensor`+无标记风险拦截 / 融合与拆分 QKV / 三种前缀 / AIO 整合包，明确拒绝 `.gguf` 与 LoRA）、NEON 正则 Hadamard-256 逆旋转、`int4_wo_g128`（`q4gsw`）与 `w4a8_g128`（`dq8ca_q4gsw`）量化打包、分档 `repack`（切换分辨率无需重读源权重），并限制 `force_convrot` 仅作用于 `I8`/`F8_E4M3`/`F8_E5M2` 张量。
+  - 编译产出 `libat2i_compiler.so`（`224,376 B`），`llvm-readelf -lW` 确认全部 4 个 `LOAD` 段对齐 `0x4000`（16 KB）。
+  - C++ 逆 ConvRot 对照 PyTorch 矩阵乘参考：`max_diff=3.576e-07`, `mae=1.688e-08`；因浮点累加顺序差异使约 `0.19%` 半整数边界 INT4 权重翻转 `±1`（`q4_scales max_diff=4.47e-08`）。
 
+| 实编验证项（经 `test_at2i_compiler` + `vk_probe_runner`） | 结果 | 关键数值（Lavapipe `v1.7.0`） |
+| --- | --- | --- |
+| `flux2_vae_t256_fp16` + `compile-vae-bn` | ok | `mae=1.629e-03`（相对 FP32 eager，`force_fp16` 精度） |
+| `moss_head_dyn_fp32`（`hw=256 / 1024`） | ok | `mae=3.360e-06 / 3.394e-06` |
+| `moss_stem_dyn_int4_wo_g128`（`16x16 / 36x28`, `force_convrot=1`） | ok | `mae=5.588e-06 / 5.588e-06`（BF16/F32 2D 未被误旋转） |
+| `moss_c1_t512_int4_wo_g128`（`bf16_fused` / `fp8_split` / `file_meta_int8_cr` / `comfy_quant_int8_cr` / `torchao_int8_unmarked_cr` / `aio`） | ok | 6 种格式全部 `mae=7.370e-05 ~ 7.417e-05` |
+| `moss_c1_t512_w4a8_g128` | ok | 与 PyTorch 直出 22 槽位零字节差异；对 eager `int4_wo_g128` `mae=7.370e-05`，对 eager `w4a8` 与直出均为 `0.6636839345859239` |
+| `dit_repack_t512_to_t768`（`c1`） | ok | `mae=7.180e-05` |
+| `qwen35_c4_int4_wo_g128` | ok | 与 PyTorch 直出 78 槽位零字节差异（`mae_dir == mae_cmp == 0.39704293844184235`，系 4 层随机权重幅值放大） |
+| `qwen35_c4_last_w4a8_g128` | ok | 与 PyTorch 直出 104 槽位零字节差异（`mae_dir=0.0002855356`, `mae_cmp=0.0002855357`） |
+| `compile-embed`（`I8 convrot gs=256` / `BF16->I8 gs=0` / `TorchAO Int8Tensor`） | ok | 头部、scale 与字节布局精确一致 |
+| `moss_c11_t512 -> t1024` repack 加载验证 | ok | `load_forward=Ok`, `load_ms=1138.9` |
+
+- **双 SoC 内核、官方清单、UI 与安全加固**：
+  - 内核策略：默认 `int4_wo_g128`（`q4gsw`，骁龙 8+ Gen 1 / Adreno 730 与通用回退），可选 `w4a8_g128`（`dq8ca_q4gsw`，天玑 9400+ / MT6991 极速候选）。
+  - 内置 `assets/vk_official_manifest.json`（含 4 项官方组件固定大小与 SHA-256），支持 6 跳重定向断点续传（保留 `Range`）、单组件磁盘空间校验及边下边编边清源缓存。
+  - 重写 `assets/ui/index.html` 并对齐 `main` `v3.0.0` 设计规范（全部 17 条设计规则通过，移除 `vk_manifest.json` 与 `/Android/data/` 操作门槛，增加目录扫描、多选导入、无标记 ConvRot 确认弹窗、着色器预编译进度与 `recoveryCard`）；修复 `16:9`/`9:16` 1K 档宽高钳位（`1024 -> 2048`）。
+  - 安全与稳定性：默认仅绑 `127.0.0.1`（`8084..8094` 自动回退）、移除通配 CORS、32 位十六进制 `X-AT2I-Token` 会话鉴权、`safeName`+`getCanonicalPath()` 路径防穿越、JS Bridge 全量 `runOnUiThread`、`releaseTokenizer()`、`MethodMetadata.getBackends()` 运行时强校验 `CPU_ALLOWED=false`、`PictureCheck.looksWrong` 坏图检测、步前 512 MB 双击低内存保护。
+- **APK 构建验证与待办**：
+  - `python3 research/executorch/build_t2i_apk.py` 构建生成 `artifacts/at2i-vk.apk`（`26,352,858 B` / `25.13 MiB`，`versionName="0.5.0"`, `versionCode="3"`），`zipalign -c -P 16 4` 通过，`apksigner verify --verbose` 返回 `Verifies`（`v1=false`, `v3=true`）。
+  - `.github/workflows/at2i-vk-apk.yml` 已改为接入 NDK `28.2.13676358` 并仅在 `workflow_dispatch` 显式传入 `publish_release=true` 时发布 prerelease。
+  - **仍待真机实测**：骁龙 8+ Gen 1（SM8475）与天玑 9400+（MT6991）上 SAF 选文件/目录扫描、端侧预编译耗时、`int4_wo_g128` vs `w4a8_g128` 实测速度、画质、温度及 `ctx=app` 峰值 `VmHWM` 尚未在真机采集。

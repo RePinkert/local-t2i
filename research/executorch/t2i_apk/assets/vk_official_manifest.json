@@ -1,0 +1,46 @@
+{
+  "schema": "at2i-vk-official/1",
+  "version": "0.5.0",
+  "entries": [
+    {
+      "id": "moss-image-sft-int8-convrot",
+      "role": "moss_dit",
+      "label": "MOSS-Image SFT 官方底座 (INT8-ConvRot)",
+      "file": "moss_image_sft_int8_convrot.safetensors",
+      "url": "https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/diffusion_models/moss_image_sft_int8_convrot.safetensors",
+      "size_bytes": 5413698958,
+      "sha256": "b4d1475bc7eeffd7b809e82ea13a1fba1fb85c4e18365af3813722faa5c0fe4f",
+      "license": "apache-2.0"
+    },
+    {
+      "id": "qwen3-5-9b-int8-convrot",
+      "role": "qwen35_te",
+      "label": "Qwen3.5-9B 文本编码器 (INT8-ConvRot)",
+      "file": "qwen3.5_9b_int8_convrot.safetensors",
+      "url": "https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/text_encoders/qwen3.5_9b_int8_convrot.safetensors",
+      "size_bytes": 9748121532,
+      "sha256": "32e3787472f708fa5f83624acbf5ef23f7fc89c439e05065ea57cfe5a97f025a",
+      "license": "apache-2.0"
+    },
+    {
+      "id": "flux2-vae-small",
+      "role": "flux2_vae",
+      "label": "Flux.2 VAE 解码器 (Small)",
+      "file": "flux2-vae_small.safetensors",
+      "url": "https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/vae/flux2-vae_small.safetensors",
+      "size_bytes": 249521340,
+      "sha256": "d8d52ba036475f5fb07c8b435e176d3d97ebfa82f0d1a1c317f9cc1e25bd013b",
+      "license": "apache-2.0"
+    },
+    {
+      "id": "moss-image-tokenizer",
+      "role": "tokenizer",
+      "label": "MOSS-Image 分词器 (tokenizer.json)",
+      "file": "tokenizer.json",
+      "url": "https://huggingface.co/OpenMOSS-Team/MOSS-Image-Base/resolve/main/tokenizer/tokenizer.json",
+      "size_bytes": 19989325,
+      "sha256": "06b9509352d2af50381ab2247e083b80d32d5c0aba91c272ca9ff729b6a0e523",
+      "license": "apache-2.0"
+    }
+  ]
+}
