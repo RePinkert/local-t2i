@@ -214,7 +214,7 @@ public class NodeServer {
                     return handleDownloadOfficial();
                 }
                 if ("/models/compile".equals(path)) {
-                    return handleCompile();
+                    return handleCompile(req);
                 }
                 if ("/models/compile/cancel".equals(path)) {
                     compileCancel.set(true);
@@ -401,13 +401,30 @@ public class NodeServer {
         }
         compileCancel.set(false);
         lastError = "";
-        setProgress("download", "starting", 1, "正在准备下载缺失的官方组件...", 0L, true);
+        resetResultFields();
+        startPrepareJob(store.currentQuant(), store.currentTier(), "正在准备下载缺失的官方组件...");
+        return TinyHttp.Answer.json("{\"ok\":true,\"status\":\"started\"}");
+    }
+
+    private void resetResultFields() {
+        lastImageName = "";
+        lastHealthy = false;
+        lastTeMs = 0L;
+        lastDitMs = 0L;
+        lastVaeMs = 0L;
+        lastTotalMs = 0L;
+        lastVmHwmKb = 0L;
+        lastAvailKb = 0L;
+    }
+
+    private void startPrepareJob(final String quant, final String tier, String startDetail) {
+        setProgress("download", "starting", 1, startDetail, 0L, true);
         Thread t = new Thread(new Runnable() {
             @Override
             public void run() {
                 PowerManager.WakeLock wl = acquireWakeLock("at2i-vk:dl", 60L * 60L * 1000L);
                 try {
-                    store.downloadMissingOfficial(new CompiledStore.ProgressCb() {
+                    store.downloadMissingOfficial(quant, tier, new CompiledStore.ProgressCb() {
                         @Override
                         public void onProgress(String m, String ph, int pct, String dt, long eta) {
                             setProgress(m, ph, pct, dt, eta, true);
@@ -429,27 +446,39 @@ public class NodeServer {
         });
         t.setDaemon(true);
         t.start();
-        return TinyHttp.Answer.json("{\"ok\":true,\"status\":\"started\"}");
     }
 
-    private TinyHttp.Answer handleCompile() {
+    private TinyHttp.Answer handleCompile(TinyHttp.Request req) {
         if (!jobActive.compareAndSet(false, true)) {
             return TinyHttp.Answer.jsonError(409, "当前有正在进行的任务");
         }
         compileCancel.set(false);
         lastError = "";
+        resetResultFields();
+        String quant = store.currentQuant();
+        try {
+            JSONObject body = new JSONObject(new String(req.body, StandardCharsets.UTF_8));
+            if (body.has("quant")) {
+                JSONObject patch = new JSONObject();
+                patch.put("quant", CompiledStore.normalizeQuant(body.optString("quant", quant)));
+                store.updateSettings(patch);
+                quant = store.currentQuant();
+            }
+        } catch (Exception ignored) {
+        }
+        final String finalQuant = quant;
         setProgress("compile", "starting", 1, "正在准备本地预编译...", 0L, true);
         Thread t = new Thread(new Runnable() {
             @Override
             public void run() {
                 PowerManager.WakeLock wl = acquireWakeLock("at2i-vk:compile", 40L * 60L * 1000L);
                 try {
-                    store.compileMissingOrDirty(store.currentQuant(), store.currentTier(), new CompiledStore.ProgressCb() {
+                    store.compileMissingOrDirty(finalQuant, store.currentTier(), new CompiledStore.ProgressCb() {
                         @Override
                         public void onProgress(String m, String ph, int pct, String dt, long eta) {
                             setProgress(m, ph, pct, dt, eta, true);
                         }
-                    }, compileCancel);
+                    }, compileCancel, true);
                     setProgress("idle", "done", 100, "本地预编译完成，可以开始出图", 0L, false);
                 } catch (InterruptedException e) {
                     lastError = "已取消预编译";
@@ -476,6 +505,30 @@ public class NodeServer {
             if (backend.equals("cpu") || backend.contains("hybrid") || backend.contains("mixed")) {
                 return TinyHttp.Answer.jsonError(400, "CPU/混合后端已被禁用，只允许 Vulkan GPU");
             }
+            JSONObject snap = store.settingsSnapshot();
+            String reqQuant = CompiledStore.normalizeQuant(body.optString("quant", snap.optString("quant", CompiledStore.DEFAULT_QUANT)));
+            String reqCheckpoint = body.optString("checkpoint", snap.optString("active_checkpoint", ""));
+            if (!store.isReadyFor(reqQuant, reqCheckpoint)) {
+                if (!jobActive.compareAndSet(false, true)) {
+                    return TinyHttp.Answer.jsonError(409, "已有任务正在运行");
+                }
+                compileCancel.set(false);
+                lastError = "";
+                lastLogs = "";
+                resetResultFields();
+                try {
+                    startPrepareJob(reqQuant, store.currentTier(), "模型未就绪，正在自动下载缺失项并预编译…");
+                } catch (Throwable t) {
+                    jobActive.set(false);
+                    return TinyHttp.Answer.jsonError(500, "无法启动自动准备：" + String.valueOf(t.getMessage()));
+                }
+                JSONObject out = new JSONObject();
+                out.put("ok", true);
+                out.put("status", "preparing");
+                out.put("auto_prepare", true);
+                out.put("quant", reqQuant);
+                return TinyHttp.Answer.json(out.toString());
+            }
             if (!jobActive.compareAndSet(false, true)) {
                 return TinyHttp.Answer.jsonError(409, "已有任务正在运行");
             }
@@ -483,9 +536,8 @@ public class NodeServer {
             cancelFlag.set(false);
             lastError = "";
             lastLogs = "";
-            lastImageName = "";
+            resetResultFields();
 
-            JSONObject snap = store.settingsSnapshot();
             final VkPipeline.Request job = new VkPipeline.Request();
             job.prompt = body.optString("prompt", "");
             job.negativePrompt = body.optString("negative_prompt", "");
@@ -499,8 +551,8 @@ public class NodeServer {
             job.cfg = (float) body.optDouble("cfg", 3.0);
             long reqSeed = body.optLong("seed", snap.optLong("seed", -1L));
             job.seed = reqSeed >= 0 ? reqSeed : Math.abs(new SecureRandom().nextLong() % 1000000000L);
-            job.quant = CompiledStore.normalizeQuant(body.optString("quant", snap.optString("quant", CompiledStore.DEFAULT_QUANT)));
-            job.checkpointId = body.optString("checkpoint", snap.optString("active_checkpoint", ""));
+            job.quant = reqQuant;
+            job.checkpointId = reqCheckpoint;
             job.keepDitResident = body.optBoolean("keep_dit_resident", true);
             final boolean async = body.optBoolean("async", true);
 

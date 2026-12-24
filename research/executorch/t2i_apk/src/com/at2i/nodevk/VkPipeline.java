@@ -160,6 +160,18 @@ public final class VkPipeline {
         if (ckptId.isEmpty()) {
             throw new IOException("请先导入并预编译 MOSS-Image 底座模型");
         }
+        if (!store.isTokenizerReady()) {
+            throw new IOException("缺少分词器 tokenizer.json，请先在「模型准备」里一键下载缺失项");
+        }
+        if (!store.isVaeReady()) {
+            throw new IOException("Flux.2 VAE 解码器尚未预编译，请先在「模型准备」里一键下载缺失项");
+        }
+        if (!store.isTeReady(quant)) {
+            throw new IOException("内核 " + quant + " 的文本编码器尚未预编译，请先在「模型准备」里预编译该内核");
+        }
+        if (!store.isDitReady(ckptId, quant)) {
+            throw new IOException("当前底座模型尚未针对 " + quant + " 内核完成本地预编译，请先在「模型准备」里预编译该内核");
+        }
 
         final StringBuilder logBuf = new StringBuilder();
         long tStart = System.nanoTime();
