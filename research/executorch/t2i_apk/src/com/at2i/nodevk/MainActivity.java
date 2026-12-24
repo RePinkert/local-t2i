@@ -212,9 +212,7 @@ public class MainActivity extends Activity {
     }
 
     private Uri saveGalleryImageToAlbum(String name) throws Exception {
-        NodeServer srv = NodeService.activeServer;
-        CompiledStore store = srv != null ? srv.store() : new CompiledStore(this);
-        File src = store.galleryFile(name);
+        File src = CompiledStore.galleryFileIn(CompiledStore.galleryDirFor(this), name);
         if (!src.isFile()) {
             throw new IllegalStateException("找不到图片");
         }
@@ -311,7 +309,12 @@ public class MainActivity extends Activity {
             @Override
             public void run() {
                 NodeServer srv = NodeService.activeServer;
-                CompiledStore store = srv != null ? srv.store() : new CompiledStore(MainActivity.this);
+                if (srv == null) {
+                    toast("服务尚未就绪，请稍后重试");
+                    callJs("window.at2iImportResult && window.at2iImportResult([])");
+                    return;
+                }
+                CompiledStore store = srv.store();
                 JSONArray results = new JSONArray();
                 JSONObject needConfirm = null;
                 for (int i = 0; i < uris.size(); i++) {

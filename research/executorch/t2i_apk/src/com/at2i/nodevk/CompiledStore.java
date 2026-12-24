@@ -32,6 +32,7 @@ public final class CompiledStore {
 
     public static final String DEFAULT_QUANT = "int4_wo_g128";
     public static final String TURBO_QUANT = "w4a8_g128";
+    public static final String[] QUANT_IDS = new String[]{DEFAULT_QUANT, TURBO_QUANT};
     public static final int TEXT_LEN = 128;
     public static final int DIT_LAYERS = 42;
     public static final int TE_LAYERS = 32;
@@ -134,15 +135,26 @@ public final class CompiledStore {
     }
 
     public File galleryDir() {
-        ensureDir(galleryDir);
-        return galleryDir;
+        return galleryDirFor(context);
+    }
+
+    public static File galleryDirFor(Context context) {
+        File dir = new File(new File(context.getApplicationContext().getFilesDir(), "at2i_vk"), "gallery");
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+        return dir;
+    }
+
+    public static File galleryFileIn(File dir, String name) throws IOException {
+        if (name == null || !name.endsWith(".png")) {
+            throw new IOException("仅支持 PNG 图片");
+        }
+        return childChecked(dir, name);
     }
 
     public File galleryFile(String name) throws IOException {
-        if (!name.endsWith(".png")) {
-            throw new IOException("仅支持 PNG 图片");
-        }
-        return childChecked(galleryDir(), name);
+        return galleryFileIn(galleryDir(), name);
     }
 
     public File rawDir() {
@@ -311,32 +323,61 @@ public final class CompiledStore {
     }
 
     private synchronized void loadState() {
-        if (stateFile.isFile()) {
-            try {
-                state = new JSONObject(readUtf8(stateFile));
-            } catch (Exception e) {
+        try {
+            boolean parsed = true;
+            if (stateFile.isFile()) {
+                try {
+                    state = new JSONObject(readUtf8(stateFile));
+                } catch (Exception e) {
+                    parsed = false;
+                    state = new JSONObject();
+                }
+            } else {
                 state = new JSONObject();
             }
-        } else {
-            state = new JSONObject();
-        }
-        try {
-            if (!state.has("aspect")) state.put("aspect", "1:1");
-            if (!state.has("tier")) state.put("tier", "512");
-            if (!state.has("steps")) state.put("steps", 12);
-            if (!state.has("accel")) state.put("accel", "guided");
-            if (!state.has("quant")) state.put("quant", DEFAULT_QUANT);
-            if (!state.has("seed")) state.put("seed", -1L);
-            if (!state.has("lan_enabled")) state.put("lan_enabled", false);
-            if (!state.has("delete_raw_after_compile")) state.put("delete_raw_after_compile", true);
-            if (!state.has("active_checkpoint")) state.put("active_checkpoint", "");
-            if (!state.has("sources")) state.put("sources", new JSONObject());
+            if (!parsed) {
+                File bad = new File(rootDir, "state.json.bad");
+                if (bad.exists()) {
+                    bad.delete();
+                }
+                stateFile.renameTo(bad);
+            }
+            boolean changed = !parsed;
+            if (!state.has("aspect")) { state.put("aspect", "1:1"); changed = true; }
+            if (!state.has("tier")) { state.put("tier", "512"); changed = true; }
+            if (!state.has("steps")) { state.put("steps", 12); changed = true; }
+            if (!state.has("accel")) { state.put("accel", "guided"); changed = true; }
+            if (!state.has("quant")) { state.put("quant", DEFAULT_QUANT); changed = true; }
+            if (!state.has("seed")) { state.put("seed", -1L); changed = true; }
+            if (!state.has("lan_enabled")) { state.put("lan_enabled", false); changed = true; }
+            if (state.has("delete_raw_after_compile")) { state.remove("delete_raw_after_compile"); changed = true; }
+            if (!state.has("active_checkpoint")) { state.put("active_checkpoint", ""); changed = true; }
+            if (!state.has("sources")) { state.put("sources", new JSONObject()); changed = true; }
             JSONObject srcs = state.getJSONObject("sources");
-            if (!srcs.has("checkpoints")) srcs.put("checkpoints", new JSONArray());
-            if (!srcs.has("te")) srcs.put("te", new JSONObject());
-            if (!srcs.has("vae")) srcs.put("vae", new JSONObject());
-            if (!srcs.has("tokenizer")) srcs.put("tokenizer", new JSONObject());
-            saveStateLocked();
+            if (!srcs.has("checkpoints")) { srcs.put("checkpoints", new JSONArray()); changed = true; }
+            if (!srcs.has("te")) { srcs.put("te", new JSONObject()); changed = true; }
+            if (!srcs.has("vae")) { srcs.put("vae", new JSONObject()); changed = true; }
+            if (!srcs.has("tokenizer")) { srcs.put("tokenizer", new JSONObject()); changed = true; }
+            JSONArray ckpts = srcs.getJSONArray("checkpoints");
+            for (int i = 0; i < ckpts.length(); i++) {
+                JSONObject c = ckpts.optJSONObject(i);
+                if (c == null) {
+                    continue;
+                }
+                if (!c.has("compiled_tiers")) {
+                    JSONObject tiers = new JSONObject();
+                    String cq = c.optString("compiled_quant", "");
+                    String ct = c.optString("compiled_tier", "");
+                    if (!cq.isEmpty() && !ct.isEmpty()) {
+                        tiers.put(normalizeQuant(cq), normalizeTier(ct));
+                    }
+                    c.put("compiled_tiers", tiers);
+                    changed = true;
+                }
+            }
+            if (changed) {
+                saveStateLocked();
+            }
         } catch (Exception ignored) {
         }
     }
@@ -351,10 +392,15 @@ public final class CompiledStore {
             } finally {
                 fos.close();
             }
-            if (stateFile.exists()) {
-                stateFile.delete();
+            if (!tmp.renameTo(stateFile)) {
+                if (stateFile.exists() && !stateFile.delete()) {
+                    tmp.delete();
+                    return;
+                }
+                if (!tmp.renameTo(stateFile)) {
+                    tmp.delete();
+                }
             }
-            tmp.renameTo(stateFile);
         } catch (Exception ignored) {
         }
     }
@@ -369,7 +415,6 @@ public final class CompiledStore {
             out.put("quant", normalizeQuant(state.optString("quant", DEFAULT_QUANT)));
             out.put("seed", state.optLong("seed", -1L));
             out.put("lan_enabled", state.optBoolean("lan_enabled", false));
-            out.put("delete_raw_after_compile", state.optBoolean("delete_raw_after_compile", true));
             out.put("active_checkpoint", state.optString("active_checkpoint", ""));
             out.put("soc_hint", SystemTelemetry.recommendedQuantLabel());
             out.put("is_dimensity", SystemTelemetry.isDimensity9400Class());
@@ -445,9 +490,6 @@ public final class CompiledStore {
             }
             if (patch.has("lan_enabled")) {
                 state.put("lan_enabled", patch.optBoolean("lan_enabled", false));
-            }
-            if (patch.has("delete_raw_after_compile")) {
-                state.put("delete_raw_after_compile", patch.optBoolean("delete_raw_after_compile", true));
             }
             if (patch.has("active_checkpoint")) {
                 String cid = patch.optString("active_checkpoint", "");
@@ -539,7 +581,8 @@ public final class CompiledStore {
                 s.put("is_aio", c.optBoolean("is_aio", false));
                 s.put("size_bytes", c.optLong("size_bytes", 0L));
                 s.put("compiled_quant", c.optString("compiled_quant", ""));
-                s.put("compiled_tier", c.optString("compiled_tier", ""));
+                s.put("compiled_tier", ditTierLocked(c, quant));
+                s.put("compiled_quants", ditCompiledQuantsLocked(c));
                 s.put("compiled_ok", isDitCompiledLocked(c, quant));
                 s.put("has_source", hasSourceLocked(c));
                 s.put("compiled_error", c.optString("compiled_error", ""));
@@ -566,24 +609,29 @@ public final class CompiledStore {
     }
 
     private boolean isRoleBound(String role) {
+        return isRoleBound(role, currentQuant());
+    }
+
+    private boolean isRoleBound(String role, String quant) {
         JSONObject srcs = state.optJSONObject("sources");
         if (srcs == null) {
             return false;
         }
+        String q = normalizeQuant(quant);
         if ("tokenizer".equals(role)) {
-            return tokenizerFile().isFile() && tokenizerFile().length() > 1024;
+            return isTokenizerReadyLocked();
         }
         if ("flux2_vae".equals(role)) {
             return hasSourceLocked(srcs.optJSONObject("vae")) || isVaeCompiledLocked();
         }
         if ("qwen35_te".equals(role)) {
-            return hasSourceLocked(srcs.optJSONObject("te")) || isTeCompiledLocked(currentQuant());
+            return hasSourceLocked(srcs.optJSONObject("te")) || isTeCompiledLocked(q);
         }
         if ("moss_dit".equals(role)) {
             JSONArray ckpts = getCheckpointsLocked();
             for (int i = 0; i < ckpts.length(); i++) {
                 JSONObject c = ckpts.optJSONObject(i);
-                if (hasSourceLocked(c) || isDitCompiledLocked(c, currentQuant())) {
+                if (hasSourceLocked(c) || isDitCompiledLocked(c, q)) {
                     return true;
                 }
             }
@@ -593,7 +641,7 @@ public final class CompiledStore {
 
     private boolean isRoleReady(String role, String quant) {
         if ("tokenizer".equals(role)) {
-            return tokenizerFile().isFile() && tokenizerFile().length() > 1024;
+            return isTokenizerReadyLocked();
         }
         if ("flux2_vae".equals(role)) {
             return isVaeCompiledLocked();
@@ -611,6 +659,10 @@ public final class CompiledStore {
     private boolean isVaeCompiledLocked() {
         return vaeBnFile().isFile() && vaeBnFile().length() >= 1024
                 && vaeTileFile().isFile() && vaeTileFile().length() > 1024;
+    }
+
+    private boolean isTokenizerReadyLocked() {
+        return tokenizerFile().isFile() && tokenizerFile().length() > 1024;
     }
 
     private boolean isTeCompiledLocked(String quant) {
@@ -635,9 +687,6 @@ public final class CompiledStore {
         if (cid.isEmpty()) {
             return false;
         }
-        if (!quant.equals(ckpt.optString("compiled_quant", ""))) {
-            return false;
-        }
         if (!ditStemFile(cid, quant).isFile() || ditStemFile(cid, quant).length() <= 1024) {
             return false;
         }
@@ -654,7 +703,7 @@ public final class CompiledStore {
     }
 
     private boolean isPipelineReadyLocked(String quant) {
-        if (!tokenizerFile().isFile() || tokenizerFile().length() <= 1024) {
+        if (!isTokenizerReadyLocked()) {
             return false;
         }
         if (!isVaeCompiledLocked()) {
@@ -671,6 +720,151 @@ public final class CompiledStore {
         return isPipelineReadyLocked(currentQuant());
     }
 
+    public synchronized boolean isReadyFor(String quant, String ckptId) {
+        String q = normalizeQuant(quant);
+        if (!isTokenizerReadyLocked() || !isVaeCompiledLocked() || !isTeCompiledLocked(q)) {
+            return false;
+        }
+        String cid = (ckptId == null || ckptId.isEmpty()) ? activeCheckpointId() : ckptId;
+        if (cid.isEmpty()) {
+            return false;
+        }
+        return isDitCompiledLocked(findCheckpointLocked(cid), q);
+    }
+
+    public synchronized boolean isTokenizerReady() {
+        return isTokenizerReadyLocked();
+    }
+
+    public synchronized boolean isVaeReady() {
+        return isVaeCompiledLocked();
+    }
+
+    public synchronized boolean isTeReady(String quant) {
+        return isTeCompiledLocked(normalizeQuant(quant));
+    }
+
+    public synchronized boolean isDitReady(String ckptId, String quant) {
+        return isDitCompiledLocked(findCheckpointLocked(ckptId), normalizeQuant(quant));
+    }
+
+    private String ditTierLocked(JSONObject ckpt, String quant) {
+        if (ckpt == null) {
+            return "";
+        }
+        String q = normalizeQuant(quant);
+        JSONObject tiers = ckpt.optJSONObject("compiled_tiers");
+        String t = tiers != null ? tiers.optString(q, "") : "";
+        if (t.isEmpty() && q.equals(normalizeQuant(ckpt.optString("compiled_quant", "")))) {
+            t = ckpt.optString("compiled_tier", "");
+        }
+        return t.isEmpty() ? "" : normalizeTier(t);
+    }
+
+    private JSONArray ditCompiledQuantsLocked(JSONObject ckpt) {
+        JSONArray out = new JSONArray();
+        for (int i = 0; i < QUANT_IDS.length; i++) {
+            if (isDitCompiledLocked(ckpt, QUANT_IDS[i])) {
+                out.put(QUANT_IDS[i]);
+            }
+        }
+        return out;
+    }
+
+    private JSONArray teCompiledQuantsLocked() {
+        JSONArray out = new JSONArray();
+        for (int i = 0; i < QUANT_IDS.length; i++) {
+            if (isTeCompiledLocked(QUANT_IDS[i])) {
+                out.put(QUANT_IDS[i]);
+            }
+        }
+        return out;
+    }
+
+    private JSONArray missingRolesLocked(String quant) {
+        JSONArray out = new JSONArray();
+        String q = normalizeQuant(quant);
+        if (!isTokenizerReadyLocked()) {
+            out.put("分词器 (tokenizer.json)");
+        }
+        if (!isVaeCompiledLocked()) {
+            out.put("Flux.2 VAE 解码器");
+        }
+        if (!isTeCompiledLocked(q)) {
+            out.put("Qwen3.5-9B 文本编码器");
+        }
+        String cid = activeCheckpointId();
+        if (cid.isEmpty() || !isDitCompiledLocked(findCheckpointLocked(cid), q)) {
+            out.put("MOSS-Image 底座模型");
+        }
+        return out;
+    }
+
+    private JSONArray downloadRolesLocked(String quant) {
+        JSONArray out = new JSONArray();
+        String q = normalizeQuant(quant);
+        JSONObject srcs = state.optJSONObject("sources");
+        if (srcs == null) {
+            srcs = new JSONObject();
+        }
+        if (!isTokenizerReadyLocked()) {
+            out.put("分词器 (tokenizer.json)");
+        }
+        if (!isVaeCompiledLocked() && !hasSourceLocked(srcs.optJSONObject("vae"))) {
+            out.put("Flux.2 VAE 解码器");
+        }
+        if (!isTeCompiledLocked(q) && !hasSourceLocked(srcs.optJSONObject("te"))) {
+            out.put("Qwen3.5-9B 文本编码器");
+        }
+        String cid = activeCheckpointId();
+        JSONObject ckpt = findCheckpointLocked(cid);
+        if (cid.isEmpty() || (!isDitCompiledLocked(ckpt, q) && !hasSourceLocked(ckpt))) {
+            out.put("MOSS-Image 底座模型");
+        }
+        return out;
+    }
+
+    private void requireReadyLocked(String quant) throws IOException {
+        String q = normalizeQuant(quant);
+        if (isPipelineReadyLocked(q)) {
+            return;
+        }
+        JSONArray missing = missingRolesLocked(q);
+        JSONArray download = downloadRolesLocked(q);
+        StringBuilder sb = new StringBuilder();
+        sb.append("内核 ").append(q).append(" 尚未就绪：");
+        for (int i = 0; i < missing.length(); i++) {
+            if (i > 0) {
+                sb.append("、");
+            }
+            sb.append(missing.optString(i));
+        }
+        if (download.length() > 0) {
+            sb.append("。缺少源权重，请先点「一键下载缺失项」或重新导入对应模型");
+        } else {
+            sb.append("。请重新导入对应模型后再预编译");
+        }
+        throw new IOException(sb.toString());
+    }
+
+    private void requireSourcesLocked(String quant) throws IOException {
+        String q = normalizeQuant(quant);
+        JSONArray download = downloadRolesLocked(q);
+        if (download.length() == 0) {
+            return;
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("内核 ").append(q).append(" 缺少源权重，无法预编译：");
+        for (int i = 0; i < download.length(); i++) {
+            if (i > 0) {
+                sb.append("、");
+            }
+            sb.append(download.optString(i));
+        }
+        sb.append("。请先点「一键下载缺失项」或重新导入对应模型");
+        throw new IOException(sb.toString());
+    }
+
     public synchronized boolean needsCompile() {
         String quant = currentQuant();
         JSONObject srcs = state.optJSONObject("sources");
@@ -683,14 +877,13 @@ public final class CompiledStore {
         if (!isTeCompiledLocked(quant) && hasSourceLocked(srcs.optJSONObject("te"))) {
             return true;
         }
-        JSONArray ckpts = getCheckpointsLocked();
-        for (int i = 0; i < ckpts.length(); i++) {
-            JSONObject c = ckpts.optJSONObject(i);
-            if (c != null && !isDitCompiledLocked(c, quant) && hasSourceLocked(c)) {
-                return true;
-            }
-        }
-        return false;
+        String cid = activeCheckpointId();
+        JSONObject ckpt = findCheckpointLocked(cid);
+        return !cid.isEmpty() && !isDitCompiledLocked(ckpt, quant) && hasSourceLocked(ckpt);
+    }
+
+    public synchronized boolean needsDownload() {
+        return downloadRolesLocked(currentQuant()).length() > 0;
     }
 
     public synchronized JSONObject modelsStatusJson() {
@@ -712,21 +905,24 @@ public final class CompiledStore {
             JSONArray components = new JSONArray();
             components.put(componentStatus("tokenizer", "分词器 (tokenizer.json)",
                     srcs != null ? srcs.optJSONObject("tokenizer") : null,
-                    tokenizerFile().isFile() && tokenizerFile().length() > 1024, false, ""));
+                    isTokenizerReadyLocked(), false, "", new JSONArray()));
             JSONObject vaeSrc = srcs != null ? srcs.optJSONObject("vae") : null;
             components.put(componentStatus("flux2_vae", "Flux.2 VAE 解码器",
                     vaeSrc, isVaeCompiledLocked(), hasSourceLocked(vaeSrc),
-                    vaeSrc != null ? vaeSrc.optString("compiled_error", "") : ""));
+                    vaeSrc != null ? vaeSrc.optString("compiled_error", "") : "", new JSONArray()));
             JSONObject teSrc = srcs != null ? srcs.optJSONObject("te") : null;
             components.put(componentStatus("qwen35_te", "Qwen3.5-9B 文本编码器",
                     teSrc, isTeCompiledLocked(quant), hasSourceLocked(teSrc),
-                    teSrc != null ? teSrc.optString("compiled_error", "") : ""));
+                    teSrc != null ? teSrc.optString("compiled_error", "") : "", teCompiledQuantsLocked()));
             String cid = activeCheckpointId();
             JSONObject ditSrc = findCheckpointLocked(cid);
             components.put(componentStatus("moss_dit", "MOSS-Image 底座模型",
                     ditSrc, isDitCompiledLocked(ditSrc, quant), hasSourceLocked(ditSrc),
-                    ditSrc != null ? ditSrc.optString("compiled_error", "") : ""));
+                    ditSrc != null ? ditSrc.optString("compiled_error", "") : "", ditCompiledQuantsLocked(ditSrc)));
             out.put("components", components);
+            out.put("missing_roles", missingRolesLocked(quant));
+            out.put("download_roles", downloadRolesLocked(quant));
+            out.put("needs_download", downloadRolesLocked(quant).length() > 0);
             out.put("pending_import", state.optJSONObject("pending_import"));
             return out;
         } catch (Exception e) {
@@ -734,12 +930,14 @@ public final class CompiledStore {
         }
     }
 
-    private JSONObject componentStatus(String role, String label, JSONObject src, boolean compiled, boolean hasSource, String error) throws Exception {
+    private JSONObject componentStatus(String role, String label, JSONObject src, boolean compiled, boolean hasSource, String error, JSONArray compiledQuants) throws Exception {
         JSONObject o = new JSONObject();
         o.put("role", role);
         o.put("label", label);
         o.put("compiled", compiled);
         o.put("has_source", hasSource || compiled);
+        o.put("state", compiled ? "ready" : (hasSource ? "compile" : "download"));
+        o.put("compiled_quants", compiledQuants != null ? compiledQuants : new JSONArray());
         o.put("display_name", src != null ? src.optString("display_name", "") : "");
         o.put("quant_format", src != null ? src.optString("quant_format", "") : "");
         o.put("size_bytes", src != null ? src.optLong("size_bytes", 0L) : 0L);
@@ -943,6 +1141,12 @@ public final class CompiledStore {
                 return out;
             }
             String role = info.optString("role", "unsupported");
+            if (!"moss_dit".equals(role) && !"moss_aio".equals(role)
+                    && !"qwen35_te".equals(role) && !"flux2_vae".equals(role)) {
+                out.put("ok", false);
+                out.put("error", "未识别为 MOSS / Qwen3.5 / Flux.2 VAE 模型文件（识别结果：" + role + "）");
+                return out;
+            }
             JSONObject srcs = state.getJSONObject("sources");
             if ("moss_dit".equals(role) || "moss_aio".equals(role)) {
                 JSONObject ckpt = upsertCheckpointLocked(uriStr, rawFile, displayName, sizeBytes, info, hasCrOverride, forceCr, crGs);
@@ -951,6 +1155,8 @@ public final class CompiledStore {
                 }
             }
             if ("qwen35_te".equals(role) || "moss_aio".equals(role)) {
+                JSONObject prev = srcs.optJSONObject("te");
+                boolean same = sameSourceLocked(prev, uriStr, rawFile, displayName, sizeBytes);
                 JSONObject te = new JSONObject();
                 te.put("uri", uriStr);
                 te.put("raw_file", rawFile);
@@ -963,11 +1169,13 @@ public final class CompiledStore {
                 te.put("has_cr_override", hasCrOverride);
                 te.put("force_cr", forceCr);
                 te.put("cr_gs_override", crGs);
-                te.put("compiled_quant", "");
-                te.put("compiled_error", "");
+                te.put("compiled_quant", same ? prev.optString("compiled_quant", "") : "");
+                te.put("compiled_error", same ? prev.optString("compiled_error", "") : "");
                 srcs.put("te", te);
             }
             if ("flux2_vae".equals(role) || "moss_aio".equals(role)) {
+                JSONObject prev = srcs.optJSONObject("vae");
+                boolean same = sameSourceLocked(prev, uriStr, rawFile, displayName, sizeBytes);
                 JSONObject vae = new JSONObject();
                 vae.put("uri", uriStr);
                 vae.put("raw_file", rawFile);
@@ -975,8 +1183,8 @@ public final class CompiledStore {
                 vae.put("size_bytes", sizeBytes);
                 vae.put("vae_prefix", info.optString("vae_prefix", ""));
                 vae.put("quant_format", info.optString("quant_format", ""));
-                vae.put("compiled_ok", false);
-                vae.put("compiled_error", "");
+                vae.put("compiled_ok", same && prev.optBoolean("compiled_ok", false));
+                vae.put("compiled_error", same ? prev.optString("compiled_error", "") : "");
                 srcs.put("vae", vae);
             }
             saveStateLocked();
@@ -1032,13 +1240,22 @@ public final class CompiledStore {
             found.put("id", id);
             ckpts.put(found);
         }
+        JSONObject prevTiers = found.optJSONObject("compiled_tiers");
+        String prevQuant = found.optString("compiled_quant", "");
+        String prevTier = found.optString("compiled_tier", "");
+        String prevError = found.optString("compiled_error", "");
+        boolean same = sameSourceLocked(found, uriStr, rawFile, displayName, sizeBytes);
         String label = displayName.replace(".safetensors", "").replace("_", " ");
         if (label.length() > 28) {
             label = label.substring(0, 28);
         }
         found.put("label", label);
-        found.put("uri", uriStr);
-        found.put("raw_file", rawFile);
+        if (!uriStr.isEmpty()) {
+            found.put("uri", uriStr);
+        }
+        if (!rawFile.isEmpty()) {
+            found.put("raw_file", rawFile);
+        }
         found.put("display_name", displayName);
         found.put("size_bytes", sizeBytes);
         found.put("prefix", info.optString("prefix", ""));
@@ -1050,10 +1267,33 @@ public final class CompiledStore {
         found.put("force_cr", forceCr);
         found.put("cr_gs_override", crGs);
         found.put("is_aio", info.optBoolean("is_aio", false));
-        found.put("compiled_quant", "");
-        found.put("compiled_tier", "");
-        found.put("compiled_error", "");
+        JSONObject tiers = prevTiers != null ? prevTiers : new JSONObject();
+        if (prevTiers == null && !prevQuant.isEmpty() && !prevTier.isEmpty()) {
+            tiers.put(normalizeQuant(prevQuant), normalizeTier(prevTier));
+        }
+        found.put("compiled_tiers", tiers);
+        found.put("compiled_quant", prevQuant);
+        found.put("compiled_tier", prevTier);
+        found.put("compiled_error", same ? prevError : "");
         return found;
+    }
+
+    private static boolean sameSourceLocked(JSONObject prev, String uriStr, String rawFile, String displayName, long sizeBytes) {
+        if (prev == null) {
+            return false;
+        }
+        if (sizeBytes != prev.optLong("size_bytes", -1L)) {
+            return false;
+        }
+        if (!displayName.equals(prev.optString("display_name", ""))) {
+            return false;
+        }
+        String prevUri = prev.optString("uri", "");
+        String prevRaw = prev.optString("raw_file", "");
+        if (!uriStr.isEmpty() && uriStr.equals(prevUri)) {
+            return true;
+        }
+        return !rawFile.isEmpty() && rawFile.equals(prevRaw);
     }
 
     public synchronized boolean deleteCheckpoint(String id) {
@@ -1196,6 +1436,10 @@ public final class CompiledStore {
     }
 
     public void compileMissingOrDirty(String quant, String tier, ProgressCb cb, AtomicBoolean cancel) throws Exception {
+        compileMissingOrDirty(quant, tier, cb, cancel, true);
+    }
+
+    public void compileMissingOrDirty(String quant, String tier, ProgressCb cb, AtomicBoolean cancel, boolean requireReady) throws Exception {
         final String q = normalizeQuant(quant);
         final String t = normalizeTier(tier);
         JSONObject vaeSrc;
@@ -1216,6 +1460,9 @@ public final class CompiledStore {
                     dirtyCkpts.add(new JSONObject(c.toString()));
                 }
             }
+            if (requireReady) {
+                requireSourcesLocked(q);
+            }
         }
         long needBytes = (needVae ? 80L : 0L) + (needTe ? 4700L : 0L) + (dirtyCkpts.size() * 3400L);
         needBytes *= 1024L * 1024L;
@@ -1228,6 +1475,11 @@ public final class CompiledStore {
 
         int totalSteps = (needVae ? 2 : 0) + (needTe ? 9 : 0) + (dirtyCkpts.size() * 7);
         if (totalSteps == 0) {
+            if (requireReady) {
+                synchronized (this) {
+                    requireReadyLocked(q);
+                }
+            }
             if (cb != null) {
                 cb.onProgress("compile", "done", 100, "所有已导入组件均已预编译就绪", 0L);
             }
@@ -1268,7 +1520,6 @@ public final class CompiledStore {
                     v.put("compiled_error", "");
                     saveStateLocked();
                 }
-                maybeCleanupRaw("vae", vaeSrc.optString("raw_file", ""));
             } catch (Exception e) {
                 synchronized (this) {
                     JSONObject v = state.getJSONObject("sources").optJSONObject("vae");
@@ -1326,7 +1577,6 @@ public final class CompiledStore {
                     te.put("compiled_error", "");
                     saveStateLocked();
                 }
-                maybeCleanupRaw("te", teSrc.optString("raw_file", ""));
             } catch (Exception e) {
                 synchronized (this) {
                     JSONObject te = state.getJSONObject("sources").optJSONObject("te");
@@ -1397,6 +1647,12 @@ public final class CompiledStore {
                 synchronized (this) {
                     JSONObject live = findCheckpointLocked(ckptId);
                     if (live != null) {
+                        JSONObject tiers = live.optJSONObject("compiled_tiers");
+                        if (tiers == null) {
+                            tiers = new JSONObject();
+                        }
+                        tiers.put(q, t);
+                        live.put("compiled_tiers", tiers);
                         live.put("compiled_quant", q);
                         live.put("compiled_tier", t);
                         live.put("compiled_error", "");
@@ -1404,7 +1660,6 @@ public final class CompiledStore {
                         saveStateLocked();
                     }
                 }
-                maybeCleanupRaw(ckptId, ckpt.optString("raw_file", ""));
             } catch (Exception e) {
                 synchronized (this) {
                     JSONObject live = findCheckpointLocked(ckptId);
@@ -1419,42 +1674,13 @@ public final class CompiledStore {
                 throw e;
             }
         }
+        if (requireReady) {
+            synchronized (this) {
+                requireReadyLocked(q);
+            }
+        }
         if (cb != null) {
             cb.onProgress("compile", "done", 100, "本地预编译完成，可以开始出图", 0L);
-        }
-    }
-
-    private synchronized void maybeCleanupRaw(String owner, String rf) {
-        if (!state.optBoolean("delete_raw_after_compile", true) || rf == null || rf.isEmpty()) {
-            return;
-        }
-        try {
-            JSONObject srcs = state.getJSONObject("sources");
-            String q = currentQuant();
-            if (!isVaeCompiledLocked()) {
-                JSONObject vae = srcs.optJSONObject("vae");
-                if (vae != null && rf.equals(vae.optString("raw_file"))) {
-                    return;
-                }
-            }
-            if (!isTeCompiledLocked(q)) {
-                JSONObject te = srcs.optJSONObject("te");
-                if (te != null && rf.equals(te.optString("raw_file"))) {
-                    return;
-                }
-            }
-            JSONArray ckpts = getCheckpointsLocked();
-            for (int i = 0; i < ckpts.length(); i++) {
-                JSONObject c = ckpts.optJSONObject(i);
-                if (c != null && rf.equals(c.optString("raw_file")) && !isDitCompiledLocked(c, q)) {
-                    return;
-                }
-            }
-            File f = new File(rawDir, safeName(rf));
-            if (f.isFile()) {
-                f.delete();
-            }
-        } catch (Exception ignored) {
         }
     }
 
@@ -1468,9 +1694,12 @@ public final class CompiledStore {
                 throw new IOException("未找到指定的底座模型");
             }
             if (!isDitCompiledLocked(ckpt, q)) {
-                throw new IOException("当前底座模型尚未针对 " + q + " 内核完成本地预编译");
+                throw new IOException("当前底座模型尚未针对 " + q + " 内核完成本地预编译，请先在「模型准备」里预编译该内核");
             }
-            srcTier = normalizeTier(ckpt.optString("compiled_tier", "512"));
+            srcTier = ditTierLocked(ckpt, q);
+            if (srcTier.isEmpty()) {
+                throw new IOException("无法确认 " + q + " 内核已编译分片的分辨率档位，请重新预编译该内核");
+            }
             if (dstTier.equals(srcTier)) {
                 return;
             }
@@ -1504,7 +1733,15 @@ public final class CompiledStore {
         synchronized (this) {
             JSONObject live = findCheckpointLocked(ckptId);
             if (live != null) {
-                live.put("compiled_tier", dstTier);
+                JSONObject tiers = live.optJSONObject("compiled_tiers");
+                if (tiers == null) {
+                    tiers = new JSONObject();
+                }
+                tiers.put(q, dstTier);
+                live.put("compiled_tiers", tiers);
+                if (q.equals(normalizeQuant(live.optString("compiled_quant", "")))) {
+                    live.put("compiled_tier", dstTier);
+                }
                 saveStateLocked();
             }
         }
@@ -1536,12 +1773,17 @@ public final class CompiledStore {
     }
 
     public void downloadMissingOfficial(ProgressCb cb, AtomicBoolean cancel) throws Exception {
+        downloadMissingOfficial(currentQuant(), currentTier(), cb, cancel);
+    }
+
+    public void downloadMissingOfficial(String quant, String tier, ProgressCb cb, AtomicBoolean cancel) throws Exception {
+        final String q = normalizeQuant(quant);
+        final String t = normalizeTier(tier);
         List<OfficialEntry> queue = new ArrayList<OfficialEntry>();
         long totalBytes = 0L;
         synchronized (this) {
-            String q = currentQuant();
             for (OfficialEntry e : officialEntries) {
-                if (isRoleReady(e.role, q) || isRoleBound(e.role)) {
+                if (isRoleReady(e.role, q) || isRoleBound(e.role, q)) {
                     continue;
                 }
                 queue.add(e);
@@ -1549,7 +1791,7 @@ public final class CompiledStore {
             }
         }
         if (queue.isEmpty()) {
-            compileMissingOrDirty(currentQuant(), currentTier(), cb, cancel);
+            compileMissingOrDirty(q, t, cb, cancel, true);
             return;
         }
         NativeCompiler.nativeResetCancel();
@@ -1660,12 +1902,26 @@ public final class CompiledStore {
                 if (!info.optBoolean("ok", false)) {
                     throw new IOException(info.optString("error", "模型校验失败"));
                 }
-                registerInspectedSource("", dst.getName(), e.file, dst.length(), info, false, false, 0);
-                compileMissingOrDirty(currentQuant(), currentTier(), cb, cancel);
+                String role = info.optString("role", "unsupported");
+                if (!e.role.equals(role) && !"moss_aio".equals(role)) {
+                    throw new IOException("下载的 " + e.file + " 未被识别为 " + e.label + "（识别结果：" + role + "）");
+                }
+                boolean risk = info.optBoolean("unmarked_convrot_risk", false);
+                boolean forceCr = risk && e.file.toLowerCase(Locale.US).contains("convrot");
+                JSONObject reg = registerInspectedSource("", dst.getName(), e.file, dst.length(), info, risk, forceCr, 256);
+                if (!reg.optBoolean("ok", false)) {
+                    throw new IOException(reg.optString("error", "模型登记失败"));
+                }
+                synchronized (this) {
+                    if (!isRoleBound(e.role, q)) {
+                        throw new IOException("下载的 " + e.file + " 未能登记为 " + e.label);
+                    }
+                }
+                compileMissingOrDirty(q, t, cb, cancel, false);
             }
             doneGlobal += e.sizeBytes > 0 ? e.sizeBytes : dst.length();
         }
-        compileMissingOrDirty(currentQuant(), currentTier(), cb, cancel);
+        compileMissingOrDirty(q, t, cb, cancel, true);
     }
 
     private static NativeCompiler.ProgressListener makeStepListener(
