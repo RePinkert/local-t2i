@@ -188,8 +188,8 @@ def test_vk_security_and_redlines():
     assert "x-at2i-token" in server.lower()
     assert "ACTION_OPEN_DOCUMENT_TREE" in activity
     assert "EXTRA_ALLOW_MULTIPLE" in activity
-    assert "android:versionName=\"0.5.2\"" in manifest
-    assert "android:versionCode=\"5\"" in manifest
+    assert "android:versionName=\"0.5.3\"" in manifest
+    assert "android:versionCode=\"6\"" in manifest
     assert "com.at2i.nodevk.MainActivity" in manifest
     assert "com.at2i.nodevk.NodeService" in manifest
     assert "android:extractNativeLibs=\"true\"" in manifest
@@ -492,3 +492,13 @@ def test_vk_signing_keystore_is_pinned_across_builds():
     assert ks.is_file() and ks.stat().st_size > 0
     script = (ROOT / "research" / "executorch" / "build_t2i_apk.py").read_text(encoding="utf-8")
     assert "at2i-vk-debug.keystore" in script
+
+
+def test_vk_ui_does_not_overflow_at_phone_width():
+    text = _ui()
+    assert "@media (max-width: 520px)" in text
+    assert "flex-wrap: wrap" in text
+    block = text[text.index(".meter-meta {"):text.index("}", text.index(".meter-meta {"))]
+    assert "flex-wrap: wrap" in block
+    block = text[text.index(".where {"):text.index("}", text.index(".where {"))]
+    assert "min-width: 0" in block

@@ -349,7 +349,7 @@ public class NodeServer {
             o.put("ok", true);
             o.put("ctx", "app");
             o.put("package", "com.at2i.node.vk");
-            o.put("version", "0.5.2");
+            o.put("version", "0.5.3");
             o.put("backend", "vulkan");
             o.put("cpu_allowed", CPU_ALLOWED);
             o.put("ready", store.isReady());

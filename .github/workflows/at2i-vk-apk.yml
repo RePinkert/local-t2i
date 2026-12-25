@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: Publish prerelease at2i-vk-v0.5.2
+        description: Publish prerelease at2i-vk-v0.5.3
         required: false
         default: "false"
         type: string
@@ -56,23 +56,23 @@ jobs:
           python3 research/executorch/build_t2i_apk.py
           /opt/android-sdk/build-tools/35.0.0/apksigner verify --verbose artifacts/at2i-vk.apk | head -n 12
           /opt/android-sdk/build-tools/35.0.0/zipalign -c -P 16 4 artifacts/at2i-vk.apk
-          cp artifacts/at2i-vk.apk artifacts/at2i-vk-v0.5.2.apk
-          sha256sum artifacts/at2i-vk-v0.5.2.apk > artifacts/at2i-vk-v0.5.2.sha256
+          cp artifacts/at2i-vk.apk artifacts/at2i-vk-v0.5.3.apk
+          sha256sum artifacts/at2i-vk-v0.5.3.apk > artifacts/at2i-vk-v0.5.3.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: at2i-vk-v0.5.2
+          name: at2i-vk-v0.5.3
           path: |
-            artifacts/at2i-vk-v0.5.2.apk
-            artifacts/at2i-vk-v0.5.2.sha256
+            artifacts/at2i-vk-v0.5.3.apk
+            artifacts/at2i-vk-v0.5.3.sha256
       - name: Publish prerelease
         if: inputs.publish_release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete at2i-vk-v0.5.2 --yes 2>/dev/null || true
-          gh release create at2i-vk-v0.5.2 \
+          gh release delete at2i-vk-v0.5.3 --yes 2>/dev/null || true
+          gh release create at2i-vk-v0.5.3 \
             --target "${{ github.sha }}" \
             --prerelease \
-            --title "at2i-vk v0.5.2 (SoC auto kernel switch + stale cache cleanup)" \
-            --notes "at2i-vk v0.5.2: on a Dimensity device the W4A8 kernel is now selected automatically (a manual chip choice is remembered), a kernel that has sources but no artifacts is compiled in the background on startup or after a switch, stale artifacts of the other kernel are cleaned after a successful compile, and a stable debug signing key keeps future upgrades installable without uninstalling. Android 0.5.2 / versionCode 5." \
-            artifacts/at2i-vk-v0.5.2.apk artifacts/at2i-vk-v0.5.2.sha256
+            --title "at2i-vk v0.5.3 (fix phone-width layout overflow)" \
+            --notes "at2i-vk v0.5.3 fixes the phone-width layout overflow: the fourth model tab with its status badge pushed the header wider than the screen, clipping the right edge of the page (progress text, hints, chips). Narrow screens now wrap the header, tighten tab padding, and let the meter meta wrap. Android 0.5.3 / versionCode 6." \
+            artifacts/at2i-vk-v0.5.3.apk artifacts/at2i-vk-v0.5.3.sha256
