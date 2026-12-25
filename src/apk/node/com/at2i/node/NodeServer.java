@@ -4,7 +4,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
 import android.os.PowerManager;
-import android.os.Process;
 import android.util.Base64;
 import android.util.Log;
 
@@ -133,7 +132,7 @@ public class NodeServer {
             JSONObject o = new JSONObject();
             o.put("port", port);
             o.put("token", sessionToken);
-            o.put("pid", Process.myPid());
+            o.put("pid", android.os.Process.myPid());
             o.put("version", "3.1.0");
             o.put("package", "com.at2i.node");
             o.put("engine", store.effectiveEngine());
