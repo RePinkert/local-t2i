@@ -188,8 +188,8 @@ def test_vk_security_and_redlines():
     assert "x-at2i-token" in server.lower()
     assert "ACTION_OPEN_DOCUMENT_TREE" in activity
     assert "EXTRA_ALLOW_MULTIPLE" in activity
-    assert "android:versionName=\"0.5.4\"" in manifest
-    assert "android:versionCode=\"7\"" in manifest
+    assert "android:versionName=\"0.5.5\"" in manifest
+    assert "android:versionCode=\"8\"" in manifest
     assert "com.at2i.nodevk.MainActivity" in manifest
     assert "com.at2i.nodevk.NodeService" in manifest
     assert "android:extractNativeLibs=\"true\"" in manifest
@@ -514,3 +514,12 @@ def test_vk_compile_entries_share_busy_state_and_show_running_progress():
     server = (SRC / "NodeServer.java").read_text(encoding="utf-8")
     assert "public synchronized void adoptQuant(" in store
     assert "store.adoptQuant(body.optString" in server
+
+
+def test_vk_mobile_studio_does_not_shrink_the_preview_and_busy_shows_progress():
+    text = _ui()
+    assert "@media (max-width: 759px)" in text
+    assert "flex: 0 0 auto" in text
+    assert "flex-shrink: 0" in text
+    assert "const show = prepareBusy || (!state.ready && !prepCollapsed);" in text
+    assert "requestAnimationFrame(fitPreviewFrame);" in text
