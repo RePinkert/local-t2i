@@ -177,8 +177,10 @@ def build_apk():
     run([BUILD_TOOLS / "zipalign", "-P", "16", "-f", "4", unsigned_apk, aligned_apk])
 
     ks_dir = ROOT / "artifacts" / "keystore"
-    ks_dir.mkdir(parents=True, exist_ok=True)
-    ks_path = ks_dir / "debug.keystore"
+    ks_path = APP_SRC / "at2i-vk-debug.keystore"
+    if not ks_path.exists():
+        ks_dir.mkdir(parents=True, exist_ok=True)
+        ks_path = ks_dir / "debug.keystore"
     if not ks_path.exists():
         run([
             "keytool", "-genkeypair", "-v",
