@@ -5,6 +5,7 @@ import com.at2i.node.PictureCheck;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.os.Build;
+import android.os.PerformanceHintManager;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -23,8 +24,11 @@ import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class VkPipeline {
@@ -112,11 +116,33 @@ public final class VkPipeline {
         }
     }
 
+    private static final class TeCacheEntry {
+        final float[] posEmb;
+        final int posValid;
+        final float[] negEmb;
+        final int negValid;
+
+        TeCacheEntry(float[] posEmb, int posValid, float[] negEmb, int negValid) {
+            this.posEmb = posEmb;
+            this.posValid = posValid;
+            this.negEmb = negEmb;
+            this.negValid = negValid;
+        }
+    }
+
+    private static final int MAX_TE_CACHE = 2;
+
     private final CompiledStore store;
     private final Context context;
     private ByteLevelBpe cachedTokenizer;
     private File cachedTokenizerFile;
     private long cachedTokenizerLen = -1L;
+    private final LinkedHashMap<String, TeCacheEntry> teCache = new LinkedHashMap<String, TeCacheEntry>(4, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, TeCacheEntry> eldest) {
+            return size() > MAX_TE_CACHE;
+        }
+    };
 
     public VkPipeline(CompiledStore store) {
         this(store, null);
@@ -131,6 +157,54 @@ public final class VkPipeline {
         cachedTokenizer = null;
         cachedTokenizerFile = null;
         cachedTokenizerLen = -1L;
+    }
+
+    public synchronized void clearTeCache() {
+        teCache.clear();
+    }
+
+    private synchronized TeCacheEntry getTeCache(String key) {
+        return teCache.get(key);
+    }
+
+    private synchronized void putTeCache(String key, TeCacheEntry entry) {
+        teCache.put(key, entry);
+    }
+
+    private Object openAdpfSession() {
+        if (context == null || Build.VERSION.SDK_INT < 31) {
+            return null;
+        }
+        try {
+            PerformanceHintManager mgr = (PerformanceHintManager) context.getSystemService(Context.PERFORMANCE_HINT_SERVICE);
+            if (mgr == null) {
+                return null;
+            }
+            int tid = android.os.Process.myTid();
+            return mgr.createHintSession(new int[]{tid}, 16000000L);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private void reportAdpf(Object sessionObj, long actualNanos) {
+        if (sessionObj == null || Build.VERSION.SDK_INT < 31 || actualNanos <= 0L) {
+            return;
+        }
+        try {
+            ((PerformanceHintManager.Session) sessionObj).reportActualWorkDuration(actualNanos);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void closeAdpfSession(Object sessionObj) {
+        if (sessionObj == null || Build.VERSION.SDK_INT < 31) {
+            return;
+        }
+        try {
+            ((PerformanceHintManager.Session) sessionObj).close();
+        } catch (Throwable ignored) {
+        }
     }
 
     private synchronized ByteLevelBpe getTokenizer(File tokFile) throws IOException {
@@ -263,10 +337,20 @@ public final class VkPipeline {
             samplerThread.setDaemon(true);
             samplerThread.start();
         }
+        final Object adpfSession = openAdpfSession();
+        int prevThreadPrio = 0;
+        boolean prioBoosted = false;
+        try {
+            prevThreadPrio = android.os.Process.getThreadPriority(android.os.Process.myTid());
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_MORE_FAVORABLE);
+            prioBoosted = true;
+        } catch (Throwable ignored) {
+        }
         try {
         emitLog(logBuf, listener, "ctx=app soc=" + soc + " model=" + Build.MODEL
                 + " ckpt=" + ckptId + " tier=" + tier + " size=" + req.width + "x" + req.height
-                + " quant=" + quant + " accel=" + req.accel + " loras=" + (req.loras != null ? req.loras.size() : 0));
+                + " quant=" + quant + " accel=" + req.accel + " loras=" + (req.loras != null ? req.loras.size() : 0)
+                + " adpf=" + (adpfSession != null));
 
         checkCancel(cancel);
         samplerPhase[0] = "repack";
@@ -306,69 +390,113 @@ public final class VkPipeline {
         }
 
         long tok0 = System.nanoTime();
-        samplerPhase[0] = "tokenize";
-        checkCancel(cancel);
-        emit(listener, "tokenize", 4, "正在分词处理提示词", 0L);
-        int[] posIds;
-        int[] negIds = null;
-        try {
-            ByteLevelBpe bpe = getTokenizer(store.tokenizerFile());
-            posIds = bpe.encode(ByteLevelBpe.formatMossPrompt(req.prompt));
-            if (needNeg) {
-                negIds = bpe.encode(ByteLevelBpe.formatMossPrompt(req.negativePrompt));
-            }
-        } finally {
-            releaseTokenizer();
-            System.gc();
-        }
-        long tokMs = Math.round((System.nanoTime() - tok0) / 1e6);
-        int posValid = Math.min(posIds.length, TEXT_LEN);
-        int negValid = needNeg ? Math.min(negIds.length, TEXT_LEN) : 0;
-        emitLog(logBuf, listener, "tokens pos=" + posIds.length + " (used " + posValid + ")"
-                + (needNeg ? (" neg=" + negIds.length + " (used " + negValid + ")") : ""));
-
-        long te0 = System.nanoTime();
-        samplerPhase[0] = "text_encoder";
-        emit(listener, "text_encoder", 6, "正在编码提示词 (Vulkan)", 0L);
-        long emb0 = System.nanoTime();
-        File embedFile = store.teEmbedFile(quant);
-        float[] posEmb = HadConvRot.lookupEmbedRows(embedFile, posIds, TEXT_LEN, TE_HIDDEN, 0);
-        float[] negEmb = needNeg ? HadConvRot.lookupEmbedRows(embedFile, negIds, TEXT_LEN, TE_HIDDEN, 0) : null;
-        long embMs = Math.round((System.nanoTime() - emb0) / 1e6);
-
+        long tokMs = 0L;
+        long embMs = 0L;
+        long teMs = 0L;
+        int posValid;
+        int negValid;
+        float[] posEmb;
+        float[] negEmb;
         JSONArray teChunksTrace = new JSONArray();
-        for (int i = 0; i < 8; i++) {
+        String teKey = CompiledStore.teQuantFor(quant) + "\0" + (needNeg ? "1" : "0") + "\0"
+                + (req.prompt == null ? "" : req.prompt) + "\0"
+                + (req.negativePrompt == null ? "" : req.negativePrompt);
+        TeCacheEntry teHit = getTeCache(teKey);
+        final boolean teCacheHit = teHit != null;
+        if (teCacheHit) {
+            posEmb = teHit.posEmb;
+            posValid = teHit.posValid;
+            negEmb = teHit.negEmb;
+            negValid = teHit.negValid;
+            emit(listener, "text_encoder", 26, "命中提示词编码缓存", 0L);
+            emitLog(logBuf, listener, "TE cache hit posValid=" + posValid + (needNeg ? (" negValid=" + negValid) : ""));
+        } else {
+            samplerPhase[0] = "tokenize";
             checkCancel(cancel);
-            File chunkFile = store.teChunkFile(quant, i);
-            int pct = 8 + (int) ((i * 18.0) / 8.0);
-            emit(listener, "text_encoder", pct, "文本编码分片 " + (i + 1) + "/8", 0L);
-            long tl0 = System.nanoTime();
-            Module mod = loadVulkanModule(chunkFile, "qwen35_c" + i, i == 0 ? logBuf : null);
-            long tLoadMs = Math.round((System.nanoTime() - tl0) / 1e6);
-            long tf0 = System.nanoTime();
+            emit(listener, "tokenize", 4, "正在分词处理提示词", 0L);
+            int[] posIds;
+            int[] negIds = null;
             try {
-                posEmb = runSingleTensor(mod, posEmb, new long[]{1, TEXT_LEN, TE_HIDDEN});
+                ByteLevelBpe bpe = getTokenizer(store.tokenizerFile());
+                posIds = bpe.encode(ByteLevelBpe.formatMossPrompt(req.prompt));
                 if (needNeg) {
-                    negEmb = runSingleTensor(mod, negEmb, new long[]{1, TEXT_LEN, TE_HIDDEN});
-                }
-                if (i == 0) {
-                    appendModuleLogs(logBuf, "qwen35_c0", mod);
+                    negIds = bpe.encode(ByteLevelBpe.formatMossPrompt(req.negativePrompt));
                 }
             } finally {
-                long tfMs = Math.round((System.nanoTime() - tf0) / 1e6);
-                long td0 = System.nanoTime();
-                safeDestroy(mod);
-                long tdMs = Math.round((System.nanoTime() - td0) / 1e6);
-                JSONObject tc = new JSONObject();
-                tc.put("idx", i);
-                tc.put("load_ms", tLoadMs);
-                tc.put("forward_ms", tfMs);
-                tc.put("destroy_ms", tdMs);
-                teChunksTrace.put(tc);
+                releaseTokenizer();
+                System.gc();
             }
+            tokMs = Math.round((System.nanoTime() - tok0) / 1e6);
+            posValid = Math.min(posIds.length, TEXT_LEN);
+            negValid = needNeg ? Math.min(negIds.length, TEXT_LEN) : 0;
+            emitLog(logBuf, listener, "tokens pos=" + posIds.length + " (used " + posValid + ")"
+                    + (needNeg ? (" neg=" + negIds.length + " (used " + negValid + ")") : ""));
+
+            long te0 = System.nanoTime();
+            samplerPhase[0] = "text_encoder";
+            emit(listener, "text_encoder", 6, "正在编码提示词 (Vulkan)", 0L);
+            long emb0 = System.nanoTime();
+            File embedFile = store.teEmbedFile(quant);
+            posEmb = HadConvRot.lookupEmbedRows(embedFile, posIds, TEXT_LEN, TE_HIDDEN, 0);
+            negEmb = needNeg ? HadConvRot.lookupEmbedRows(embedFile, negIds, TEXT_LEN, TE_HIDDEN, 0) : null;
+            embMs = Math.round((System.nanoTime() - emb0) / 1e6);
+
+            long[] teShape = new long[]{1, TEXT_LEN, TE_HIDDEN};
+            int[] dim3Te = defaultDimOrder(3);
+            FloatBuffer tePosBuf = Tensor.allocateFloatBuffer(TEXT_LEN * TE_HIDDEN);
+            tePosBuf.put(posEmb);
+            tePosBuf.rewind();
+            FloatBuffer teNegBuf = needNeg ? Tensor.allocateFloatBuffer(TEXT_LEN * TE_HIDDEN) : null;
+            if (needNeg) {
+                teNegBuf.put(negEmb);
+                teNegBuf.rewind();
+            }
+            EValue posEv = EValue.from(Tensor.fromBlob(tePosBuf, teShape, dim3Te));
+            EValue negEv = needNeg ? EValue.from(Tensor.fromBlob(teNegBuf, teShape, dim3Te)) : null;
+            for (int i = 0; i < 8; i++) {
+                checkCancel(cancel);
+                File chunkFile = store.teChunkFile(quant, i);
+                int pct = 8 + (int) ((i * 18.0) / 8.0);
+                emit(listener, "text_encoder", pct, "文本编码分片 " + (i + 1) + "/8", 0L);
+                long tl0 = System.nanoTime();
+                Module mod = loadVulkanModule(chunkFile, "qwen35_c" + i, i == 0 ? logBuf : null);
+                long tLoadMs = Math.round((System.nanoTime() - tl0) / 1e6);
+                long tf0 = System.nanoTime();
+                try {
+                    EValue[] pOut = mod.forward(posEv);
+                    copyTensorToFloatBuffer(pOut[0].toTensor(), tePosBuf);
+                    if (needNeg) {
+                        EValue[] nOut = mod.forward(negEv);
+                        copyTensorToFloatBuffer(nOut[0].toTensor(), teNegBuf);
+                    }
+                    if (i == 0) {
+                        appendModuleLogs(logBuf, "qwen35_c0", mod);
+                    }
+                } finally {
+                    long tfNanos = System.nanoTime() - tf0;
+                    reportAdpf(adpfSession, tfNanos);
+                    long tfMs = Math.round(tfNanos / 1e6);
+                    long td0 = System.nanoTime();
+                    safeDestroy(mod);
+                    long tdMs = Math.round((System.nanoTime() - td0) / 1e6);
+                    JSONObject tc = new JSONObject();
+                    tc.put("idx", i);
+                    tc.put("load_ms", tLoadMs);
+                    tc.put("forward_ms", tfMs);
+                    tc.put("destroy_ms", tdMs);
+                    teChunksTrace.put(tc);
+                }
+            }
+            tePosBuf.rewind();
+            tePosBuf.get(posEmb);
+            if (needNeg) {
+                teNegBuf.rewind();
+                teNegBuf.get(negEmb);
+            }
+            putTeCache(teKey, new TeCacheEntry(posEmb, posValid, negEmb, negValid));
+            teMs = Math.round((System.nanoTime() - te0) / 1e6);
+            emitLog(logBuf, listener, "TE done in " + teMs + " ms, memAvailKb=" + readProcKb("/proc/meminfo", "MemAvailable:"));
         }
-        long teMs = Math.round((System.nanoTime() - te0) / 1e6);
-        emitLog(logBuf, listener, "TE done in " + teMs + " ms, memAvailKb=" + readProcKb("/proc/meminfo", "MemAvailable:"));
 
         long dit0 = System.nanoTime();
         MossScheduler.Schedule sched = MossScheduler.build(steps, NUM_TRAIN_TIMESTEPS, SHIFT, TRAINING_SHIFT);
@@ -389,11 +517,43 @@ public final class VkPipeline {
         for (int i = 0; i < 5; i++) {
             ditTotalBytes += store.ditChunkFile(ckptId, quant, i).length();
         }
+        long estResidentMb = 4900L + ((long) sCap * 1150L) / 1000L;
+        long availMbBeforeDit = availKbBeforeDit > 0 ? (availKbBeforeDit / 1024L) : -1L;
         boolean keepResident = req.keepDitResident
-                && (availKbBeforeDit <= 0 || availKbBeforeDit * 1024L > ditTotalBytes + 1500L * 1024L * 1024L);
+                && sCap <= 1280
+                && (availMbBeforeDit <= 0 || availMbBeforeDit > estResidentMb + 1200L);
         emitLog(logBuf, listener, "DiT mode=" + (keepResident ? "resident" : "stream")
-                + " ditBytes=" + ditTotalBytes + " memAvailKb=" + availKbBeforeDit
+                + " ditBytes=" + ditTotalBytes + " estResMb=" + estResidentMb
+                + " memAvailKb=" + availKbBeforeDit
                 + " steps=" + numSteps + " sCap=" + sCap);
+
+        EValue ropeEval = EValue.from(makeFloatTensor(paddedRope, new long[]{1, sCap, HEAD_DIM}));
+        EValue txtRopeEval = EValue.from(makeFloatTensor(txtRope, new long[]{1, TEXT_LEN, HEAD_DIM}));
+        EValue posEmbEval = EValue.from(makeFloatTensor(posEmb, new long[]{1, TEXT_LEN, TE_HIDDEN}));
+        EValue negEmbEval = needNeg ? EValue.from(makeFloatTensor(negEmb, new long[]{1, TEXT_LEN, TE_HIDDEN})) : null;
+        EValue posMaskEval = EValue.from(makeBoolTensor(posMask, new long[]{1, 1, 1, sCap}));
+        EValue posTxtMaskEval = EValue.from(makeBoolTensor(posTxtMask, new long[]{1, 1, 1, TEXT_LEN}));
+        EValue negMaskEval = needNeg ? EValue.from(makeBoolTensor(negMask, new long[]{1, 1, 1, sCap})) : null;
+        EValue negTxtMaskEval = needNeg ? EValue.from(makeBoolTensor(negTxtMask, new long[]{1, 1, 1, TEXT_LEN})) : null;
+        FloatBuffer xBufC = Tensor.allocateFloatBuffer(sCap * DIM);
+        FloatBuffer xBufU = needNeg ? Tensor.allocateFloatBuffer(sCap * DIM) : null;
+        FloatBuffer modBufC = Tensor.allocateFloatBuffer(6 * DIM);
+        FloatBuffer hmodBufC = Tensor.allocateFloatBuffer(2 * DIM);
+        FloatBuffer modBufU = needNeg ? Tensor.allocateFloatBuffer(6 * DIM) : null;
+        FloatBuffer hmodBufU = needNeg ? Tensor.allocateFloatBuffer(2 * DIM) : null;
+        FloatBuffer videoBuf = Tensor.allocateFloatBuffer(hw * DIM);
+        long[] seqShape = new long[]{1, sCap, DIM};
+        long[] vidShape = new long[]{1, hw, DIM};
+        long[] modShape = new long[]{1, 6, DIM};
+        long[] hmodShape = new long[]{1, 2, DIM};
+        int[] dim3 = defaultDimOrder(3);
+        EValue xEvalC = EValue.from(Tensor.fromBlob(xBufC, seqShape, dim3));
+        EValue xEvalU = needNeg ? EValue.from(Tensor.fromBlob(xBufU, seqShape, dim3)) : null;
+        EValue modEvalC = EValue.from(Tensor.fromBlob(modBufC, modShape, dim3));
+        EValue hmodEvalC = EValue.from(Tensor.fromBlob(hmodBufC, hmodShape, dim3));
+        EValue modEvalU = needNeg ? EValue.from(Tensor.fromBlob(modBufU, modShape, dim3)) : null;
+        EValue hmodEvalU = needNeg ? EValue.from(Tensor.fromBlob(hmodBufU, hmodShape, dim3)) : null;
+        EValue videoEval = EValue.from(Tensor.fromBlob(videoBuf, vidShape, dim3));
 
         Module stemMod = null;
         Module headMod = null;
@@ -448,26 +608,22 @@ public final class VkPipeline {
                 emit(listener, "denoise", pct, "去噪步 " + (si + 1) + "/" + numSteps + (stepCfg ? " (CFG)" : " (单路)"), etaSec);
                 float tVal = sched.timesteps[si];
                 DitPassStats condStats = new DitPassStats();
-                float[] predC = runDitOnce(ckptId, quant, useLoraOverlay, stemMod, chunkMods, headMod, keepResident,
-                        latents, hLat, wLat, sCap, tVal, posEmb, paddedRope, txtRope, posMask, posTxtMask, false, cancel, logBuf, si == 0, condStats);
+                DitPassStats uncondStats = stepCfg ? new DitPassStats() : null;
+                float[] pred = runDitStep(
+                        ckptId, quant, useLoraOverlay, stemMod, chunkMods, headMod, keepResident,
+                        latents, hLat, wLat, sCap, tVal, stepCfg, cfg,
+                        posEmbEval, negEmbEval, ropeEval, txtRopeEval,
+                        posMaskEval, posTxtMaskEval, negMaskEval, negTxtMaskEval,
+                        xBufC, xBufU, modBufC, hmodBufC, modBufU, hmodBufU, videoBuf,
+                        xEvalC, xEvalU, modEvalC, hmodEvalC, modEvalU, hmodEvalU, videoEval,
+                        cancel, logBuf, si == 0, condStats, uncondStats, adpfSession);
                 ditLoadSumMs += condStats.loadMs;
                 ditCopySumMs += condStats.copyMs;
                 ditForwardSumMs += condStats.forwardMs;
-                DitPassStats uncondStats = null;
-                float[] pred;
-                if (stepCfg) {
-                    uncondStats = new DitPassStats();
-                    float[] predU = runDitOnce(ckptId, quant, useLoraOverlay, stemMod, chunkMods, headMod, keepResident,
-                            latents, hLat, wLat, sCap, tVal, negEmb, paddedRope, txtRope, negMask, negTxtMask, true, cancel, logBuf, si == 0, uncondStats);
+                if (uncondStats != null) {
                     ditLoadSumMs += uncondStats.loadMs;
                     ditCopySumMs += uncondStats.copyMs;
                     ditForwardSumMs += uncondStats.forwardMs;
-                    pred = new float[latSize];
-                    for (int k = 0; k < latSize; k++) {
-                        pred[k] = predU[k] + cfg * (predC[k] - predU[k]);
-                    }
-                } else {
-                    pred = predC;
                 }
                 float dt = sched.sigmas[si + 1] - sched.sigmas[si];
                 for (int k = 0; k < latSize; k++) {
@@ -597,6 +753,7 @@ public final class VkPipeline {
         phObj.put("lora_merge_ms", loraMergeMs);
         phObj.put("tokenize_ms", tokMs);
         phObj.put("embed_ms", embMs);
+        phObj.put("te_cache_hit", teCacheHit);
         phObj.put("te_chunks", teChunksTrace);
         phObj.put("dit_load_ms", ditLoadMs);
         phObj.put("dit_steps", ditStepsTrace);
@@ -638,6 +795,13 @@ public final class VkPipeline {
         res.traceJson = traceObj.toString();
         return res;
         } finally {
+            closeAdpfSession(adpfSession);
+            if (prioBoosted) {
+                try {
+                    android.os.Process.setThreadPriority(prevThreadPrio);
+                } catch (Throwable ignored) {
+                }
+            }
             samplerStop.set(true);
             if (samplerThread != null) {
                 samplerThread.interrupt();
@@ -645,7 +809,7 @@ public final class VkPipeline {
         }
     }
 
-    private float[] runDitOnce(
+    private float[] runDitStep(
             String ckptId,
             String quant,
             boolean useLoraOverlay,
@@ -658,33 +822,56 @@ public final class VkPipeline {
             int wLat,
             int sCap,
             float tVal,
-            float[] textEmb,
-            float[] paddedRope,
-            float[] txtRope,
-            byte[] mask,
-            byte[] txtMask,
-            boolean isUncond,
+            boolean stepCfg,
+            float cfg,
+            EValue posEmbEval,
+            EValue negEmbEval,
+            EValue ropeEval,
+            EValue txtRopeEval,
+            EValue posMaskEval,
+            EValue posTxtMaskEval,
+            EValue negMaskEval,
+            EValue negTxtMaskEval,
+            FloatBuffer xBufC,
+            FloatBuffer xBufU,
+            FloatBuffer modBufC,
+            FloatBuffer hmodBufC,
+            FloatBuffer modBufU,
+            FloatBuffer hmodBufU,
+            FloatBuffer videoBuf,
+            EValue xEvalC,
+            EValue xEvalU,
+            EValue modEvalC,
+            EValue hmodEvalC,
+            EValue modEvalU,
+            EValue hmodEvalU,
+            EValue videoEval,
             AtomicBoolean cancel,
             StringBuilder logBuf,
             boolean captureLogs,
-            DitPassStats stats) throws Exception {
+            DitPassStats condStats,
+            DitPassStats uncondStats,
+            Object adpfSession) throws Exception {
         int hw = hLat * wLat;
         int actualSeq = hw + TEXT_LEN;
-        float[] xStem;
-        float[] modArr;
-        float[] hmodArr;
+        int actualFloats = actualSeq * DIM;
+        int totalFloats = sCap * DIM;
+
+        EValue latEval = EValue.from(makeFloatTensor(latents, new long[]{1, LATENT_CH, hLat, wLat}));
+        EValue tEval = EValue.from(makeFloatTensor(new float[]{tVal}, new long[]{1}));
 
         Module stem = keepResident ? resStem : loadVulkanModule(store.ditStemFile(ckptId, quant), "moss_stem", captureLogs ? logBuf : null);
         try {
-            EValue[] sOut = stem.forward(
-                    EValue.from(makeFloatTensor(latents, new long[]{1, LATENT_CH, hLat, wLat})),
-                    EValue.from(makeFloatTensor(new float[]{tVal}, new long[]{1})),
-                    EValue.from(makeFloatTensor(textEmb, new long[]{1, TEXT_LEN, TE_HIDDEN})),
-                    EValue.from(makeFloatTensor(txtRope, new long[]{1, TEXT_LEN, HEAD_DIM})),
-                    EValue.from(makeBoolTensor(txtMask, new long[]{1, 1, 1, TEXT_LEN})));
-            xStem = tensorToFloatArray(sOut[0].toTensor());
-            modArr = tensorToFloatArray(sOut[1].toTensor());
-            hmodArr = tensorToFloatArray(sOut[2].toTensor());
+            EValue[] sOutC = stem.forward(latEval, tEval, posEmbEval, txtRopeEval, posTxtMaskEval);
+            fillPaddedBuffer(sOutC[0].toTensor(), xBufC, actualFloats, totalFloats);
+            copyTensorToFloatBuffer(sOutC[1].toTensor(), modBufC);
+            copyTensorToFloatBuffer(sOutC[2].toTensor(), hmodBufC);
+            if (stepCfg) {
+                EValue[] sOutU = stem.forward(latEval, tEval, negEmbEval, txtRopeEval, negTxtMaskEval);
+                fillPaddedBuffer(sOutU[0].toTensor(), xBufU, actualFloats, totalFloats);
+                copyTensorToFloatBuffer(sOutU[1].toTensor(), modBufU);
+                copyTensorToFloatBuffer(sOutU[2].toTensor(), hmodBufU);
+            }
             if (captureLogs) {
                 appendModuleLogs(logBuf, "moss_stem", stem);
             }
@@ -694,40 +881,39 @@ public final class VkPipeline {
             }
         }
 
-        float[] x = new float[sCap * DIM];
-        System.arraycopy(xStem, 0, x, 0, Math.min(xStem.length, actualSeq * DIM));
-
-        Tensor ropeTensor = makeFloatTensor(paddedRope, new long[]{1, sCap, HEAD_DIM});
-        Tensor modTensor = makeFloatTensor(modArr, new long[]{1, 6, DIM});
-        Tensor maskTensor = makeBoolTensor(mask, new long[]{1, 1, 1, sCap});
         for (int i = 0; i < 5; i++) {
             checkCancel(cancel);
-            if (isUncond && i == 2) {
-                continue;
-            }
             long cLoad0 = System.nanoTime();
             File cf = useLoraOverlay ? store.ditLoraChunkFile(ckptId, quant, i) : store.ditChunkFile(ckptId, quant, i);
             Module cm = keepResident ? resChunks.get(i) : loadVulkanModule(cf, "moss_c" + i, null);
             long cLoadMs = keepResident ? 0L : Math.round((System.nanoTime() - cLoad0) / 1e6);
-            long cCopyIn0 = System.nanoTime();
-            Tensor xTensor = makeFloatTensor(x, new long[]{1, sCap, DIM});
-            long cCopyInMs = Math.round((System.nanoTime() - cCopyIn0) / 1e6);
-            long cFwdMs = 0L;
-            long cCopyOutMs = 0L;
+            long cFwdMsC = 0L;
+            long cCopyOutMsC = 0L;
+            long cFwdMsU = 0L;
+            long cCopyOutMsU = 0L;
             long cDesMs = 0L;
+            boolean runU = stepCfg && i != 2;
             try {
                 long cFwd0 = System.nanoTime();
-                EValue[] out = cm.forward(
-                        EValue.from(xTensor),
-                        EValue.from(ropeTensor),
-                        EValue.from(modTensor),
-                        EValue.from(maskTensor));
-                cFwdMs = Math.round((System.nanoTime() - cFwd0) / 1e6);
-                long cCopyOut0 = System.nanoTime();
-                x = tensorToFloatArray(out[0].toTensor());
-                cCopyOutMs = Math.round((System.nanoTime() - cCopyOut0) / 1e6);
-                if (captureLogs && i == 0 && !isUncond) {
+                EValue[] outC = cm.forward(xEvalC, ropeEval, modEvalC, posMaskEval);
+                long cFwdNanosC = System.nanoTime() - cFwd0;
+                reportAdpf(adpfSession, cFwdNanosC);
+                cFwdMsC = Math.round(cFwdNanosC / 1e6);
+                long cOut0 = System.nanoTime();
+                copyTensorToFloatBuffer(outC[0].toTensor(), xBufC);
+                cCopyOutMsC = Math.round((System.nanoTime() - cOut0) / 1e6);
+                if (captureLogs && i == 0) {
                     appendModuleLogs(logBuf, "moss_c0", cm);
+                }
+                if (runU) {
+                    long uFwd0 = System.nanoTime();
+                    EValue[] outU = cm.forward(xEvalU, ropeEval, modEvalU, negMaskEval);
+                    long uFwdNanos = System.nanoTime() - uFwd0;
+                    reportAdpf(adpfSession, uFwdNanos);
+                    cFwdMsU = Math.round(uFwdNanos / 1e6);
+                    long uOut0 = System.nanoTime();
+                    copyTensorToFloatBuffer(outU[0].toTensor(), xBufU);
+                    cCopyOutMsU = Math.round((System.nanoTime() - uOut0) / 1e6);
                 }
             } finally {
                 if (!keepResident) {
@@ -736,32 +922,47 @@ public final class VkPipeline {
                     cDesMs = Math.round((System.nanoTime() - cDes0) / 1e6);
                 }
             }
-            if (stats != null) {
-                stats.loadMs += cLoadMs;
-                stats.copyMs += cCopyInMs + cCopyOutMs;
-                stats.forwardMs += cFwdMs;
-                stats.destroyMs += cDesMs;
+            if (condStats != null) {
+                condStats.loadMs += cLoadMs;
+                condStats.copyMs += cCopyOutMsC;
+                condStats.forwardMs += cFwdMsC;
+                condStats.destroyMs += cDesMs;
                 JSONObject cj = new JSONObject();
                 cj.put("idx", i);
                 cj.put("load_ms", cLoadMs);
-                cj.put("copy_in_ms", cCopyInMs);
-                cj.put("forward_ms", cFwdMs);
-                cj.put("copy_out_ms", cCopyOutMs);
+                cj.put("copy_in_ms", 0L);
+                cj.put("forward_ms", cFwdMsC);
+                cj.put("copy_out_ms", cCopyOutMsC);
                 cj.put("destroy_ms", cDesMs);
-                stats.chunks.put(cj);
+                condStats.chunks.put(cj);
+            }
+            if (runU && uncondStats != null) {
+                uncondStats.copyMs += cCopyOutMsU;
+                uncondStats.forwardMs += cFwdMsU;
+                JSONObject uj = new JSONObject();
+                uj.put("idx", i);
+                uj.put("load_ms", 0L);
+                uj.put("copy_in_ms", 0L);
+                uj.put("forward_ms", cFwdMsU);
+                uj.put("copy_out_ms", cCopyOutMsU);
+                uj.put("destroy_ms", 0L);
+                uncondStats.chunks.put(uj);
             }
         }
 
-        float[] videoTok = new float[hw * DIM];
-        System.arraycopy(x, 0, videoTok, 0, hw * DIM);
-        float[] predTok;
+        float[] predC;
+        float[] predU = null;
         Module head = keepResident ? resHead : loadVulkanModule(store.ditHeadFile(ckptId, quant), "moss_head", null);
         try {
-            EValue[] hOut = head.forward(
-                    EValue.from(makeFloatTensor(videoTok, new long[]{1, hw, DIM})),
-                    EValue.from(makeFloatTensor(hmodArr, new long[]{1, 2, DIM})));
-            predTok = tensorToFloatArray(hOut[0].toTensor());
-            if (captureLogs && !isUncond) {
+            copyFloatBufferPrefix(xBufC, videoBuf, hw * DIM);
+            EValue[] hOutC = head.forward(videoEval, hmodEvalC);
+            predC = tensorToFloatArray(hOutC[0].toTensor());
+            if (stepCfg) {
+                copyFloatBufferPrefix(xBufU, videoBuf, hw * DIM);
+                EValue[] hOutU = head.forward(videoEval, hmodEvalU);
+                predU = tensorToFloatArray(hOutU[0].toTensor());
+            }
+            if (captureLogs) {
                 appendModuleLogs(logBuf, "moss_head", head);
             }
         } finally {
@@ -771,13 +972,67 @@ public final class VkPipeline {
         }
 
         float[] predChw = new float[LATENT_CH * hw];
-        for (int p = 0; p < hw; p++) {
-            int srcBase = p * LATENT_CH;
-            for (int ch = 0; ch < LATENT_CH; ch++) {
-                predChw[ch * hw + p] = predTok[srcBase + ch];
+        if (stepCfg && predU != null) {
+            for (int p = 0; p < hw; p++) {
+                int srcBase = p * LATENT_CH;
+                for (int ch = 0; ch < LATENT_CH; ch++) {
+                    float uc = predU[srcBase + ch];
+                    predChw[ch * hw + p] = uc + cfg * (predC[srcBase + ch] - uc);
+                }
+            }
+        } else {
+            for (int p = 0; p < hw; p++) {
+                int srcBase = p * LATENT_CH;
+                for (int ch = 0; ch < LATENT_CH; ch++) {
+                    predChw[ch * hw + p] = predC[srcBase + ch];
+                }
             }
         }
         return predChw;
+    }
+
+    private static void copyTensorToFloatBuffer(Tensor src, FloatBuffer dst) {
+        dst.clear();
+        if (src.dtype() == DType.FLOAT) {
+            src.copyDataInto(dst);
+            dst.rewind();
+            return;
+        }
+        float[] arr = tensorToFloatArray(src);
+        dst.put(arr, 0, Math.min(arr.length, dst.capacity()));
+        dst.rewind();
+    }
+
+    private static void fillPaddedBuffer(Tensor src, FloatBuffer dst, int copyCount, int totalCount) {
+        dst.clear();
+        if (src.dtype() == DType.FLOAT) {
+            int n = Math.min(copyCount, (int) src.numel());
+            dst.limit(n);
+            src.copyDataInto(dst);
+            dst.limit(totalCount);
+            dst.position(n);
+            for (int i = n; i < totalCount; i++) {
+                dst.put(0.0f);
+            }
+            dst.rewind();
+            return;
+        }
+        float[] arr = tensorToFloatArray(src);
+        int n = Math.min(copyCount, arr.length);
+        dst.put(arr, 0, n);
+        for (int i = n; i < totalCount; i++) {
+            dst.put(0.0f);
+        }
+        dst.rewind();
+    }
+
+    private static void copyFloatBufferPrefix(FloatBuffer src, FloatBuffer dst, int count) {
+        dst.clear();
+        FloatBuffer view = src.duplicate();
+        view.position(0);
+        view.limit(Math.min(count, view.capacity()));
+        dst.put(view);
+        dst.rewind();
     }
 
     private static byte[] buildPaddedAttnMask(int hw, int textLen, int validTextLen, int sCap) {
