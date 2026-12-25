@@ -442,6 +442,17 @@ public final class CompiledStore {
         return normalizeQuant(state.optString("quant", DEFAULT_QUANT));
     }
 
+    public synchronized void adoptQuant(String quant) {
+        try {
+            String q = normalizeQuant(quant);
+            if (!q.equals(currentQuant())) {
+                state.put("quant", q);
+                saveStateLocked();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     public String recommendedQuant() {
         return SystemTelemetry.isDimensity9400Class() ? TURBO_QUANT : DEFAULT_QUANT;
     }
@@ -1005,7 +1016,7 @@ public final class CompiledStore {
             String role = info.optString("role", "unsupported");
             if ("moss_lora".equals(role)) {
                 resp.put("ok", false);
-                resp.put("error", "检测到 LoRA 文件：当前 Vulkan v0.5.3 暂不支持 LoRA 合并，请先导入 MOSS 底座、Qwen3.5 文本编码器与 Flux.2 VAE");
+                resp.put("error", "检测到 LoRA 文件：当前 Vulkan v0.5.4 暂不支持 LoRA 合并，请先导入 MOSS 底座、Qwen3.5 文本编码器与 Flux.2 VAE");
                 return resp;
             }
             if ("unsupported".equals(role)) {

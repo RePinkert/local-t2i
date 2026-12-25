@@ -349,7 +349,7 @@ public class NodeServer {
             o.put("ok", true);
             o.put("ctx", "app");
             o.put("package", "com.at2i.node.vk");
-            o.put("version", "0.5.3");
+            o.put("version", "0.5.4");
             o.put("backend", "vulkan");
             o.put("cpu_allowed", CPU_ALLOWED);
             o.put("ready", store.isReady());
@@ -511,9 +511,7 @@ public class NodeServer {
         try {
             JSONObject body = new JSONObject(new String(req.body, StandardCharsets.UTF_8));
             if (body.has("quant")) {
-                JSONObject patch = new JSONObject();
-                patch.put("quant", CompiledStore.normalizeQuant(body.optString("quant", quant)));
-                store.updateSettings(patch);
+                store.adoptQuant(body.optString("quant", quant));
                 quant = store.currentQuant();
             }
         } catch (Exception ignored) {

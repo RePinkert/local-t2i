@@ -1438,6 +1438,23 @@ function updateStrip() {
 function openModelModal() {
   modelModal.hidden = false;
   refreshModels();
+  refreshProgress();
+}
+
+async function refreshProgress() {
+  try {
+    const res = await fetch('/progress');
+    if (res.ok) {
+      const p = await res.json();
+      if (p.busy && (p.mode === 'download' || p.mode === 'compile' || p.mode === 'repack')) {
+        prepareBusy = true;
+        activeJob = 'prepare';
+        updateStrip();
+        setPrepProgress(p);
+      }
+    }
+  } catch (e) { }
+  ensurePolling();
 }
 
 function closeModelModal() {
@@ -1468,7 +1485,7 @@ async function refreshAll() {
     const [hRes, sRes, mRes] = await Promise.all([fetch('/health'), fetch('/settings'), fetch('/models')]);
     if (hRes.ok) {
       const h = await hRes.json();
-      where.textContent = (h.soc_model || h.device_model || 'Android') + ' · Vulkan ' + (h.version || '0.5.3');
+      where.textContent = (h.soc_model || h.device_model || 'Android') + ' · Vulkan ' + (h.version || '0.5.4');
     }
     if (sRes.ok) { applySettings(await sRes.json()); }
     if (mRes.ok) { applyModels(await mRes.json()); }
@@ -1572,6 +1589,7 @@ async function pollProgress() {
         setPrepProgress(p);
         downloadBtn.disabled = true;
         compileBtn.disabled = true;
+        recompileBtn.disabled = true;
       } else {
         activeJob = 'generate';
         meter.hidden = false;
@@ -1593,6 +1611,7 @@ async function pollProgress() {
     prepareBusy = false;
     downloadBtn.disabled = false;
     compileBtn.disabled = false;
+    recompileBtn.disabled = false;
     go.disabled = false;
     cancelBtn.hidden = true;
     updateStrip();
@@ -1849,12 +1868,22 @@ downloadBtn.addEventListener('click', async function () {
 
 async function triggerCompile() {
   compileBtn.disabled = true;
+  recompileBtn.disabled = true;
   prepHint.textContent = '';
   const res = await apiPost('/models/compile', { quant: state.quant });
   if (!res.ok) {
     const d = await res.json();
+    if (String(d.error || '').indexOf('正在进行') >= 0) {
+      prepHint.textContent = d.error + '，已显示当前任务的进度。';
+      prepareBusy = true;
+      activeJob = 'prepare';
+      updateStrip();
+      ensurePolling();
+      return;
+    }
     say(d.error || '预编译启动失败', true);
     compileBtn.disabled = false;
+    recompileBtn.disabled = false;
     return;
   }
   prepareBusy = true;
