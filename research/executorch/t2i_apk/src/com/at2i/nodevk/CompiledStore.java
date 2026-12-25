@@ -348,6 +348,14 @@ public final class CompiledStore {
             if (!state.has("steps")) { state.put("steps", 12); changed = true; }
             if (!state.has("accel")) { state.put("accel", "guided"); changed = true; }
             if (!state.has("quant")) { state.put("quant", DEFAULT_QUANT); changed = true; }
+            if (!state.has("quant_explicit")) { state.put("quant_explicit", false); changed = true; }
+            if (!state.optBoolean("quant_explicit", false)) {
+                String rec = recommendedQuant();
+                if (!rec.equals(normalizeQuant(state.optString("quant", DEFAULT_QUANT)))) {
+                    state.put("quant", rec);
+                    changed = true;
+                }
+            }
             if (!state.has("seed")) { state.put("seed", -1L); changed = true; }
             if (!state.has("lan_enabled")) { state.put("lan_enabled", false); changed = true; }
             if (state.has("delete_raw_after_compile")) { state.remove("delete_raw_after_compile"); changed = true; }
@@ -413,6 +421,8 @@ public final class CompiledStore {
             out.put("steps", state.optInt("steps", 12));
             out.put("accel", state.optString("accel", "guided"));
             out.put("quant", normalizeQuant(state.optString("quant", DEFAULT_QUANT)));
+            out.put("quant_explicit", state.optBoolean("quant_explicit", false));
+            out.put("recommended_quant", recommendedQuant());
             out.put("seed", state.optLong("seed", -1L));
             out.put("lan_enabled", state.optBoolean("lan_enabled", false));
             out.put("active_checkpoint", state.optString("active_checkpoint", ""));
@@ -430,6 +440,10 @@ public final class CompiledStore {
 
     public synchronized String currentQuant() {
         return normalizeQuant(state.optString("quant", DEFAULT_QUANT));
+    }
+
+    public String recommendedQuant() {
+        return SystemTelemetry.isDimensity9400Class() ? TURBO_QUANT : DEFAULT_QUANT;
     }
 
     public synchronized String currentTier() {
@@ -484,6 +498,11 @@ public final class CompiledStore {
             }
             if (patch.has("quant")) {
                 state.put("quant", normalizeQuant(patch.optString("quant", DEFAULT_QUANT)));
+                state.put("quant_explicit", true);
+            }
+            if (patch.optBoolean("auto_quant", false)) {
+                state.put("quant_explicit", false);
+                state.put("quant", recommendedQuant());
             }
             if (patch.has("seed")) {
                 state.put("seed", patch.optLong("seed", -1L));
@@ -986,7 +1005,7 @@ public final class CompiledStore {
             String role = info.optString("role", "unsupported");
             if ("moss_lora".equals(role)) {
                 resp.put("ok", false);
-                resp.put("error", "检测到 LoRA 文件：当前 Vulkan v0.5.1 暂不支持 LoRA 合并，请先导入 MOSS 底座、Qwen3.5 文本编码器与 Flux.2 VAE");
+                resp.put("error", "检测到 LoRA 文件：当前 Vulkan v0.5.2 暂不支持 LoRA 合并，请先导入 MOSS 底座、Qwen3.5 文本编码器与 Flux.2 VAE");
                 return resp;
             }
             if ("unsupported".equals(role)) {
@@ -1361,6 +1380,106 @@ public final class CompiledStore {
         if (files != null) {
             for (File f : files) {
                 if (f.isFile()) {
+                    freed += f.length();
+                    f.delete();
+                }
+            }
+        }
+        return freed;
+    }
+
+    public synchronized long cleanupOtherQuants(String keepQuant) {
+        String keep = normalizeQuant(keepQuant);
+        long freed = 0L;
+        for (int i = 0; i < QUANT_IDS.length; i++) {
+            String q = QUANT_IDS[i];
+            if (q.equals(keep)) {
+                continue;
+            }
+            File te = new File(new File(compiledDir, "te"), q);
+            freed += dirBytes(te);
+            deleteRecursive(te);
+            File ditRoot = new File(compiledDir, "dit");
+            File[] dirs = ditRoot.listFiles();
+            if (dirs != null) {
+                for (int j = 0; j < dirs.length; j++) {
+                    File other = new File(dirs[j], q);
+                    freed += dirBytes(other);
+                    deleteRecursive(other);
+                }
+            }
+        }
+        freed += cleanupStaleCompiledLocked();
+        try {
+            JSONObject srcs = state.getJSONObject("sources");
+            JSONObject te = srcs.optJSONObject("te");
+            if (te != null) {
+                String tq = te.optString("compiled_quant", "");
+                if (!tq.isEmpty() && !isTeCompiledLocked(tq)) {
+                    te.put("compiled_quant", "");
+                }
+            }
+            JSONArray ckpts = getCheckpointsLocked();
+            for (int i = 0; i < ckpts.length(); i++) {
+                JSONObject c = ckpts.optJSONObject(i);
+                if (c == null) {
+                    continue;
+                }
+                JSONObject tiers = c.optJSONObject("compiled_tiers");
+                if (tiers != null) {
+                    for (int k = 0; k < QUANT_IDS.length; k++) {
+                        if (!isDitCompiledLocked(c, QUANT_IDS[k])) {
+                            tiers.remove(QUANT_IDS[k]);
+                        }
+                    }
+                }
+                String cq = c.optString("compiled_quant", "");
+                if (!cq.isEmpty() && !isDitCompiledLocked(c, cq)) {
+                    c.put("compiled_quant", "");
+                    c.put("compiled_tier", "");
+                }
+            }
+            saveStateLocked();
+        } catch (Exception ignored) {
+        }
+        return freed;
+    }
+
+    private long cleanupStaleCompiledLocked() {
+        long freed = 0L;
+        List<File> stack = new ArrayList<File>();
+        stack.add(compiledDir);
+        while (!stack.isEmpty()) {
+            File dir = stack.remove(stack.size() - 1);
+            File[] files = dir.listFiles();
+            if (files == null) {
+                continue;
+            }
+            for (int i = 0; i < files.length; i++) {
+                File f = files[i];
+                if (f.isDirectory()) {
+                    stack.add(f);
+                } else if (f.getName().endsWith(".part") || f.getName().endsWith(".repack")) {
+                    freed += f.length();
+                    f.delete();
+                }
+            }
+        }
+        File bad = new File(rootDir, "state.json.bad");
+        if (bad.isFile()) {
+            freed += bad.length();
+            bad.delete();
+        }
+        File tmp = new File(rootDir, "state.json.tmp");
+        if (tmp.isFile()) {
+            freed += tmp.length();
+            tmp.delete();
+        }
+        File[] rootFiles = rootDir.listFiles();
+        if (rootFiles != null) {
+            for (int i = 0; i < rootFiles.length; i++) {
+                File f = rootFiles[i];
+                if (f.isFile() && f.getName().startsWith(".check_")) {
                     freed += f.length();
                     f.delete();
                 }

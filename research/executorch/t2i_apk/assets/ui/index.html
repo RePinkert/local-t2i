@@ -1010,6 +1010,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
       <button class="quiet" id="downloadBtn" type="button">一键下载缺失项</button>
       <button class="quiet" id="compileBtn" type="button" hidden>开始本地预编译</button>
       <button class="danger-text" id="modalCancelBtn" type="button" hidden>取消</button>
+      <button class="quiet" id="cleanupQuantsBtn" type="button">清理旧内核缓存</button>
     </div>
     <span class="hint" id="prepHint"></span>
   </div>
@@ -1141,6 +1142,7 @@ let currentTab = 'create';
 let currentImageName = '';
 let activeLightboxName = '';
 let pollTimer = null;
+let idleTimer = null;
 let telTimer = null;
 let histMem = [];
 let histCpu = [];
@@ -1331,6 +1333,9 @@ function applySettings(snap) {
   setActive('quantChips', 'data-quant', state.quant);
   accelHint.textContent = ACCEL_HINTS[state.accel] || ACCEL_HINTS.guided;
   if (snap.soc_hint) { socHint.textContent = snap.soc_hint; }
+  if (snap.is_dimensity && snap.quant === 'w4a8_g128' && !snap.quant_explicit) {
+    socHint.textContent = '检测到天玑平台：已自动选择 W4A8 内核；源权重就绪时会在后台自动预编译。';
+  }
   seedInput.value = String(state.seed);
   lanToggleBtn.textContent = '局域网访问：' + (state.lan_enabled ? '开启' : '关闭');
   renderCheckpoints(state.checkpoints);
@@ -1449,7 +1454,7 @@ async function refreshAll() {
     const [hRes, sRes, mRes] = await Promise.all([fetch('/health'), fetch('/settings'), fetch('/models')]);
     if (hRes.ok) {
       const h = await hRes.json();
-      where.textContent = (h.soc_model || h.device_model || 'Android') + ' · Vulkan ' + (h.version || '0.5.1');
+      where.textContent = (h.soc_model || h.device_model || 'Android') + ' · Vulkan ' + (h.version || '0.5.2');
     }
     if (sRes.ok) { applySettings(await sRes.json()); }
     if (mRes.ok) { applyModels(await mRes.json()); }
@@ -1467,6 +1472,7 @@ async function postSettingPatch(patch) {
       if (snap.restart_hint) { say(snap.restart_hint, false); }
       const mRes = await fetch('/models');
       if (mRes.ok) { applyModels(await mRes.json()); }
+      ensurePolling();
     }
   } catch (e) {
     say('保存设置失败：' + e.message, true);
@@ -1531,6 +1537,7 @@ async function runGenerate() {
 }
 
 function ensurePolling() {
+  if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
   if (pollTimer) { return; }
   pollTimer = setInterval(pollProgress, 600);
   pollProgress();
@@ -1542,6 +1549,7 @@ async function pollProgress() {
     if (!res.ok) { return; }
     const p = await res.json();
     if (p.busy) {
+      if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
       const preparing = p.mode === 'download' || p.mode === 'compile' || p.mode === 'repack';
       if (preparing) {
         prepareBusy = true;
@@ -1604,6 +1612,9 @@ async function pollProgress() {
       const retry = pendingGenerate && !p.error && state.ready;
       pendingGenerate = false;
       if (retry) { runGenerate(); }
+    }
+    if (!idleTimer) {
+      idleTimer = setTimeout(function () { idleTimer = null; ensurePolling(); }, 3000);
     }
   } catch (e) { }
 }
@@ -1848,6 +1859,14 @@ modalCancelBtn.addEventListener('click', async function () {
   pendingGenerate = false;
   await apiPost('/models/compile/cancel', {});
 });
+el('cleanupQuantsBtn').addEventListener('click', async function () {
+  const res = await apiPost('/models/cleanup', {});
+  if (res.ok) {
+    const d = await res.json();
+    applyModels(d);
+    prepHint.textContent = '已清理旧内核缓存 ' + fmtSize(d.freed_bytes);
+  }
+});
 openModelBtn.addEventListener('click', openModelModal);
 closeModelBtn.addEventListener('click', closeModelModal);
 modelModal.addEventListener('click', function (ev) {
@@ -1892,6 +1911,7 @@ el('convrotYesBtn').addEventListener('click', async function () {
 el('recoverSafeBtn').addEventListener('click', async function () {
   if (state.last_job && state.last_job.prompt) { box.value = state.last_job.prompt; }
   await postSettingPatch({ tier: '512', steps: 12, accel: 'guided', quant: 'int4_wo_g128' });
+  await postSettingPatch({ tier: '512', steps: 12, accel: 'guided' });
   await apiPost('/dismiss-job', {});
   recoveryCard.hidden = true;
   updateStrip();

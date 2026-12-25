@@ -47,6 +47,7 @@ public class NodeServer {
     private final AtomicBoolean cancelFlag = new AtomicBoolean(false);
     private final AtomicBoolean jobActive = new AtomicBoolean(false);
     private final AtomicBoolean compileCancel = new AtomicBoolean(false);
+    private final AtomicBoolean autoPrepareTried = new AtomicBoolean(false);
 
     private volatile String mode = "idle";
     private volatile String phase = "idle";
@@ -113,6 +114,41 @@ public class NodeServer {
             startDiscovery();
         }
         Log.i(TAG, "at2i-vk server listening on " + (bindAll ? "0.0.0.0:" : "127.0.0.1:") + server.port());
+        maybeAutoPrepare();
+    }
+
+    private void maybeAutoPrepare() {
+        if (!autoPrepareTried.compareAndSet(false, true)) {
+            return;
+        }
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                if (stopped || generating.get()) {
+                    return;
+                }
+                startBackgroundCompile("正在后台预编译 " + store.currentQuant() + " 内核…");
+            }
+        });
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private boolean startBackgroundCompile(String detail) {
+        if (jobActive.get() || generating.get()) {
+            return false;
+        }
+        if (store.needsDownload() || !store.needsCompile()) {
+            return false;
+        }
+        if (!jobActive.compareAndSet(false, true)) {
+            return false;
+        }
+        compileCancel.set(false);
+        lastError = "";
+        resetResultFields();
+        startPrepareJob(store.currentQuant(), store.currentTier(), detail);
+        return true;
     }
 
     public void stop() {
@@ -208,6 +244,10 @@ public class NodeServer {
                     if (body.has("lan_enabled") && body.optBoolean("lan_enabled") != prevLan) {
                         snap.put("restart_hint", "局域网监听开关将在重启应用后生效");
                     }
+                    if (body.has("quant") || body.optBoolean("auto_quant", false)) {
+                        boolean started = startBackgroundCompile("已切换内核，正在后台预编译 " + store.currentQuant() + " 内核…");
+                        snap.put("auto_prepare_started", started);
+                    }
                     return TinyHttp.Answer.json(snap.toString());
                 }
                 if ("/models/download".equals(path)) {
@@ -243,6 +283,12 @@ public class NodeServer {
                 }
                 if ("/models/clear-cache".equals(path)) {
                     long freed = store.clearRawCache();
+                    JSONObject out = store.modelsStatusJson();
+                    out.put("freed_bytes", freed);
+                    return TinyHttp.Answer.json(out.toString());
+                }
+                if ("/models/cleanup".equals(path)) {
+                    long freed = store.cleanupOtherQuants(store.currentQuant());
                     JSONObject out = store.modelsStatusJson();
                     out.put("freed_bytes", freed);
                     return TinyHttp.Answer.json(out.toString());
@@ -303,7 +349,7 @@ public class NodeServer {
             o.put("ok", true);
             o.put("ctx", "app");
             o.put("package", "com.at2i.node.vk");
-        o.put("version", "0.5.1");
+            o.put("version", "0.5.2");
             o.put("backend", "vulkan");
             o.put("cpu_allowed", CPU_ALLOWED);
             o.put("ready", store.isReady());
@@ -430,7 +476,10 @@ public class NodeServer {
                             setProgress(m, ph, pct, dt, eta, true);
                         }
                     }, compileCancel);
-                    setProgress("idle", "done", 100, "下载与本地预编译完成", 0L, false);
+                    long freed = store.cleanupOtherQuants(quant);
+                    setProgress("idle", "done", 100, freed > 0
+                            ? ("下载与本地预编译完成，已清理旧内核缓存 " + (freed / (1024L * 1024L)) + " MB")
+                            : "下载与本地预编译完成", 0L, false);
                 } catch (InterruptedException e) {
                     lastError = "已取消下载/编译";
                     setProgress("idle", "cancelled", 0, lastError, 0L, false);
@@ -441,6 +490,9 @@ public class NodeServer {
                 } finally {
                     releaseWakeLock(wl);
                     jobActive.set(false);
+                    if (!stopped && !quant.equals(store.currentQuant())) {
+                        startBackgroundCompile("已切换内核，正在后台预编译 " + store.currentQuant() + " 内核…");
+                    }
                 }
             }
         });
@@ -479,7 +531,10 @@ public class NodeServer {
                             setProgress(m, ph, pct, dt, eta, true);
                         }
                     }, compileCancel, true);
-                    setProgress("idle", "done", 100, "本地预编译完成，可以开始出图", 0L, false);
+                    long freed = store.cleanupOtherQuants(finalQuant);
+                    setProgress("idle", "done", 100, freed > 0
+                            ? ("本地预编译完成，已清理旧内核缓存 " + (freed / (1024L * 1024L)) + " MB")
+                            : "本地预编译完成，可以开始出图", 0L, false);
                 } catch (InterruptedException e) {
                     lastError = "已取消预编译";
                     setProgress("idle", "cancelled", 0, lastError, 0L, false);
@@ -490,6 +545,9 @@ public class NodeServer {
                 } finally {
                     releaseWakeLock(wl);
                     jobActive.set(false);
+                    if (!stopped && !finalQuant.equals(store.currentQuant())) {
+                        startBackgroundCompile("已切换内核，正在后台预编译 " + store.currentQuant() + " 内核…");
+                    }
                 }
             }
         });
