@@ -383,6 +383,20 @@ public final class CompiledStore {
                     changed = true;
                 }
             }
+            if (state.optInt("stem_fix_level", 0) < 1) {
+                File ditRoot = new File(compiledDir, "dit");
+                File[] cids = ditRoot.listFiles();
+                if (cids != null) {
+                    for (int i = 0; i < cids.length; i++) {
+                        File f = new File(new File(cids[i], TURBO_QUANT), "moss_stem.pte");
+                        if (f.isFile()) {
+                            f.delete();
+                        }
+                    }
+                }
+                state.put("stem_fix_level", 1);
+                changed = true;
+            }
             if (changed) {
                 saveStateLocked();
             }
@@ -1016,7 +1030,7 @@ public final class CompiledStore {
             String role = info.optString("role", "unsupported");
             if ("moss_lora".equals(role)) {
                 resp.put("ok", false);
-                resp.put("error", "检测到 LoRA 文件：当前 Vulkan v0.5.5 暂不支持 LoRA 合并，请先导入 MOSS 底座、Qwen3.5 文本编码器与 Flux.2 VAE");
+                resp.put("error", "检测到 LoRA 文件：当前 Vulkan v0.5.6 暂不支持 LoRA 合并，请先导入 MOSS 底座、Qwen3.5 文本编码器与 Flux.2 VAE");
                 return resp;
             }
             if ("unsupported".equals(role)) {
@@ -1722,7 +1736,8 @@ public final class CompiledStore {
             }
         }
 
-        File stemTpl = ensureTemplateExtracted("moss_stem_dyn_" + q + ".at2t.gz");
+        String stemQuant = TURBO_QUANT.equals(q) ? DEFAULT_QUANT : q;
+        File stemTpl = ensureTemplateExtracted("moss_stem_dyn_" + stemQuant + ".at2t.gz");
         File headTpl = ensureTemplateExtracted("moss_head_dyn_fp32.at2t.gz");
         for (int ci = 0; ci < dirtyCkpts.size(); ci++) {
             JSONObject ckpt = dirtyCkpts.get(ci);

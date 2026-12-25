@@ -188,8 +188,8 @@ def test_vk_security_and_redlines():
     assert "x-at2i-token" in server.lower()
     assert "ACTION_OPEN_DOCUMENT_TREE" in activity
     assert "EXTRA_ALLOW_MULTIPLE" in activity
-    assert "android:versionName=\"0.5.5\"" in manifest
-    assert "android:versionCode=\"8\"" in manifest
+    assert "android:versionName=\"0.5.6\"" in manifest
+    assert "android:versionCode=\"9\"" in manifest
     assert "com.at2i.nodevk.MainActivity" in manifest
     assert "com.at2i.nodevk.NodeService" in manifest
     assert "android:extractNativeLibs=\"true\"" in manifest
@@ -523,3 +523,9 @@ def test_vk_mobile_studio_does_not_shrink_the_preview_and_busy_shows_progress():
     assert "flex-shrink: 0" in text
     assert "const show = prepareBusy || (!state.ready && !prepCollapsed);" in text
     assert "requestAnimationFrame(fitPreviewFrame);" in text
+
+
+def test_vk_w4a8_stem_uses_the_verified_int4_template_and_invalidates_old_stems():
+    store = (SRC / "CompiledStore.java").read_text(encoding="utf-8")
+    assert "TURBO_QUANT.equals(q) ? DEFAULT_QUANT : q" in store
+    assert "stem_fix_level" in store
