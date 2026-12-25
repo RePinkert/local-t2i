@@ -648,6 +648,33 @@ public class SystemTelemetry {
         return text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ").replace("\r", " ");
     }
 
+    public static boolean isDimensity9400Class() {
+        String soc = Build.VERSION.SDK_INT >= 31 ? Build.SOC_MODEL : Build.HARDWARE;
+        String combined = ((soc == null ? "" : soc) + " " + (Build.HARDWARE == null ? "" : Build.HARDWARE)).toUpperCase(Locale.US);
+        return combined.contains("MT6991") || combined.contains("MT6989") || combined.contains("DIMENSITY");
+    }
+
+    public static String recommendedQuantLabel() {
+        if (isDimensity9400Class()) {
+            return "检测到天玑平台：自动优先 W4A8 极速内核（实测快约 1.7 倍）";
+        }
+        return "默认使用 INT4 稳定内核（Adreno / 通用 Vulkan 兼容性最佳）";
+    }
+
+    public static boolean hasUsableNpu(Context context) {
+        String soc = Build.VERSION.SDK_INT >= 31 ? Build.SOC_MODEL : Build.HARDWARE;
+        String combined = ((soc == null ? "" : soc) + " " + (Build.HARDWARE == null ? "" : Build.HARDWARE)).toUpperCase(Locale.US);
+        if (combined.contains("MT") || combined.contains("EXYNOS") || combined.contains("KIRIN") || combined.contains("TENSOR")) {
+            return false;
+        }
+        boolean isQcom = combined.contains("QCOM") || combined.contains("SM8") || combined.contains("SM7") || combined.contains("KALAMA") || combined.contains("PINEAPPLE") || combined.contains("SUN");
+        if (!isQcom) {
+            return false;
+        }
+        NpuInfo npu = readNpuInfo(context, false, "idle");
+        return npu.present && !npu.arch.isEmpty();
+    }
+
     private static class MemInfo {
         long totalMb;
         long availMb;
