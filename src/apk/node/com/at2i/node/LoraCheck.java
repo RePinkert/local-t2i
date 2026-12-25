@@ -34,6 +34,77 @@ public class LoraCheck {
     private LoraCheck() {
     }
 
+    public static Verdict checkUniversal(File lora) {
+        Map<String, long[]> loraTensors;
+        try {
+            loraTensors = readSafetensors(lora);
+        } catch (Exception error) {
+            return new Verdict(false, "读不出 LoRA 文件头：" + error.getMessage(), 0, 0);
+        }
+        Map<String, long[]> downs = new LinkedHashMap<String, long[]>();
+        Map<String, long[]> ups = new LinkedHashMap<String, long[]>();
+        for (Map.Entry<String, long[]> entry : loraTensors.entrySet()) {
+            String module = moduleOfAny(entry.getKey());
+            if (module == null) {
+                continue;
+            }
+            if (entry.getKey().endsWith(".lora_down.weight") || entry.getKey().endsWith(".lora_A.weight")) {
+                downs.put(module, entry.getValue());
+            } else if (entry.getKey().endsWith(".lora_up.weight") || entry.getKey().endsWith(".lora_B.weight")) {
+                ups.put(module, entry.getValue());
+            }
+        }
+        if (downs.isEmpty() || ups.isEmpty()) {
+            return new Verdict(false, "未识别为 MOSS-Image LoRA（支持 diffusion_model / Kohya / PEFT 命名）", 0, 0);
+        }
+        int rank = 0;
+        for (Map.Entry<String, long[]> entry : downs.entrySet()) {
+            String module = entry.getKey();
+            long[] down = entry.getValue();
+            long[] up = ups.get(module);
+            if (up == null || down.length != 2 || up.length != 2 || down[0] != up[1]) {
+                return new Verdict(false, "模块 " + module + " 权重形状不匹配", 0, 0);
+            }
+            rank = (int) down[0];
+            long inDim = down[1];
+            long outDim = up[0];
+            boolean okDims = (inDim == 3072 && (outDim == 3072 || outDim == 9216 || outDim == 16384))
+                    || (inDim == 8192 && outDim == 3072);
+            if (!okDims) {
+                return new Verdict(false, "模块 " + module + " 维度 (" + outDim + "x" + inDim + ") 与 MOSS-Image 不符", 0, 0);
+            }
+        }
+        return new Verdict(true, "", downs.size(), rank);
+    }
+
+    static String moduleOfAny(String name) {
+        String std = moduleOf(name);
+        if (std != null) {
+            return std;
+        }
+        String rest = name;
+        if (rest.startsWith("model.diffusion_model.")) {
+            rest = rest.substring("model.diffusion_model.".length());
+        } else if (rest.startsWith("lora_unet_layers_")) {
+            String tail = rest.substring("lora_unet_layers_".length());
+            int u = tail.indexOf('_');
+            if (u > 0 && tail.substring(u + 1).startsWith("proj_")) {
+                rest = "layers." + tail.substring(0, u) + ".proj." + tail.substring(u + 6);
+            } else {
+                return null;
+            }
+        } else if (!rest.startsWith("layers.")) {
+            return null;
+        }
+        String[] suffixes = {".lora_down.weight", ".lora_up.weight", ".lora_A.weight", ".lora_B.weight", ".alpha"};
+        for (int i = 0; i < suffixes.length; i++) {
+            if (rest.endsWith(suffixes[i])) {
+                return rest.substring(0, rest.length() - suffixes[i].length());
+            }
+        }
+        return null;
+    }
+
     public static Verdict check(File lora, File base) {
         Map<String, long[]> baseTensors;
         try {

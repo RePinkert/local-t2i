@@ -2,14 +2,19 @@ package com.at2i.node.vk;
 
 import com.at2i.node.PictureCheck;
 
+import android.content.Context;
 import android.graphics.Bitmap;
 import android.os.Build;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
 import org.pytorch.executorch.DType;
 import org.pytorch.executorch.EValue;
 import org.pytorch.executorch.MethodMetadata;
 import org.pytorch.executorch.Module;
 import org.pytorch.executorch.Tensor;
+
+import com.at2i.node.SystemTelemetry;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -46,6 +51,7 @@ public final class VkPipeline {
     }
 
     public static final class Request {
+        public String jobId = "";
         public String prompt = "";
         public String negativePrompt = "";
         public int width = 512;
@@ -58,9 +64,12 @@ public final class VkPipeline {
         public String quant = CompiledStore.DEFAULT_QUANT;
         public String checkpointId = "";
         public boolean keepDitResident = true;
+        public boolean trace = false;
+        public List<CompiledStore.LoraItem> loras = new ArrayList<CompiledStore.LoraItem>();
     }
 
     public static final class Result {
+        public String jobId = "";
         public byte[] png;
         public int width;
         public int height;
@@ -73,6 +82,15 @@ public final class VkPipeline {
         public boolean pixelHealthy;
         public String backend = "vulkan";
         public String logs = "";
+        public String traceJson = "";
+    }
+
+    private static final class DitPassStats {
+        long loadMs = 0L;
+        long copyMs = 0L;
+        long forwardMs = 0L;
+        long destroyMs = 0L;
+        JSONArray chunks = new JSONArray();
     }
 
     private static final class BoolTensor extends Tensor {
@@ -95,12 +113,18 @@ public final class VkPipeline {
     }
 
     private final CompiledStore store;
+    private final Context context;
     private ByteLevelBpe cachedTokenizer;
     private File cachedTokenizerFile;
     private long cachedTokenizerLen = -1L;
 
     public VkPipeline(CompiledStore store) {
+        this(store, null);
+    }
+
+    public VkPipeline(CompiledStore store, Context context) {
         this.store = store;
+        this.context = context != null ? context.getApplicationContext() : null;
     }
 
     public synchronized void releaseTokenizer() {
@@ -176,19 +200,97 @@ public final class VkPipeline {
         }
 
         final StringBuilder logBuf = new StringBuilder();
-        long tStart = System.nanoTime();
-        String soc = Build.VERSION.SDK_INT >= 31 ? Build.SOC_MODEL : Build.HARDWARE;
+        final long tStart = System.nanoTime();
+        final String jobId = (req.jobId == null || req.jobId.isEmpty()) ? ("vk-" + System.currentTimeMillis()) : req.jobId;
+        final String soc = Build.VERSION.SDK_INT >= 31 ? Build.SOC_MODEL : Build.HARDWARE;
+        final JSONArray telemetrySeries = new JSONArray();
+        final AtomicBoolean samplerStop = new AtomicBoolean(false);
+        final String[] samplerPhase = new String[]{"starting"};
+        final long[] powerSum = new long[]{0L};
+        final long[] powerCount = new long[]{0L};
+        final long[] powerPeak = new long[]{0L};
+        final long[] minAvailKb = new long[]{Long.MAX_VALUE};
+        Thread samplerThread = null;
+        if (req.trace && context != null) {
+            samplerThread = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    while (!samplerStop.get()) {
+                        try {
+                            long rssKb = Math.max(0L, readProcKb("/proc/self/status", "VmRSS:"));
+                            long hwmKb = Math.max(0L, readProcKb("/proc/self/status", "VmHWM:"));
+                            long availKb = readProcKb("/proc/meminfo", "MemAvailable:");
+                            if (availKb > 0 && availKb < minAvailKb[0]) {
+                                minAvailKb[0] = availKb;
+                            }
+                            String raw = SystemTelemetry.sampleJson(context, -1, rssKb, hwmKb, quant, 0, true, samplerPhase[0]);
+                            JSONObject s = new JSONObject(raw);
+                            JSONObject pt = new JSONObject();
+                            pt.put("t_ms", Math.round((System.nanoTime() - tStart) / 1e6));
+                            pt.put("phase", samplerPhase[0]);
+                            JSONObject bat = s.optJSONObject("battery");
+                            long pmw = bat != null ? bat.optLong("power_mw", 0L) : 0L;
+                            if (pmw != 0L) {
+                                long ap = Math.abs(pmw);
+                                powerSum[0] += ap;
+                                powerCount[0]++;
+                                if (ap > powerPeak[0]) powerPeak[0] = ap;
+                            }
+                            pt.put("power_mw", pmw);
+                            pt.put("batt_temp_c", bat != null ? bat.optDouble("temp_c", -1.0) : -1.0);
+                            JSONObject gpu = s.optJSONObject("gpu");
+                            pt.put("gpu_cur_mhz", gpu != null ? gpu.optInt("cur_mhz", -1) : -1);
+                            pt.put("gpu_load_pct", gpu != null ? gpu.optInt("load_pct", -1) : -1);
+                            JSONObject cpu = s.optJSONObject("cpu");
+                            pt.put("cpu_total_pct", cpu != null ? cpu.optInt("total_pct", -1) : -1);
+                            JSONObject mem = s.optJSONObject("mem");
+                            pt.put("mem_avail_mb", mem != null ? mem.optLong("avail_mb", -1L) : -1L);
+                            pt.put("rss_mb", rssKb / 1024L);
+                            pt.put("psi_some", mem != null ? mem.optDouble("psi_some", -1.0) : -1.0);
+                            synchronized (telemetrySeries) {
+                                telemetrySeries.put(pt);
+                            }
+                        } catch (Exception ignored) {
+                        }
+                        try {
+                            Thread.sleep(500L);
+                        } catch (InterruptedException ignored) {
+                            return;
+                        }
+                    }
+                }
+            });
+            samplerThread.setDaemon(true);
+            samplerThread.start();
+        }
+        try {
         emitLog(logBuf, listener, "ctx=app soc=" + soc + " model=" + Build.MODEL
                 + " ckpt=" + ckptId + " tier=" + tier + " size=" + req.width + "x" + req.height
-                + " quant=" + quant + " accel=" + req.accel);
+                + " quant=" + quant + " accel=" + req.accel + " loras=" + (req.loras != null ? req.loras.size() : 0));
 
         checkCancel(cancel);
+        samplerPhase[0] = "repack";
+        long repack0 = System.nanoTime();
         store.ensureDitTier(ckptId, quant, tier, new CompiledStore.ProgressCb() {
             @Override
             public void onProgress(String mode, String phase, int percent, String detail, long etaSec) {
                 emit(listener, "repack", Math.min(4, percent / 25), detail, etaSec);
             }
         }, cancel);
+        long repackMs = Math.round((System.nanoTime() - repack0) / 1e6);
+
+        final boolean useLoraOverlay = req.loras != null && !req.loras.isEmpty();
+        long loraMerge0 = System.nanoTime();
+        if (useLoraOverlay) {
+            samplerPhase[0] = "lora_merge";
+            store.ensureDitLoraOverlay(ckptId, quant, tier, req.loras, new CompiledStore.ProgressCb() {
+                @Override
+                public void onProgress(String mode, String phase, int percent, String detail, long etaSec) {
+                    emit(listener, "lora_merge", Math.min(4, percent / 25), detail, etaSec);
+                }
+            }, cancel);
+        }
+        long loraMergeMs = useLoraOverlay ? Math.round((System.nanoTime() - loraMerge0) / 1e6) : 0L;
 
         int steps = req.steps > 0 ? req.steps : 12;
         String accel = req.accel == null ? "guided" : req.accel;
@@ -203,6 +305,8 @@ public final class VkPipeline {
             throw new IOException("目标分辨率超出档位容量：" + actualSeq + " > " + sCap);
         }
 
+        long tok0 = System.nanoTime();
+        samplerPhase[0] = "tokenize";
         checkCancel(cancel);
         emit(listener, "tokenize", 4, "正在分词处理提示词", 0L);
         int[] posIds;
@@ -217,23 +321,31 @@ public final class VkPipeline {
             releaseTokenizer();
             System.gc();
         }
+        long tokMs = Math.round((System.nanoTime() - tok0) / 1e6);
         int posValid = Math.min(posIds.length, TEXT_LEN);
         int negValid = needNeg ? Math.min(negIds.length, TEXT_LEN) : 0;
         emitLog(logBuf, listener, "tokens pos=" + posIds.length + " (used " + posValid + ")"
                 + (needNeg ? (" neg=" + negIds.length + " (used " + negValid + ")") : ""));
 
         long te0 = System.nanoTime();
+        samplerPhase[0] = "text_encoder";
         emit(listener, "text_encoder", 6, "正在编码提示词 (Vulkan)", 0L);
+        long emb0 = System.nanoTime();
         File embedFile = store.teEmbedFile(quant);
         float[] posEmb = HadConvRot.lookupEmbedRows(embedFile, posIds, TEXT_LEN, TE_HIDDEN, 0);
         float[] negEmb = needNeg ? HadConvRot.lookupEmbedRows(embedFile, negIds, TEXT_LEN, TE_HIDDEN, 0) : null;
+        long embMs = Math.round((System.nanoTime() - emb0) / 1e6);
 
+        JSONArray teChunksTrace = new JSONArray();
         for (int i = 0; i < 8; i++) {
             checkCancel(cancel);
             File chunkFile = store.teChunkFile(quant, i);
             int pct = 8 + (int) ((i * 18.0) / 8.0);
             emit(listener, "text_encoder", pct, "文本编码分片 " + (i + 1) + "/8", 0L);
+            long tl0 = System.nanoTime();
             Module mod = loadVulkanModule(chunkFile, "qwen35_c" + i, i == 0 ? logBuf : null);
+            long tLoadMs = Math.round((System.nanoTime() - tl0) / 1e6);
+            long tf0 = System.nanoTime();
             try {
                 posEmb = runSingleTensor(mod, posEmb, new long[]{1, TEXT_LEN, TE_HIDDEN});
                 if (needNeg) {
@@ -243,7 +355,16 @@ public final class VkPipeline {
                     appendModuleLogs(logBuf, "qwen35_c0", mod);
                 }
             } finally {
+                long tfMs = Math.round((System.nanoTime() - tf0) / 1e6);
+                long td0 = System.nanoTime();
                 safeDestroy(mod);
+                long tdMs = Math.round((System.nanoTime() - td0) / 1e6);
+                JSONObject tc = new JSONObject();
+                tc.put("idx", i);
+                tc.put("load_ms", tLoadMs);
+                tc.put("forward_ms", tfMs);
+                tc.put("destroy_ms", tdMs);
+                teChunksTrace.put(tc);
             }
         }
         long teMs = Math.round((System.nanoTime() - te0) / 1e6);
@@ -279,17 +400,28 @@ public final class VkPipeline {
         List<Module> chunkMods = new ArrayList<Module>();
         int lowMemStrikes = 0;
         long denoiseStartMs = System.currentTimeMillis();
+        long ditLoadMs = 0L;
+        long ditForwardSumMs = 0L;
+        long ditLoadSumMs = 0L;
+        long ditCopySumMs = 0L;
+        JSONArray ditStepsTrace = new JSONArray();
         try {
             if (keepResident) {
+                samplerPhase[0] = "dit_load";
+                long dl0 = System.nanoTime();
                 emit(listener, "dit_load", 28, "正在加载 DiT 分片 (Vulkan mmap)", 0L);
                 stemMod = loadVulkanModule(store.ditStemFile(ckptId, quant), "moss_stem", logBuf);
                 for (int i = 0; i < 5; i++) {
                     checkCancel(cancel);
-                    chunkMods.add(loadVulkanModule(store.ditChunkFile(ckptId, quant, i), "moss_c" + i, i == 0 ? logBuf : null));
+                    File cf = useLoraOverlay ? store.ditLoraChunkFile(ckptId, quant, i) : store.ditChunkFile(ckptId, quant, i);
+                    chunkMods.add(loadVulkanModule(cf, "moss_c" + i, i == 0 ? logBuf : null));
                 }
                 headMod = loadVulkanModule(store.ditHeadFile(ckptId, quant), "moss_head", logBuf);
+                ditLoadMs = Math.round((System.nanoTime() - dl0) / 1e6);
+                ditLoadSumMs += ditLoadMs;
             }
 
+            samplerPhase[0] = "denoise";
             int guidedLimit = Math.max(1, (int) Math.ceil(numSteps * 0.6));
             for (int si = 0; si < numSteps; si++) {
                 checkCancel(cancel);
@@ -315,12 +447,21 @@ public final class VkPipeline {
                 }
                 emit(listener, "denoise", pct, "去噪步 " + (si + 1) + "/" + numSteps + (stepCfg ? " (CFG)" : " (单路)"), etaSec);
                 float tVal = sched.timesteps[si];
-                float[] predC = runDitOnce(ckptId, quant, stemMod, chunkMods, headMod, keepResident,
-                        latents, hLat, wLat, sCap, tVal, posEmb, paddedRope, txtRope, posMask, posTxtMask, false, cancel, logBuf, si == 0);
+                DitPassStats condStats = new DitPassStats();
+                float[] predC = runDitOnce(ckptId, quant, useLoraOverlay, stemMod, chunkMods, headMod, keepResident,
+                        latents, hLat, wLat, sCap, tVal, posEmb, paddedRope, txtRope, posMask, posTxtMask, false, cancel, logBuf, si == 0, condStats);
+                ditLoadSumMs += condStats.loadMs;
+                ditCopySumMs += condStats.copyMs;
+                ditForwardSumMs += condStats.forwardMs;
+                DitPassStats uncondStats = null;
                 float[] pred;
                 if (stepCfg) {
-                    float[] predU = runDitOnce(ckptId, quant, stemMod, chunkMods, headMod, keepResident,
-                            latents, hLat, wLat, sCap, tVal, negEmb, paddedRope, txtRope, negMask, negTxtMask, true, cancel, logBuf, si == 0);
+                    uncondStats = new DitPassStats();
+                    float[] predU = runDitOnce(ckptId, quant, useLoraOverlay, stemMod, chunkMods, headMod, keepResident,
+                            latents, hLat, wLat, sCap, tVal, negEmb, paddedRope, txtRope, negMask, negTxtMask, true, cancel, logBuf, si == 0, uncondStats);
+                    ditLoadSumMs += uncondStats.loadMs;
+                    ditCopySumMs += uncondStats.copyMs;
+                    ditForwardSumMs += uncondStats.forwardMs;
                     pred = new float[latSize];
                     for (int k = 0; k < latSize; k++) {
                         pred[k] = predU[k] + cfg * (predC[k] - predU[k]);
@@ -333,6 +474,16 @@ public final class VkPipeline {
                     latents[k] += dt * pred[k];
                 }
                 long stepMs = Math.round((System.nanoTime() - step0) / 1e6);
+                JSONObject stObj = new JSONObject();
+                stObj.put("step", si + 1);
+                stObj.put("t", tVal);
+                stObj.put("cfg", stepCfg);
+                stObj.put("total_ms", stepMs);
+                stObj.put("cond_chunks", condStats.chunks);
+                if (uncondStats != null) {
+                    stObj.put("uncond_chunks", uncondStats.chunks);
+                }
+                ditStepsTrace.put(stObj);
                 emitLog(logBuf, listener, "step " + (si + 1) + "/" + numSteps + " t=" + tVal + " cfg=" + stepCfg + " " + stepMs + "ms");
             }
         } finally {
@@ -346,6 +497,7 @@ public final class VkPipeline {
         long ditMs = Math.round((System.nanoTime() - dit0) / 1e6);
 
         long vae0 = System.nanoTime();
+        samplerPhase[0] = "vae";
         checkCancel(cancel);
         emit(listener, "vae", 90, "正在解码图像 (Flux.2 VAE)", 0L);
         float[][] bn = CompiledStore.loadVaeBn(store.vaeBnFile());
@@ -413,11 +565,65 @@ public final class VkPipeline {
         long totalMs = Math.round((System.nanoTime() - tStart) / 1e6);
         long hwmKb = readProcKb("/proc/self/status", "VmHWM:");
         long availAfterKb = readProcKb("/proc/meminfo", "MemAvailable:");
+        double dutyPct = ditMs > 0 ? Math.round((ditForwardSumMs * 1000.0) / ditMs) / 10.0 : 0.0;
+        long avgPowerMw = powerCount[0] > 0 ? (powerSum[0] / powerCount[0]) : 0L;
         emitLog(logBuf, listener, "DONE total=" + totalMs + "ms te=" + teMs + "ms dit=" + ditMs + "ms vae=" + vaeMs
-                + "ms vmHwmKb=" + hwmKb + " healthy=" + fullHealthy);
+                + "ms duty=" + dutyPct + "% avgPowerMw=" + avgPowerMw + " peakPowerMw=" + powerPeak[0]
+                + " vmHwmKb=" + hwmKb + " healthy=" + fullHealthy);
         emit(listener, "done", 100, fullHealthy ? "完成" : "完成（像素异常警告，建议重试）", 0L);
 
+        JSONObject traceObj = new JSONObject();
+        traceObj.put("job_id", jobId);
+        traceObj.put("soc_model", soc);
+        traceObj.put("device_model", Build.MODEL);
+        JSONObject cfgObj = new JSONObject();
+        cfgObj.put("engine", "vulkan");
+        cfgObj.put("quant", quant);
+        cfgObj.put("tier", tier);
+        cfgObj.put("width", req.width);
+        cfgObj.put("height", req.height);
+        cfgObj.put("steps", numSteps);
+        cfgObj.put("accel", accel);
+        cfgObj.put("cfg", cfg);
+        cfgObj.put("seed", req.seed);
+        cfgObj.put("keep_dit_resident_requested", req.keepDitResident);
+        cfgObj.put("dit_mode_actual", keepResident ? "resident" : "stream");
+        cfgObj.put("s_cap", sCap);
+        cfgObj.put("actual_seq", actualSeq);
+        cfgObj.put("lora_count", req.loras != null ? req.loras.size() : 0);
+        traceObj.put("config", cfgObj);
+        JSONObject phObj = new JSONObject();
+        phObj.put("repack_ms", repackMs);
+        phObj.put("lora_merge_ms", loraMergeMs);
+        phObj.put("tokenize_ms", tokMs);
+        phObj.put("embed_ms", embMs);
+        phObj.put("te_chunks", teChunksTrace);
+        phObj.put("dit_load_ms", ditLoadMs);
+        phObj.put("dit_steps", ditStepsTrace);
+        phObj.put("vae_total_ms", vaeMs);
+        traceObj.put("phases", phObj);
+        JSONObject sumObj = new JSONObject();
+        sumObj.put("total_ms", totalMs);
+        sumObj.put("te_ms", teMs);
+        sumObj.put("dit_ms", ditMs);
+        sumObj.put("vae_ms", vaeMs);
+        sumObj.put("dit_forward_sum_ms", ditForwardSumMs);
+        sumObj.put("dit_load_sum_ms", ditLoadSumMs);
+        sumObj.put("dit_copy_sum_ms", ditCopySumMs);
+        sumObj.put("compute_duty_cycle_pct", dutyPct);
+        sumObj.put("avg_power_mw", avgPowerMw);
+        sumObj.put("peak_power_mw", powerPeak[0]);
+        sumObj.put("vm_hwm_kb", hwmKb);
+        sumObj.put("min_mem_avail_kb", minAvailKb[0] == Long.MAX_VALUE ? availAfterKb : minAvailKb[0]);
+        sumObj.put("pixel_healthy", fullHealthy);
+        sumObj.put("png_bytes", pngBytes.length);
+        traceObj.put("summary", sumObj);
+        synchronized (telemetrySeries) {
+            traceObj.put("telemetry_series", telemetrySeries);
+        }
+
         Result res = new Result();
+        res.jobId = jobId;
         res.png = pngBytes;
         res.width = req.width;
         res.height = req.height;
@@ -429,12 +635,20 @@ public final class VkPipeline {
         res.memAvailAfterKb = availAfterKb;
         res.pixelHealthy = fullHealthy;
         res.logs = logBuf.toString();
+        res.traceJson = traceObj.toString();
         return res;
+        } finally {
+            samplerStop.set(true);
+            if (samplerThread != null) {
+                samplerThread.interrupt();
+            }
+        }
     }
 
     private float[] runDitOnce(
             String ckptId,
             String quant,
+            boolean useLoraOverlay,
             Module resStem,
             List<Module> resChunks,
             Module resHead,
@@ -452,7 +666,8 @@ public final class VkPipeline {
             boolean isUncond,
             AtomicBoolean cancel,
             StringBuilder logBuf,
-            boolean captureLogs) throws Exception {
+            boolean captureLogs,
+            DitPassStats stats) throws Exception {
         int hw = hLat * wLat;
         int actualSeq = hw + TEXT_LEN;
         float[] xStem;
@@ -490,21 +705,50 @@ public final class VkPipeline {
             if (isUncond && i == 2) {
                 continue;
             }
-            Module cm = keepResident ? resChunks.get(i) : loadVulkanModule(store.ditChunkFile(ckptId, quant, i), "moss_c" + i, null);
+            long cLoad0 = System.nanoTime();
+            File cf = useLoraOverlay ? store.ditLoraChunkFile(ckptId, quant, i) : store.ditChunkFile(ckptId, quant, i);
+            Module cm = keepResident ? resChunks.get(i) : loadVulkanModule(cf, "moss_c" + i, null);
+            long cLoadMs = keepResident ? 0L : Math.round((System.nanoTime() - cLoad0) / 1e6);
+            long cCopyIn0 = System.nanoTime();
+            Tensor xTensor = makeFloatTensor(x, new long[]{1, sCap, DIM});
+            long cCopyInMs = Math.round((System.nanoTime() - cCopyIn0) / 1e6);
+            long cFwdMs = 0L;
+            long cCopyOutMs = 0L;
+            long cDesMs = 0L;
             try {
+                long cFwd0 = System.nanoTime();
                 EValue[] out = cm.forward(
-                        EValue.from(makeFloatTensor(x, new long[]{1, sCap, DIM})),
+                        EValue.from(xTensor),
                         EValue.from(ropeTensor),
                         EValue.from(modTensor),
                         EValue.from(maskTensor));
+                cFwdMs = Math.round((System.nanoTime() - cFwd0) / 1e6);
+                long cCopyOut0 = System.nanoTime();
                 x = tensorToFloatArray(out[0].toTensor());
+                cCopyOutMs = Math.round((System.nanoTime() - cCopyOut0) / 1e6);
                 if (captureLogs && i == 0 && !isUncond) {
                     appendModuleLogs(logBuf, "moss_c0", cm);
                 }
             } finally {
                 if (!keepResident) {
+                    long cDes0 = System.nanoTime();
                     safeDestroy(cm);
+                    cDesMs = Math.round((System.nanoTime() - cDes0) / 1e6);
                 }
+            }
+            if (stats != null) {
+                stats.loadMs += cLoadMs;
+                stats.copyMs += cCopyInMs + cCopyOutMs;
+                stats.forwardMs += cFwdMs;
+                stats.destroyMs += cDesMs;
+                JSONObject cj = new JSONObject();
+                cj.put("idx", i);
+                cj.put("load_ms", cLoadMs);
+                cj.put("copy_in_ms", cCopyInMs);
+                cj.put("forward_ms", cFwdMs);
+                cj.put("copy_out_ms", cCopyOutMs);
+                cj.put("destroy_ms", cDesMs);
+                stats.chunks.put(cj);
             }
         }
 

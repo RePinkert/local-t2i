@@ -266,7 +266,7 @@ def test_the_node_reports_the_progress_of_a_run():
 
 def test_the_node_rejects_vulkan_and_uses_npu_for_text_encoder():
     server = read("NodeServer.java")
-    assert "vulkan is disabled" in server
+    assert "generateVulkan" in server
     assert "diffusion=HTP0,te=HTP0,vae=cpu" in server
 
 

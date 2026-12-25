@@ -14,6 +14,8 @@ import java.util.Map;
 
 public class TinyHttp {
 
+    private static final int MAX_BODY_BYTES = 32 * 1024 * 1024;
+
     public interface Handler {
         Answer handle(Request request);
     }
@@ -21,18 +23,27 @@ public class TinyHttp {
     public static class Request {
         public String method = "";
         public String path = "";
-        public Map<String, String> headers = new HashMap<>();
+        public String remoteHost = "";
+        public Map<String, String> headers = new HashMap<String, String>();
         public byte[] body = new byte[0];
     }
 
     public static class Answer {
         public int code = 200;
-        public String type = "application/json";
+        public String type = "application/json; charset=utf-8";
         public byte[] body = new byte[0];
 
         public static Answer json(String text) {
             Answer answer = new Answer();
             answer.body = text.getBytes(StandardCharsets.UTF_8);
+            return answer;
+        }
+
+        public static Answer jsonError(int code, String message) {
+            Answer answer = new Answer();
+            answer.code = code;
+            String safe = message == null ? "" : message.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ").replace("\r", "");
+            answer.body = ("{\"error\":\"" + safe + "\"}").getBytes(StandardCharsets.UTF_8);
             return answer;
         }
 
@@ -56,10 +67,15 @@ public class TinyHttp {
     private Thread worker;
 
     public TinyHttp(int port, Handler handler) throws IOException {
+        this(port, false, handler);
+    }
+
+    public TinyHttp(int port, boolean bindAll, Handler handler) throws IOException {
         this.handler = handler;
         this.socket = new ServerSocket();
         this.socket.setReuseAddress(true);
-        this.socket.bind(new InetSocketAddress("0.0.0.0", port));
+        String host = bindAll ? "0.0.0.0" : "127.0.0.1";
+        this.socket.bind(new InetSocketAddress(host, port));
     }
 
     public int port() {
@@ -121,10 +137,13 @@ public class TinyHttp {
 
     private void serve(Socket client) {
         try {
-            client.setSoTimeout(120000);
+            client.setSoTimeout(300000);
             client.setSendBufferSize(65536);
             InputStream raw = client.getInputStream();
             Request request = new Request();
+            if (client.getInetAddress() != null) {
+                request.remoteHost = client.getInetAddress().getHostAddress();
+            }
             String line = readLine(raw);
             if (line == null) {
                 client.close();
@@ -152,6 +171,16 @@ public class TinyHttp {
                     }
                 }
             }
+            if (length > MAX_BODY_BYTES) {
+                Answer big = Answer.jsonError(413, "request body too large");
+                OutputStream output = client.getOutputStream();
+                output.write(("HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: "
+                        + big.body.length + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+                output.write(big.body);
+                output.flush();
+                client.close();
+                return;
+            }
             if (length > 0) {
                 byte[] body = new byte[length];
                 int read = 0;
@@ -169,7 +198,8 @@ public class TinyHttp {
             output.write(("HTTP/1.1 " + answer.code + " OK\r\n"
                     + "Content-Type: " + answer.type + "\r\n"
                     + "Content-Length: " + answer.body.length + "\r\n"
-                    + "Access-Control-Allow-Origin: *\r\n"
+                    + "X-Content-Type-Options: nosniff\r\n"
+                    + "Cache-Control: no-store\r\n"
                     + "Connection: close\r\n\r\n").getBytes(StandardCharsets.UTF_8));
             output.write(answer.body);
             output.flush();

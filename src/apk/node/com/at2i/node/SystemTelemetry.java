@@ -84,9 +84,17 @@ public class SystemTelemetry {
             pressure = "moderate";
         }
 
+        String socModel = Build.VERSION.SDK_INT >= 31 ? Build.SOC_MODEL : Build.HARDWARE;
+        if (socModel == null || socModel.isEmpty()) {
+            socModel = Build.HARDWARE;
+        }
         StringBuilder sb = new StringBuilder(2048);
         sb.append('{');
-        sb.append("\"ts\":").append(System.currentTimeMillis());
+        sb.append("\"ctx\":\"app\"");
+        sb.append(",\"ts\":").append(System.currentTimeMillis());
+        sb.append(",\"soc_model\":\"").append(escape(socModel)).append("\"");
+        sb.append(",\"device_model\":\"").append(escape(Build.MODEL)).append("\"");
+        sb.append(",\"npu_available\":").append(hasUsableNpu(context) ? "true" : "false");
         sb.append(",\"running\":").append(running ? "true" : "false");
         sb.append(",\"cpu\":{");
         sb.append("\"total_pct\":").append(cpuTotalPct);
@@ -268,7 +276,16 @@ public class SystemTelemetry {
         info.tempC = -1.0;
         info.model = readFirstLine("/sys/class/kgsl/kgsl-3d0/gpu_model");
         if (info.model.isEmpty()) {
-            info.model = "Adreno GPU";
+            String soc = Build.VERSION.SDK_INT >= 31 ? Build.SOC_MODEL : Build.HARDWARE;
+            String socUp = (soc == null ? "" : soc).toUpperCase(Locale.US);
+            String hwUp = (Build.HARDWARE == null ? "" : Build.HARDWARE).toUpperCase(Locale.US);
+            if (socUp.contains("MT6991") || hwUp.contains("MT6991")) {
+                info.model = "Immortalis-G925 (MT6991)";
+            } else if (socUp.contains("MT") || hwUp.contains("MT")) {
+                info.model = "ARM Mali / Immortalis (" + (socUp.isEmpty() ? hwUp : socUp) + ")";
+            } else {
+                info.model = "Adreno GPU";
+            }
         }
         int busy = readGpuBusyPct();
         int cur = readFreqMhzFromHz("/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq");
