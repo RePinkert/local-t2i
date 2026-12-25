@@ -188,8 +188,8 @@ def test_vk_security_and_redlines():
     assert "x-at2i-token" in server.lower()
     assert "ACTION_OPEN_DOCUMENT_TREE" in activity
     assert "EXTRA_ALLOW_MULTIPLE" in activity
-    assert "android:versionName=\"0.5.3\"" in manifest
-    assert "android:versionCode=\"6\"" in manifest
+    assert "android:versionName=\"0.5.4\"" in manifest
+    assert "android:versionCode=\"7\"" in manifest
     assert "com.at2i.nodevk.MainActivity" in manifest
     assert "com.at2i.nodevk.NodeService" in manifest
     assert "android:extractNativeLibs=\"true\"" in manifest
@@ -502,3 +502,15 @@ def test_vk_ui_does_not_overflow_at_phone_width():
     assert "flex-wrap: wrap" in block
     block = text[text.index(".where {"):text.index("}", text.index(".where {"))]
     assert "min-width: 0" in block
+
+
+def test_vk_compile_entries_share_busy_state_and_show_running_progress():
+    ui = _ui()
+    assert "recompileBtn.disabled = true" in ui
+    assert "recompileBtn.disabled = false" in ui
+    assert "function refreshProgress" in ui
+    assert "已显示当前任务的进度" in ui
+    store = (SRC / "CompiledStore.java").read_text(encoding="utf-8")
+    server = (SRC / "NodeServer.java").read_text(encoding="utf-8")
+    assert "public synchronized void adoptQuant(" in store
+    assert "store.adoptQuant(body.optString" in server

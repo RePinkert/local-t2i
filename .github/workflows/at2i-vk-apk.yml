@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: Publish prerelease at2i-vk-v0.5.3
+        description: Publish prerelease at2i-vk-v0.5.4
         required: false
         default: "false"
         type: string
@@ -56,23 +56,23 @@ jobs:
           python3 research/executorch/build_t2i_apk.py
           /opt/android-sdk/build-tools/35.0.0/apksigner verify --verbose artifacts/at2i-vk.apk | head -n 12
           /opt/android-sdk/build-tools/35.0.0/zipalign -c -P 16 4 artifacts/at2i-vk.apk
-          cp artifacts/at2i-vk.apk artifacts/at2i-vk-v0.5.3.apk
-          sha256sum artifacts/at2i-vk-v0.5.3.apk > artifacts/at2i-vk-v0.5.3.sha256
+          cp artifacts/at2i-vk.apk artifacts/at2i-vk-v0.5.4.apk
+          sha256sum artifacts/at2i-vk-v0.5.4.apk > artifacts/at2i-vk-v0.5.4.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: at2i-vk-v0.5.3
+          name: at2i-vk-v0.5.4
           path: |
-            artifacts/at2i-vk-v0.5.3.apk
-            artifacts/at2i-vk-v0.5.3.sha256
+            artifacts/at2i-vk-v0.5.4.apk
+            artifacts/at2i-vk-v0.5.4.sha256
       - name: Publish prerelease
         if: inputs.publish_release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete at2i-vk-v0.5.3 --yes 2>/dev/null || true
-          gh release create at2i-vk-v0.5.3 \
+          gh release delete at2i-vk-v0.5.4 --yes 2>/dev/null || true
+          gh release create at2i-vk-v0.5.4 \
             --target "${{ github.sha }}" \
             --prerelease \
-            --title "at2i-vk v0.5.3 (fix phone-width layout overflow)" \
-            --notes "at2i-vk v0.5.3 fixes the phone-width layout overflow: the fourth model tab with its status badge pushed the header wider than the screen, clipping the right edge of the page (progress text, hints, chips). Narrow screens now wrap the header, tighten tab padding, and let the meter meta wrap. Android 0.5.3 / versionCode 6." \
-            artifacts/at2i-vk-v0.5.3.apk artifacts/at2i-vk-v0.5.3.sha256
+            --title "at2i-vk v0.5.4 (sync the two precompile buttons' busy state)" \
+            --notes "at2i-vk v0.5.4: the create-view precompile button and the model dialog precompile button now share one busy state. Opening the model dialog while a compile is running refreshes /progress immediately and shows the running meter, a second click on the disabled entry no longer reports an invisible conflict, and a compile request no longer marks the kernel as explicitly user-chosen. Android 0.5.4 / versionCode 7." \
+            artifacts/at2i-vk-v0.5.4.apk artifacts/at2i-vk-v0.5.4.sha256
