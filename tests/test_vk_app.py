@@ -188,8 +188,8 @@ def test_vk_security_and_redlines():
     assert "x-at2i-token" in server.lower()
     assert "ACTION_OPEN_DOCUMENT_TREE" in activity
     assert "EXTRA_ALLOW_MULTIPLE" in activity
-    assert "android:versionName=\"0.5.1\"" in manifest
-    assert "android:versionCode=\"4\"" in manifest
+    assert "android:versionName=\"0.5.2\"" in manifest
+    assert "android:versionCode=\"5\"" in manifest
     assert "com.at2i.nodevk.MainActivity" in manifest
     assert "com.at2i.nodevk.NodeService" in manifest
     assert "android:extractNativeLibs=\"true\"" in manifest
@@ -463,3 +463,32 @@ def test_vk_state_file_is_never_clobbered_by_a_second_store():
     assert "if (changed) {" in store
     assert "state.json.bad" in store
     assert "galleryFileIn" in activity
+
+
+def test_vk_soc_detection_selects_the_kernel_automatically():
+    store = (SRC / "CompiledStore.java").read_text(encoding="utf-8")
+    server = (SRC / "NodeServer.java").read_text(encoding="utf-8")
+    assert "quant_explicit" in store
+    assert "public String recommendedQuant()" in store
+    assert "SystemTelemetry.isDimensity9400Class() ? TURBO_QUANT : DEFAULT_QUANT" in store
+    assert "maybeAutoPrepare" in server
+    assert "startBackgroundCompile" in server
+    assert "auto_quant" in store
+
+
+def test_vk_kernel_switch_auto_compiles_and_cleans_the_old_kernel():
+    store = (SRC / "CompiledStore.java").read_text(encoding="utf-8")
+    server = (SRC / "NodeServer.java").read_text(encoding="utf-8")
+    ui = _ui()
+    assert "cleanupOtherQuants" in store
+    assert "cleanupStaleCompiledLocked" in store
+    assert "/models/cleanup" in server
+    assert "cleanupQuantsBtn" in ui
+    assert "idleTimer" in ui
+
+
+def test_vk_signing_keystore_is_pinned_across_builds():
+    ks = VK / "at2i-vk-debug.keystore"
+    assert ks.is_file() and ks.stat().st_size > 0
+    script = (ROOT / "research" / "executorch" / "build_t2i_apk.py").read_text(encoding="utf-8")
+    assert "at2i-vk-debug.keystore" in script

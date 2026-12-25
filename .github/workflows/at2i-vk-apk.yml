@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: Publish prerelease at2i-vk-v0.5.1
+        description: Publish prerelease at2i-vk-v0.5.2
         required: false
         default: "false"
         type: string
@@ -56,23 +56,23 @@ jobs:
           python3 research/executorch/build_t2i_apk.py
           /opt/android-sdk/build-tools/35.0.0/apksigner verify --verbose artifacts/at2i-vk.apk | head -n 12
           /opt/android-sdk/build-tools/35.0.0/zipalign -c -P 16 4 artifacts/at2i-vk.apk
-          cp artifacts/at2i-vk.apk artifacts/at2i-vk-v0.5.1.apk
-          sha256sum artifacts/at2i-vk-v0.5.1.apk > artifacts/at2i-vk-v0.5.1.sha256
+          cp artifacts/at2i-vk.apk artifacts/at2i-vk-v0.5.2.apk
+          sha256sum artifacts/at2i-vk-v0.5.2.apk > artifacts/at2i-vk-v0.5.2.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: at2i-vk-v0.5.1
+          name: at2i-vk-v0.5.2
           path: |
-            artifacts/at2i-vk-v0.5.1.apk
-            artifacts/at2i-vk-v0.5.1.sha256
+            artifacts/at2i-vk-v0.5.2.apk
+            artifacts/at2i-vk-v0.5.2.sha256
       - name: Publish prerelease
         if: inputs.publish_release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete at2i-vk-v0.5.1 --yes 2>/dev/null || true
-          gh release create at2i-vk-v0.5.1 \
+          gh release delete at2i-vk-v0.5.2 --yes 2>/dev/null || true
+          gh release create at2i-vk-v0.5.2 \
             --target "${{ github.sha }}" \
             --prerelease \
-            --title "at2i-vk v0.5.1 (model popup, per-kernel readiness, auto-prepare)" \
-            --notes "at2i-vk v0.5.1 fixes the v0.5.0 pre-release issues: model preparation is now a closable popup with a collapsible progress strip instead of a banner block that squeezed the three-column studio, the v3 layout is restored, model state refreshes after every job, readiness is judged per INT4/W4A8 kernel and raw sources survive a compile so switching kernels recompiles instead of silently doing nothing, and generating without a ready model starts the download and compile flow automatically." \
-            artifacts/at2i-vk-v0.5.1.apk artifacts/at2i-vk-v0.5.1.sha256
+            --title "at2i-vk v0.5.2 (SoC auto kernel switch + stale cache cleanup)" \
+            --notes "at2i-vk v0.5.2: on a Dimensity device the W4A8 kernel is now selected automatically (a manual chip choice is remembered), a kernel that has sources but no artifacts is compiled in the background on startup or after a switch, stale artifacts of the other kernel are cleaned after a successful compile, and a stable debug signing key keeps future upgrades installable without uninstalling. Android 0.5.2 / versionCode 5." \
+            artifacts/at2i-vk-v0.5.2.apk artifacts/at2i-vk-v0.5.2.sha256
