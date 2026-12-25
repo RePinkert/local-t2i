@@ -1454,15 +1454,18 @@ public final class CompiledStore {
 
     public synchronized long cleanupOtherQuants(String keepQuant) {
         String keep = normalizeQuant(keepQuant);
+        String keepTe = teQuantFor(keep);
         long freed = 0L;
         for (int i = 0; i < QUANT_IDS.length; i++) {
             String q = QUANT_IDS[i];
+            if (!q.equals(keepTe)) {
+                File te = new File(new File(compiledDir, "te"), q);
+                freed += dirBytes(te);
+                deleteRecursive(te);
+            }
             if (q.equals(keep)) {
                 continue;
             }
-            File te = new File(new File(compiledDir, "te"), q);
-            freed += dirBytes(te);
-            deleteRecursive(te);
             File ditRoot = new File(compiledDir, "dit");
             File[] dirs = ditRoot.listFiles();
             if (dirs != null) {

@@ -335,6 +335,12 @@ public class SystemTelemetry {
         info.skel = "";
         info.fastrpc = "unknown";
         info.vendorQnn = false;
+        if (!isQualcommSoC()) {
+            info.present = false;
+            info.source = "unavailable";
+            info.status = "当前芯片无高通 Hexagon HTP（自动走 Vulkan GPU）";
+            return info;
+        }
         String appLibDir = context != null && context.getApplicationInfo() != null
                 ? context.getApplicationInfo().nativeLibraryDir : "";
         if (appLibDir != null && !appLibDir.isEmpty()) {
@@ -678,14 +684,17 @@ public class SystemTelemetry {
         return "默认使用 INT4 稳定内核（Adreno / 通用 Vulkan 兼容性最佳）";
     }
 
-    public static boolean hasUsableNpu(Context context) {
+    public static boolean isQualcommSoC() {
         String soc = Build.VERSION.SDK_INT >= 31 ? Build.SOC_MODEL : Build.HARDWARE;
         String combined = ((soc == null ? "" : soc) + " " + (Build.HARDWARE == null ? "" : Build.HARDWARE)).toUpperCase(Locale.US);
         if (combined.contains("MT") || combined.contains("EXYNOS") || combined.contains("KIRIN") || combined.contains("TENSOR")) {
             return false;
         }
-        boolean isQcom = combined.contains("QCOM") || combined.contains("SM8") || combined.contains("SM7") || combined.contains("KALAMA") || combined.contains("PINEAPPLE") || combined.contains("SUN");
-        if (!isQcom) {
+        return combined.contains("QCOM") || combined.contains("SM8") || combined.contains("SM7") || combined.contains("KALAMA") || combined.contains("PINEAPPLE") || combined.contains("SUN");
+    }
+
+    public static boolean hasUsableNpu(Context context) {
+        if (!isQualcommSoC()) {
             return false;
         }
         NpuInfo npu = readNpuInfo(context, false, "idle");

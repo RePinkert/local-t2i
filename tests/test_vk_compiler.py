@@ -42,6 +42,7 @@ def test_compiler_supports_gguf_multi_lora_and_repack_quant():
 def test_compiled_store_slimming_and_multi_lora_overlay():
     store = (VK_JAVA / "CompiledStore.java").read_text(encoding="utf-8")
     assert "teQuantFor" in store
+    assert "String keepTe = teQuantFor(keep);" in store
     assert "ensureDitLoraOverlay" in store
     assert "tryRepackDitQuant" in store
     assert "dst.delete()" in store
