@@ -221,6 +221,14 @@ nav.tabbar {
   padding: var(--space-2);
   overflow: hidden;
 }
+@media (max-width: 759px) {
+  .studio {
+    flex: 0 0 auto;
+  }
+  .stage-col, .controls-col {
+    flex-shrink: 0;
+  }
+}
 @media (min-width: 760px) {
   .viewport {
     overflow: hidden;
@@ -1425,7 +1433,7 @@ function applyModels(data) {
 }
 
 function updateStrip() {
-  const show = (!state.ready || prepareBusy) && !prepCollapsed;
+  const show = prepareBusy || (!state.ready && !prepCollapsed);
   setupCard.hidden = !show;
   prepMeterBox.hidden = !prepareBusy;
   modalMeterBox.hidden = !prepareBusy;
@@ -1485,13 +1493,14 @@ async function refreshAll() {
     const [hRes, sRes, mRes] = await Promise.all([fetch('/health'), fetch('/settings'), fetch('/models')]);
     if (hRes.ok) {
       const h = await hRes.json();
-      where.textContent = (h.soc_model || h.device_model || 'Android') + ' · Vulkan ' + (h.version || '0.5.4');
+      where.textContent = (h.soc_model || h.device_model || 'Android') + ' · Vulkan ' + (h.version || '0.5.5');
     }
     if (sRes.ok) { applySettings(await sRes.json()); }
     if (mRes.ok) { applyModels(await mRes.json()); }
   } catch (e) {
     where.textContent = '正在重连本机引擎…';
   }
+  requestAnimationFrame(fitPreviewFrame);
 }
 
 async function postSettingPatch(patch) {
