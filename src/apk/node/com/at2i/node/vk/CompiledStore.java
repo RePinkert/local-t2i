@@ -190,8 +190,12 @@ public final class CompiledStore {
         return new File(vaeDir(), "flux2_vae_t256_fp16.pte");
     }
 
+    public static String teQuantFor(String quant) {
+        return DEFAULT_QUANT;
+    }
+
     public File teDir(String quant) {
-        File d = new File(new File(compiledDir, "te"), normalizeQuant(quant));
+        File d = new File(new File(compiledDir, "te"), teQuantFor(quant));
         ensureDir(d);
         return d;
     }
@@ -224,6 +228,36 @@ public final class CompiledStore {
 
     public File ditChunkFile(String ckptId, String quant, int idx) {
         return new File(ditDir(ckptId, quant), "moss_c" + idx + ".pte");
+    }
+
+    public File ditLoraDir(String ckptId, String quant) {
+        String cid = safeName(ckptId);
+        if (cid.isEmpty()) {
+            cid = "default";
+        }
+        File d = new File(new File(new File(compiledDir, "dit"), cid), normalizeQuant(quant) + "_lora");
+        ensureDir(d);
+        return d;
+    }
+
+    public File ditLoraChunkFile(String ckptId, String quant, int idx) {
+        return new File(ditLoraDir(ckptId, quant), "moss_c" + idx + ".pte");
+    }
+
+    public File ditLoraSigFile(String ckptId, String quant) {
+        return new File(ditLoraDir(ckptId, quant), "lora_sig.txt");
+    }
+
+    public static final class LoraItem {
+        public final File file;
+        public final String name;
+        public final float strength;
+
+        public LoraItem(File file, String name, float strength) {
+            this.file = file;
+            this.name = name;
+            this.strength = strength;
+        }
     }
 
     public static String normalizeQuant(String quant) {
@@ -1014,11 +1048,6 @@ public final class CompiledStore {
             if (name.toLowerCase(Locale.US).endsWith("tokenizer.json")) {
                 return importTokenizerUri(uri, name);
             }
-            if (name.toLowerCase(Locale.US).endsWith(".gguf")) {
-                resp.put("ok", false);
-                resp.put("error", "检测到 .gguf 格式：本版本为通用 Vulkan GPU 引擎，请导入 MOSS 社区版或官方 .safetensors 模型（高通 NPU 机型请使用正式版 v3.0.0）");
-                return resp;
-            }
             ParcelFileDescriptor pfd = cr.openFileDescriptor(uri, "r");
             if (pfd == null) {
                 resp.put("ok", false);
@@ -1610,8 +1639,11 @@ public final class CompiledStore {
             JSONArray ckpts = getCheckpointsLocked();
             for (int i = 0; i < ckpts.length(); i++) {
                 JSONObject c = ckpts.optJSONObject(i);
-                if (c != null && !isDitCompiledLocked(c, q) && hasSourceLocked(c)) {
-                    dirtyCkpts.add(new JSONObject(c.toString()));
+                if (c != null && !isDitCompiledLocked(c, q)) {
+                    String otherQ = TURBO_QUANT.equals(q) ? DEFAULT_QUANT : TURBO_QUANT;
+                    if (hasSourceLocked(c) || isDitCompiledLocked(c, otherQ)) {
+                        dirtyCkpts.add(new JSONObject(c.toString()));
+                    }
                 }
             }
             if (requireReady) {
@@ -1691,8 +1723,9 @@ public final class CompiledStore {
 
         if (needTe) {
             try {
-                File tplC4 = ensureTemplateExtracted("qwen35_c4_" + q + ".at2t.gz");
-                File tplLast = ensureTemplateExtracted("qwen35_c4_last_" + q + ".at2t.gz");
+                String teQ = teQuantFor(q);
+                File tplC4 = ensureTemplateExtracted("qwen35_c4_" + teQ + ".at2t.gz");
+                File tplLast = ensureTemplateExtracted("qwen35_c4_last_" + teQ + ".at2t.gz");
                 boolean hasCr = teSrc.optBoolean("has_cr_override", false);
                 boolean forceCr = teSrc.optBoolean("force_cr", false);
                 int crGs = teSrc.optInt("cr_gs_override", 256);
@@ -1753,6 +1786,12 @@ public final class CompiledStore {
             JSONObject ckpt = dirtyCkpts.get(ci);
             String ckptId = ckpt.optString("id");
             String ckptLabel = ckpt.optString("label", ckptId);
+            String otherQ = TURBO_QUANT.equals(q) ? DEFAULT_QUANT : TURBO_QUANT;
+            if (!hasSourceLocked(ckpt) && isDitReady(ckptId, otherQ)) {
+                tryRepackDitQuant(ckptId, otherQ, q, cb, cancel);
+                doneSteps += 7;
+                continue;
+            }
             boolean hasCr = ckpt.optBoolean("has_cr_override", false);
             boolean forceCr = ckpt.optBoolean("force_cr", false);
             int crGs = ckpt.optInt("cr_gs_override", 256);
@@ -1836,6 +1875,178 @@ public final class CompiledStore {
         }
         if (cb != null) {
             cb.onProgress("compile", "done", 100, "本地预编译完成，可以开始出图", 0L);
+        }
+    }
+
+    public void ensureDitLoraOverlay(
+            String ckptId,
+            String quant,
+            String tier,
+            List<LoraItem> loras,
+            ProgressCb cb,
+            AtomicBoolean cancel) throws Exception {
+        if (loras == null || loras.isEmpty()) {
+            return;
+        }
+        String q = normalizeQuant(quant);
+        String t = normalizeTier(tier);
+        StringBuilder sigSb = new StringBuilder();
+        sigSb.append(ckptId).append('|').append(q).append('|').append(t);
+        for (int i = 0; i < loras.size(); i++) {
+            LoraItem li = loras.get(i);
+            sigSb.append('|').append(li.name).append(':').append(li.file.length())
+                    .append(':').append(li.file.lastModified()).append(':')
+                    .append(String.format(Locale.US, "%.3f", li.strength));
+        }
+        String wantedSig = sigSb.toString();
+        File sigFile = ditLoraSigFile(ckptId, q);
+        if (sigFile.isFile()) {
+            try {
+                if (wantedSig.equals(readUtf8(sigFile).trim())) {
+                    boolean allOk = true;
+                    for (int i = 0; i < 5; i++) {
+                        File f = ditLoraChunkFile(ckptId, q, i);
+                        if (!f.isFile() || f.length() <= 1024) {
+                            allOk = false;
+                            break;
+                        }
+                    }
+                    if (allOk) {
+                        return;
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        NativeCompiler.nativeResetCancel();
+        int n = loras.size();
+        ParcelFileDescriptor[] pfds = new ParcelFileDescriptor[n];
+        int[] fds = new int[n];
+        float[] strengths = new float[n];
+        long startMs = System.currentTimeMillis();
+        try {
+            for (int i = 0; i < n; i++) {
+                pfds[i] = ParcelFileDescriptor.open(loras.get(i).file, ParcelFileDescriptor.MODE_READ_ONLY);
+                fds[i] = pfds[i].getFd();
+                strengths[i] = loras.get(i).strength;
+            }
+            for (int i = 0; i < 5; i++) {
+                checkCancel(cancel);
+                int cnt = DIT_CHUNK_COUNTS[i];
+                int base = DIT_CHUNK_BASES[i];
+                File tpl = ensureTemplateExtracted("moss_c" + cnt + "_t" + t + "_" + q + ".at2t.gz");
+                File basePte = ditChunkFile(ckptId, q, i);
+                File outPte = ditLoraChunkFile(ckptId, q, i);
+                String lbl = "合并 LoRA 分片 " + (i + 1) + "/5";
+                emitCompile(cb, "lora_merge", i, 5, lbl, startMs);
+                String err = NativeCompiler.nativeCompileDitLoraFromPte(
+                        basePte.getAbsolutePath(),
+                        tpl.getAbsolutePath(),
+                        outPte.getAbsolutePath(),
+                        base,
+                        fds,
+                        strengths,
+                        makeStepListener(cb, "lora_merge", i, 5, lbl, startMs));
+                if (!err.isEmpty()) {
+                    throw new IOException("LoRA 合并失败：" + err);
+                }
+            }
+            FileOutputStream fos = new FileOutputStream(sigFile);
+            try {
+                fos.write(wantedSig.getBytes(StandardCharsets.UTF_8));
+                fos.getFD().sync();
+            } finally {
+                fos.close();
+            }
+        } finally {
+            for (int i = 0; i < n; i++) {
+                if (pfds[i] != null) {
+                    try {
+                        pfds[i].close();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }
+    }
+
+    public boolean tryRepackDitQuant(String ckptId, String srcQuant, String dstQuant, ProgressCb cb, AtomicBoolean cancel) throws Exception {
+        String sq = normalizeQuant(srcQuant);
+        String dq = normalizeQuant(dstQuant);
+        if (sq.equals(dq)) {
+            return true;
+        }
+        String tier;
+        synchronized (this) {
+            JSONObject ckpt = findCheckpointLocked(ckptId);
+            if (ckpt == null || !isDitCompiledLocked(ckpt, sq)) {
+                return false;
+            }
+            tier = ditTierLocked(ckpt, sq);
+            if (tier.isEmpty()) {
+                tier = currentTier();
+            }
+        }
+        NativeCompiler.nativeResetCancel();
+        long startMs = System.currentTimeMillis();
+        copyFileSimple(ditStemFile(ckptId, sq), ditStemFile(ckptId, dq));
+        copyFileSimple(ditHeadFile(ckptId, sq), ditHeadFile(ckptId, dq));
+        for (int i = 0; i < 5; i++) {
+            checkCancel(cancel);
+            int cnt = DIT_CHUNK_COUNTS[i];
+            File srcTpl = ensureTemplateExtracted("moss_c" + cnt + "_t" + tier + "_" + sq + ".at2t.gz");
+            File dstTpl = ensureTemplateExtracted("moss_c" + cnt + "_t" + tier + "_" + dq + ".at2t.gz");
+            String lbl = "无源转换内核分片 " + (i + 1) + "/5 (" + dq + ")";
+            emitCompile(cb, "repack_quant", i, 5, lbl, startMs);
+            String err = NativeCompiler.nativeRepackQuant(
+                    ditChunkFile(ckptId, sq, i).getAbsolutePath(),
+                    srcTpl.getAbsolutePath(),
+                    dstTpl.getAbsolutePath(),
+                    ditChunkFile(ckptId, dq, i).getAbsolutePath(),
+                    makeStepListener(cb, "repack_quant", i, 5, lbl, startMs));
+            if (!err.isEmpty()) {
+                throw new IOException(err);
+            }
+        }
+        synchronized (this) {
+            JSONObject live = findCheckpointLocked(ckptId);
+            if (live != null) {
+                JSONObject tiers = live.optJSONObject("compiled_tiers");
+                if (tiers == null) {
+                    tiers = new JSONObject();
+                }
+                tiers.put(dq, tier);
+                live.put("compiled_tiers", tiers);
+                live.put("compiled_quant", dq);
+                live.put("compiled_tier", tier);
+                live.put("compiled_error", "");
+                saveStateLocked();
+            }
+        }
+        return true;
+    }
+
+    private static void copyFileSimple(File src, File dst) throws IOException {
+        File tmp = new File(dst.getParentFile(), dst.getName() + ".part");
+        FileInputStream fis = new FileInputStream(src);
+        FileOutputStream fos = new FileOutputStream(tmp);
+        byte[] buf = new byte[131072];
+        try {
+            int n;
+            while ((n = fis.read(buf)) > 0) {
+                fos.write(buf, 0, n);
+            }
+            fos.getFD().sync();
+        } finally {
+            fos.close();
+            fis.close();
+        }
+        if (dst.exists()) {
+            dst.delete();
+        }
+        if (!tmp.renameTo(dst)) {
+            tmp.delete();
+            throw new IOException("无法复制分片：" + dst.getName());
         }
     }
 
@@ -2073,6 +2284,9 @@ public final class CompiledStore {
                     }
                 }
                 compileMissingOrDirty(q, t, cb, cancel, false);
+                if (dst.isFile() && isRoleReady(e.role, q)) {
+                    dst.delete();
+                }
             }
             doneGlobal += e.sizeBytes > 0 ? e.sizeBytes : dst.length();
         }

@@ -159,6 +159,119 @@ Java_com_at2i_node_vk_NativeCompiler_nativeRepackDit(
 }
 
 JNIEXPORT jstring JNICALL
+Java_com_at2i_node_vk_NativeCompiler_nativeCompilePteWithLorasFd(
+    JNIEnv* env,
+    jclass,
+    jint srcFd,
+    jstring at2tGzPath,
+    jstring outPtePath,
+    jint layerBase,
+    jstring prefixOverride,
+    jboolean hasConvrotOverride,
+    jboolean forceConvrot,
+    jint convrotGsOverride,
+    jintArray loraFds,
+    jfloatArray loraStrengths,
+    jobject listener) {
+    std::vector<at2i::LoraSpec> loras;
+    if (loraFds != nullptr && loraStrengths != nullptr) {
+        jsize nf = env->GetArrayLength(loraFds);
+        jsize ns = env->GetArrayLength(loraStrengths);
+        jsize n = nf < ns ? nf : ns;
+        if (n > 0) {
+            jint* fds = env->GetIntArrayElements(loraFds, nullptr);
+            jfloat* strs = env->GetFloatArrayElements(loraStrengths, nullptr);
+            for (jsize i = 0; i < n; ++i) {
+                at2i::LoraSpec sp;
+                sp.fd = static_cast<int>(fds[i]);
+                sp.strength = static_cast<float>(strs[i]);
+                loras.push_back(sp);
+            }
+            env->ReleaseIntArrayElements(loraFds, fds, JNI_ABORT);
+            env->ReleaseFloatArrayElements(loraStrengths, strs, JNI_ABORT);
+        }
+    }
+    std::string err;
+    bool ok = at2i::compile_pte_with_loras_fd(
+        static_cast<int>(srcFd),
+        jstr_to_utf8(env, at2tGzPath),
+        jstr_to_utf8(env, outPtePath),
+        static_cast<int>(layerBase),
+        jstr_to_utf8(env, prefixOverride),
+        hasConvrotOverride == JNI_TRUE,
+        forceConvrot == JNI_TRUE,
+        static_cast<int>(convrotGsOverride),
+        loras,
+        make_cb(env, listener),
+        &g_cancel,
+        err);
+    return env->NewStringUTF(ok ? "" : (err.empty() ? "compile with loras failed" : err.c_str()));
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_at2i_node_vk_NativeCompiler_nativeCompileDitLoraFromPte(
+    JNIEnv* env,
+    jclass,
+    jstring basePtePath,
+    jstring at2tGzPath,
+    jstring outPtePath,
+    jint layerBase,
+    jintArray loraFds,
+    jfloatArray loraStrengths,
+    jobject listener) {
+    std::vector<at2i::LoraSpec> loras;
+    if (loraFds != nullptr && loraStrengths != nullptr) {
+        jsize nf = env->GetArrayLength(loraFds);
+        jsize ns = env->GetArrayLength(loraStrengths);
+        jsize n = nf < ns ? nf : ns;
+        if (n > 0) {
+            jint* fds = env->GetIntArrayElements(loraFds, nullptr);
+            jfloat* strs = env->GetFloatArrayElements(loraStrengths, nullptr);
+            for (jsize i = 0; i < n; ++i) {
+                at2i::LoraSpec sp;
+                sp.fd = static_cast<int>(fds[i]);
+                sp.strength = static_cast<float>(strs[i]);
+                loras.push_back(sp);
+            }
+            env->ReleaseIntArrayElements(loraFds, fds, JNI_ABORT);
+            env->ReleaseFloatArrayElements(loraStrengths, strs, JNI_ABORT);
+        }
+    }
+    std::string err;
+    bool ok = at2i::compile_dit_lora_from_pte(
+        jstr_to_utf8(env, basePtePath),
+        jstr_to_utf8(env, at2tGzPath),
+        jstr_to_utf8(env, outPtePath),
+        static_cast<int>(layerBase),
+        loras,
+        make_cb(env, listener),
+        &g_cancel,
+        err);
+    return env->NewStringUTF(ok ? "" : (err.empty() ? "lora overlay compile failed" : err.c_str()));
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_at2i_node_vk_NativeCompiler_nativeRepackQuant(
+    JNIEnv* env,
+    jclass,
+    jstring srcPtePath,
+    jstring srcAt2tGz,
+    jstring dstAt2tGz,
+    jstring dstPtePath,
+    jobject listener) {
+    std::string err;
+    bool ok = at2i::repack_quant(
+        jstr_to_utf8(env, srcPtePath),
+        jstr_to_utf8(env, srcAt2tGz),
+        jstr_to_utf8(env, dstAt2tGz),
+        jstr_to_utf8(env, dstPtePath),
+        make_cb(env, listener),
+        &g_cancel,
+        err);
+    return env->NewStringUTF(ok ? "" : (err.empty() ? "repack quant failed" : err.c_str()));
+}
+
+JNIEXPORT jstring JNICALL
 Java_com_at2i_node_vk_NativeCompiler_nativeSha256Fd(
     JNIEnv* env,
     jclass,

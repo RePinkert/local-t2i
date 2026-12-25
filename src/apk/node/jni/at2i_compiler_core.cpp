@@ -531,11 +531,14 @@ struct TensorInfo {
     std::vector<int64_t> shape;
     uint64_t start = 0;
     uint64_t end = 0;
+    int ggml_type = -1;
 };
 
 struct SafetensorsDoc {
     uint64_t data_base = 0;
     int64_t file_size = 0;
+    bool is_gguf = false;
+    uint32_t gguf_align = 32;
     std::unordered_map<std::string, TensorInfo> tensors;
     std::unordered_map<std::string, std::string> meta;
     JsonVal qmeta;
@@ -553,6 +556,357 @@ struct SafetensorsDoc {
     int layer_count = 0;
     int tensor_count = 0;
 };
+
+struct GgufReader {
+    int fd = -1;
+    uint64_t pos = 0;
+    uint64_t file_size = 0;
+
+    bool read_bytes(void* dst, size_t n, std::string& err) {
+        if (pos + n > file_size) {
+            err = "GGUF 文件截断";
+            return false;
+        }
+        if (!pread_exact(fd, dst, n, pos, err)) {
+            return false;
+        }
+        pos += n;
+        return true;
+    }
+
+    bool read_u32(uint32_t& out, std::string& err) {
+        uint8_t b[4];
+        if (!read_bytes(b, 4, err)) return false;
+        out = read_u32_le(b);
+        return true;
+    }
+
+    bool read_u64(uint64_t& out, std::string& err) {
+        uint8_t b[8];
+        if (!read_bytes(b, 8, err)) return false;
+        out = read_u64_le(b);
+        return true;
+    }
+
+    bool read_str(std::string& out, std::string& err) {
+        uint64_t len = 0;
+        if (!read_u64(len, err)) return false;
+        if (len > (16ULL << 20)) {
+            err = "GGUF 字符串长度异常";
+            return false;
+        }
+        out.assign(static_cast<size_t>(len), '\0');
+        if (len > 0 && !read_bytes(out.data(), static_cast<size_t>(len), err)) return false;
+        return true;
+    }
+
+    bool skip_val(uint32_t vtype, std::string& err) {
+        switch (vtype) {
+            case 0: case 1: case 7: pos += 1; return pos <= file_size;
+            case 2: case 3: pos += 2; return pos <= file_size;
+            case 4: case 5: case 6: pos += 4; return pos <= file_size;
+            case 10: case 11: case 12: pos += 8; return pos <= file_size;
+            case 8: {
+                std::string tmp;
+                return read_str(tmp, err);
+            }
+            case 9: {
+                uint32_t elem_type = 0;
+                uint64_t count = 0;
+                if (!read_u32(elem_type, err) || !read_u64(count, err)) return false;
+                if (elem_type <= 7 || (elem_type >= 10 && elem_type <= 12)) {
+                    size_t esz = (elem_type == 0 || elem_type == 1 || elem_type == 7) ? 1
+                               : (elem_type == 2 || elem_type == 3) ? 2
+                               : (elem_type <= 6) ? 4 : 8;
+                    pos += count * esz;
+                    return pos <= file_size;
+                }
+                for (uint64_t i = 0; i < count; ++i) {
+                    if (!skip_val(elem_type, err)) return false;
+                }
+                return true;
+            }
+            default:
+                err = "未知的 GGUF 元数据类型：" + std::to_string(vtype);
+                return false;
+        }
+    }
+};
+
+std::string ggml_type_name(uint32_t t) {
+    switch (t) {
+        case 0: return "F32";
+        case 1: return "F16";
+        case 2: return "GGML_Q4_0";
+        case 8: return "GGML_Q8_0";
+        case 12: return "GGML_Q4_K";
+        case 13: return "GGML_Q5_K";
+        case 14: return "GGML_Q6_K";
+        case 30: return "BF16";
+        default: return "GGML_T" + std::to_string(t);
+    }
+}
+
+void ggml_block_info(const std::string& dt, int64_t& block_elems, size_t& block_bytes) {
+    if (dt == "GGML_Q4_0") { block_elems = 32; block_bytes = 18; return; }
+    if (dt == "GGML_Q8_0") { block_elems = 32; block_bytes = 34; return; }
+    if (dt == "GGML_Q4_K") { block_elems = 256; block_bytes = 144; return; }
+    if (dt == "GGML_Q5_K") { block_elems = 256; block_bytes = 176; return; }
+    if (dt == "GGML_Q6_K") { block_elems = 256; block_bytes = 210; return; }
+    block_elems = 1;
+    block_bytes = dtype_bytes(dt);
+}
+
+bool load_gguf_doc(int fd, const std::string& display_name, int64_t known_size, SafetensorsDoc& doc, std::string& err) {
+    (void)display_name;
+    doc.is_gguf = true;
+    doc.gguf_align = 32;
+    GgufReader r;
+    r.fd = fd;
+    r.pos = 4;
+    r.file_size = static_cast<uint64_t>(doc.file_size > 0 ? doc.file_size : known_size);
+    uint32_t ver = 0;
+    uint64_t n_tensors = 0;
+    uint64_t n_kv = 0;
+    if (!r.read_u32(ver, err) || !r.read_u64(n_tensors, err) || !r.read_u64(n_kv, err)) {
+        return false;
+    }
+    if (ver < 2 || ver > 3) {
+        err = "不支持的 GGUF 版本：" + std::to_string(ver);
+        return false;
+    }
+    for (uint64_t i = 0; i < n_kv; ++i) {
+        std::string key;
+        uint32_t vtype = 0;
+        if (!r.read_str(key, err) || !r.read_u32(vtype, err)) return false;
+        if (key == "general.alignment" && vtype == 4) {
+            uint32_t al = 32;
+            if (!r.read_u32(al, err)) return false;
+            if (al > 0) doc.gguf_align = al;
+        } else {
+            if (!r.skip_val(vtype, err)) return false;
+        }
+    }
+    std::vector<std::string> keys;
+    keys.reserve(static_cast<size_t>(n_tensors));
+    std::map<std::string, int> dtype_counts;
+    for (uint64_t i = 0; i < n_tensors; ++i) {
+        std::string name;
+        uint32_t ndims = 0;
+        if (!r.read_str(name, err) || !r.read_u32(ndims, err)) return false;
+        if (ndims > 8) {
+            err = "GGUF 张量维度异常：" + name;
+            return false;
+        }
+        std::vector<int64_t> raw_dims(ndims);
+        for (uint32_t d = 0; d < ndims; ++d) {
+            uint64_t dim_val = 0;
+            if (!r.read_u64(dim_val, err)) return false;
+            raw_dims[d] = static_cast<int64_t>(dim_val);
+        }
+        uint32_t gtype = 0;
+        uint64_t off = 0;
+        if (!r.read_u32(gtype, err) || !r.read_u64(off, err)) return false;
+        TensorInfo ti;
+        ti.dtype = ggml_type_name(gtype);
+        ti.ggml_type = static_cast<int>(gtype);
+        ti.shape.resize(ndims);
+        for (uint32_t d = 0; d < ndims; ++d) {
+            ti.shape[d] = raw_dims[ndims - 1 - d];
+        }
+        int64_t be = 1;
+        size_t bb = 0;
+        ggml_block_info(ti.dtype, be, bb);
+        int64_t numel = 1;
+        for (int64_t dv : ti.shape) numel *= dv;
+        uint64_t nbytes = (bb > 0) ? (static_cast<uint64_t>((numel + be - 1) / be) * bb) : 0;
+        ti.start = off;
+        ti.end = off + nbytes;
+        dtype_counts[ti.dtype]++;
+        keys.push_back(name);
+        doc.tensors.emplace(name, std::move(ti));
+    }
+    uint64_t al = doc.gguf_align > 0 ? doc.gguf_align : 32;
+    doc.data_base = ((r.pos + al - 1) / al) * al;
+    doc.tensor_count = static_cast<int>(keys.size());
+    if (dtype_counts["GGML_Q4_K"] > 0) doc.quant_format = "gguf_q4_k";
+    else if (dtype_counts["GGML_Q5_K"] > 0) doc.quant_format = "gguf_q5_k";
+    else if (dtype_counts["GGML_Q6_K"] > 0) doc.quant_format = "gguf_q6_k";
+    else if (dtype_counts["GGML_Q8_0"] > 0) doc.quant_format = "gguf_q8_0";
+    else if (dtype_counts["GGML_Q4_0"] > 0) doc.quant_format = "gguf_q4_0";
+    else if (dtype_counts["BF16"] > 0) doc.quant_format = "gguf_bf16";
+    else if (dtype_counts["F16"] > 0) doc.quant_format = "gguf_fp16";
+    else doc.quant_format = "gguf";
+
+    bool has_moss_dit = false;
+    const std::vector<std::string> dit_prefixes = {"model.diffusion_model.", "diffusion_model.", ""};
+    for (const auto& pfx : dit_prefixes) {
+        std::string marker = pfx + "layers.0.";
+        for (const auto& k : keys) {
+            if (starts_with(k, marker) && (k.find(".proj.qkv.") != std::string::npos || k.find(".proj.q.") != std::string::npos || k.find(".norm1.") != std::string::npos)) {
+                has_moss_dit = true;
+                doc.prefix = pfx;
+                break;
+            }
+        }
+        if (has_moss_dit) break;
+    }
+    doc.role = has_moss_dit ? "moss_dit" : "unsupported";
+    if (has_moss_dit) {
+        std::set<int> layer_ids;
+        std::string count_pfx = doc.prefix + "layers.";
+        for (const auto& k : keys) {
+            if (starts_with(k, count_pfx)) {
+                size_t pos = count_pfx.size();
+                size_t dot = k.find('.', pos);
+                if (dot != std::string::npos) {
+                    std::string idx_s = k.substr(pos, dot - pos);
+                    if (!idx_s.empty() && std::all_of(idx_s.begin(), idx_s.end(), ::isdigit)) {
+                        layer_ids.insert(std::stoi(idx_s));
+                    }
+                }
+            }
+        }
+        doc.layer_count = static_cast<int>(layer_ids.size());
+        if (doc.tensors.count(doc.prefix + "layers.0.proj.qkv.weight")) {
+            doc.qkv_layout = "fused";
+        } else if (doc.tensors.count(doc.prefix + "layers.0.proj.q.weight")) {
+            doc.qkv_layout = "separate";
+        }
+    }
+    return true;
+}
+
+void dequant_row_q4_0(const uint8_t* src, float* dst, int64_t k) {
+    const int64_t nb = k / 32;
+    for (int64_t i = 0; i < nb; ++i) {
+        const uint8_t* blk = src + i * 18;
+        float d = fp16_to_fp32(read_u16_le(blk));
+        const uint8_t* qs = blk + 2;
+        for (int j = 0; j < 16; ++j) {
+            int x0 = (qs[j] & 0x0F) - 8;
+            int x1 = (qs[j] >> 4) - 8;
+            dst[i * 32 + j] = x0 * d;
+            dst[i * 32 + j + 16] = x1 * d;
+        }
+    }
+}
+
+void dequant_row_q8_0(const uint8_t* src, float* dst, int64_t k) {
+    const int64_t nb = k / 32;
+    for (int64_t i = 0; i < nb; ++i) {
+        const uint8_t* blk = src + i * 34;
+        float d = fp16_to_fp32(read_u16_le(blk));
+        const int8_t* qs = reinterpret_cast<const int8_t*>(blk + 2);
+        for (int j = 0; j < 32; ++j) {
+            dst[i * 32 + j] = qs[j] * d;
+        }
+    }
+}
+
+inline void get_scale_min_k4(int j, const uint8_t* q, uint8_t& d, uint8_t& m) {
+    if (j < 4) {
+        d = q[j] & 63;
+        m = q[j + 4] & 63;
+    } else {
+        d = (q[j + 4] & 0xF) | ((q[j - 4] >> 6) << 4);
+        m = (q[j + 4] >> 4) | ((q[j] >> 6) << 4);
+    }
+}
+
+void dequant_row_q4_k(const uint8_t* src, float* dst, int64_t k) {
+    const int64_t nb = k / 256;
+    for (int64_t i = 0; i < nb; ++i) {
+        const uint8_t* blk = src + i * 144;
+        float d = fp16_to_fp32(read_u16_le(blk));
+        float dmin = fp16_to_fp32(read_u16_le(blk + 2));
+        const uint8_t* scales = blk + 4;
+        const uint8_t* q = blk + 16;
+        float* y = dst + i * 256;
+        int is = 0;
+        for (int j = 0; j < 256; j += 64) {
+            uint8_t sc = 0, m = 0;
+            get_scale_min_k4(is + 0, scales, sc, m);
+            float d1 = d * sc;
+            float m1 = dmin * m;
+            get_scale_min_k4(is + 1, scales, sc, m);
+            float d2 = d * sc;
+            float m2 = dmin * m;
+            for (int l = 0; l < 32; ++l) {
+                *y++ = d1 * (q[l] & 0xF) - m1;
+            }
+            for (int l = 0; l < 32; ++l) {
+                *y++ = d2 * (q[l] >> 4) - m2;
+            }
+            q += 32;
+            is += 2;
+        }
+    }
+}
+
+void dequant_row_q5_k(const uint8_t* src, float* dst, int64_t k) {
+    const int64_t nb = k / 256;
+    for (int64_t i = 0; i < nb; ++i) {
+        const uint8_t* blk = src + i * 176;
+        float d = fp16_to_fp32(read_u16_le(blk));
+        float dmin = fp16_to_fp32(read_u16_le(blk + 2));
+        const uint8_t* scales = blk + 4;
+        const uint8_t* qh = blk + 16;
+        const uint8_t* ql = blk + 48;
+        float* y = dst + i * 256;
+        int is = 0;
+        uint8_t u1 = 1;
+        uint8_t u2 = 2;
+        for (int j = 0; j < 256; j += 64) {
+            uint8_t sc = 0, m = 0;
+            get_scale_min_k4(is + 0, scales, sc, m);
+            float d1 = d * sc;
+            float m1 = dmin * m;
+            get_scale_min_k4(is + 1, scales, sc, m);
+            float d2 = d * sc;
+            float m2 = dmin * m;
+            for (int l = 0; l < 32; ++l) {
+                *y++ = d1 * ((ql[l] & 0xF) + ((qh[l] & u1) ? 16 : 0)) - m1;
+            }
+            for (int l = 0; l < 32; ++l) {
+                *y++ = d2 * ((ql[l] >> 4) + ((qh[l] & u2) ? 16 : 0)) - m2;
+            }
+            ql += 32;
+            is += 2;
+            u1 <<= 2;
+            u2 <<= 2;
+        }
+    }
+}
+
+void dequant_row_q6_k(const uint8_t* src, float* dst, int64_t k) {
+    const int64_t nb = k / 256;
+    for (int64_t i = 0; i < nb; ++i) {
+        const uint8_t* blk = src + i * 210;
+        const uint8_t* ql = blk;
+        const uint8_t* qh = blk + 128;
+        const int8_t* sc = reinterpret_cast<const int8_t*>(blk + 192);
+        float d = fp16_to_fp32(read_u16_le(blk + 208));
+        float* y = dst + i * 256;
+        for (int n = 0; n < 256; n += 128) {
+            for (int l = 0; l < 32; ++l) {
+                int is = l / 16;
+                int8_t q1 = static_cast<int8_t>((ql[l + 0] & 0xF) | (((qh[l] >> 0) & 3) << 4)) - 32;
+                int8_t q2 = static_cast<int8_t>((ql[l + 32] & 0xF) | (((qh[l] >> 2) & 3) << 4)) - 32;
+                int8_t q3 = static_cast<int8_t>((ql[l + 0] >> 4) | (((qh[l] >> 4) & 3) << 4)) - 32;
+                int8_t q4 = static_cast<int8_t>((ql[l + 32] >> 4) | (((qh[l] >> 6) & 3) << 4)) - 32;
+                y[l + 0] = d * sc[is + 0] * q1;
+                y[l + 32] = d * sc[is + 2] * q2;
+                y[l + 64] = d * sc[is + 4] * q3;
+                y[l + 96] = d * sc[is + 6] * q4;
+            }
+            y += 128;
+            ql += 64;
+            qh += 32;
+            sc += 8;
+        }
+    }
+}
 
 bool load_safetensors_doc(int fd, const std::string& display_name, int64_t known_size, SafetensorsDoc& doc, std::string& err) {
     struct stat st{};
@@ -573,8 +927,7 @@ bool load_safetensors_doc(int fd, const std::string& display_name, int64_t known
         return false;
     }
     if (std::memcmp(head8, "GGUF", 4) == 0) {
-        err = "检测到 .gguf 格式：本版本为通用 Vulkan GPU 引擎，请导入 MOSS 社区版或官方 .safetensors 模型（高通 NPU 机型请使用正式版 v3.0.0）";
-        return false;
+        return load_gguf_doc(fd, display_name, known_size, doc, err);
     }
     if (std::memcmp(head8, "PK\x03\x04", 4) == 0) {
         err = "检测到压缩包或 PyTorch .pt/.pth 文件：请选择解压后的 .safetensors 模型文件";
@@ -905,11 +1258,6 @@ bool read_tensor_f32_slice(
         return false;
     }
     const TensorInfo& ti = it->second;
-    size_t elem_sz = dtype_bytes(ti.dtype);
-    if (elem_sz == 0) {
-        err = "不支持的张量数据类型：" + ti.dtype + " (" + key + ")";
-        return false;
-    }
     int64_t total_elems = tensor_numel(ti);
     int64_t outer = ti.shape.empty() ? 1 : ti.shape[0];
     int64_t inner = outer > 0 ? (total_elems / outer) : total_elems;
@@ -928,6 +1276,42 @@ bool read_tensor_f32_slice(
         out_shape[0] = rc;
     }
     size_t slice_elems = static_cast<size_t>(rc) * static_cast<size_t>(inner);
+    if (starts_with(ti.dtype, "GGML_")) {
+        int64_t be = 1;
+        size_t bb = 0;
+        ggml_block_info(ti.dtype, be, bb);
+        if (bb == 0 || inner % be != 0) {
+            err = "不支持的 GGML 量化块维度：" + ti.dtype + " (" + key + ")";
+            return false;
+        }
+        size_t row_bytes = static_cast<size_t>(inner / be) * bb;
+        size_t byte_off = static_cast<size_t>(r0) * row_bytes;
+        size_t byte_len = static_cast<size_t>(rc) * row_bytes;
+        std::vector<uint8_t> raw(byte_len);
+        if (byte_len > 0 && !pread_exact(fd, raw.data(), byte_len, doc.data_base + ti.start + byte_off, err)) {
+            return false;
+        }
+        out.resize(slice_elems);
+        for (int64_t r = 0; r < rc; ++r) {
+            const uint8_t* rsrc = raw.data() + static_cast<size_t>(r) * row_bytes;
+            float* rdst = out.data() + static_cast<size_t>(r) * static_cast<size_t>(inner);
+            if (ti.dtype == "GGML_Q4_0") dequant_row_q4_0(rsrc, rdst, inner);
+            else if (ti.dtype == "GGML_Q8_0") dequant_row_q8_0(rsrc, rdst, inner);
+            else if (ti.dtype == "GGML_Q4_K") dequant_row_q4_k(rsrc, rdst, inner);
+            else if (ti.dtype == "GGML_Q5_K") dequant_row_q5_k(rsrc, rdst, inner);
+            else if (ti.dtype == "GGML_Q6_K") dequant_row_q6_k(rsrc, rdst, inner);
+            else {
+                err = "暂不支持反量化的 GGML 类型：" + ti.dtype;
+                return false;
+            }
+        }
+        return true;
+    }
+    size_t elem_sz = dtype_bytes(ti.dtype);
+    if (elem_sz == 0) {
+        err = "不支持的张量数据类型：" + ti.dtype + " (" + key + ")";
+        return false;
+    }
     size_t byte_off = static_cast<size_t>(r0) * static_cast<size_t>(inner) * elem_sz;
     size_t byte_len = slice_elems * elem_sz;
     if (byte_off + byte_len > ti.end - ti.start) {
@@ -1590,9 +1974,233 @@ bool compile_pte_from_fd(
     ProgressFn cb,
     std::atomic<bool>* cancel,
     std::string& err) {
+    std::vector<LoraSpec> empty_loras;
+    return compile_pte_with_loras_fd(
+        src_fd, at2t_gz_path, out_pte_path, layer_base, prefix_override,
+        has_convrot_override, force_convrot, convrot_gs_override, empty_loras, cb, cancel, err);
+}
+
+namespace {
+
+struct LoraModuleRef {
+    std::string down_key;
+    std::string up_key;
+    std::string alpha_key;
+};
+
+struct LoadedLora {
+    int fd = -1;
+    float strength = 1.0f;
+    SafetensorsDoc doc;
+    std::unordered_map<std::string, LoraModuleRef> modules;
+};
+
+std::string normalize_lora_target(const std::string& raw_key, std::string& kind_out) {
+    kind_out.clear();
+    std::string k = raw_key;
+    if (ends_with(k, ".lora_down.weight")) {
+        kind_out = "down";
+        k = k.substr(0, k.size() - 17);
+    } else if (ends_with(k, ".lora_up.weight")) {
+        kind_out = "up";
+        k = k.substr(0, k.size() - 15);
+    } else if (ends_with(k, ".lora_A.weight")) {
+        kind_out = "down";
+        k = k.substr(0, k.size() - 14);
+    } else if (ends_with(k, ".lora_B.weight")) {
+        kind_out = "up";
+        k = k.substr(0, k.size() - 14);
+    } else if (ends_with(k, ".alpha")) {
+        kind_out = "alpha";
+        k = k.substr(0, k.size() - 6);
+    } else {
+        return "";
+    }
+    if (starts_with(k, "model.diffusion_model.")) k = k.substr(22);
+    else if (starts_with(k, "diffusion_model.")) k = k.substr(16);
+    else if (starts_with(k, "lora_unet_")) {
+        std::string rest = k.substr(10);
+        if (starts_with(rest, "layers_")) {
+            size_t p = 7;
+            size_t u = rest.find('_', p);
+            if (u != std::string::npos) {
+                std::string lidx = rest.substr(p, u - p);
+                std::string tail = rest.substr(u + 1);
+                if (starts_with(tail, "proj_")) {
+                    return "layers." + lidx + ".proj." + tail.substr(5);
+                }
+            }
+        }
+        return "";
+    }
+    if (starts_with(k, "layers.")) {
+        return k;
+    }
+    return "";
+}
+
+bool load_lora_list(const std::vector<LoraSpec>& specs, std::vector<LoadedLora>& out, std::string& err) {
+    out.clear();
+    out.reserve(specs.size());
+    for (size_t i = 0; i < specs.size(); ++i) {
+        if (specs[i].fd < 0 || std::fabs(specs[i].strength) < 1e-6f) {
+            continue;
+        }
+        LoadedLora ll;
+        ll.fd = specs[i].fd;
+        ll.strength = specs[i].strength;
+        if (!load_safetensors_doc(specs[i].fd, "lora_" + std::to_string(i) + ".safetensors", -1, ll.doc, err)) {
+            return false;
+        }
+        for (const auto& kv : ll.doc.tensors) {
+            std::string kind;
+            std::string target = normalize_lora_target(kv.first, kind);
+            if (target.empty()) continue;
+            auto& ref = ll.modules[target];
+            if (kind == "down") ref.down_key = kv.first;
+            else if (kind == "up") ref.up_key = kv.first;
+            else if (kind == "alpha") ref.alpha_key = kv.first;
+        }
+        out.push_back(std::move(ll));
+    }
+    return true;
+}
+
+std::string canonical_dit_target(const SlotMeta& sm, int layer_base, int& qkv_slice_start, int& qkv_slice_len) {
+    qkv_slice_start = 0;
+    qkv_slice_len = 0;
+    if (sm.layer_offset < 0) return "";
+    int li = layer_base + sm.layer_offset;
+    std::string k = replace_layer_token(sm.src_key, li);
+    if (ends_with(k, ".weight")) k = k.substr(0, k.size() - 7);
+    if (ends_with(k, ".proj.q")) { qkv_slice_start = 0; qkv_slice_len = sm.out_dim; }
+    else if (ends_with(k, ".proj.k")) { qkv_slice_start = sm.out_dim; qkv_slice_len = sm.out_dim; }
+    else if (ends_with(k, ".proj.v")) { qkv_slice_start = sm.out_dim * 2; qkv_slice_len = sm.out_dim; }
+    return k;
+}
+
+bool slot_has_any_lora(const std::vector<LoadedLora>& loras, const SlotMeta& sm, int layer_base) {
+    if (loras.empty()) return false;
+    int qs = 0, ql = 0;
+    std::string target = canonical_dit_target(sm, layer_base, qs, ql);
+    if (target.empty()) return false;
+    std::string fused_target;
+    if (ql > 0) {
+        fused_target = target.substr(0, target.size() - 1) + "qkv";
+    }
+    for (const auto& ll : loras) {
+        auto it = ll.modules.find(target);
+        if (it != ll.modules.end() && !it->second.down_key.empty() && !it->second.up_key.empty()) return true;
+        if (!fused_target.empty()) {
+            auto fit = ll.modules.find(fused_target);
+            if (fit != ll.modules.end() && !fit->second.down_key.empty() && !fit->second.up_key.empty()) return true;
+        }
+    }
+    return false;
+}
+
+bool apply_loras_to_weight(
+    const std::vector<LoadedLora>& loras,
+    const SlotMeta& sm,
+    int layer_base,
+    int out_d,
+    int in_d,
+    std::vector<float>& w,
+    std::string& err) {
+    if (loras.empty()) return true;
+    int qs = 0, ql = 0;
+    std::string target = canonical_dit_target(sm, layer_base, qs, ql);
+    if (target.empty()) return true;
+    std::string fused_target;
+    if (ql > 0) {
+        fused_target = target.substr(0, target.size() - 1) + "qkv";
+    }
+    for (const auto& ll : loras) {
+        const LoraModuleRef* ref = nullptr;
+        int row_off = 0;
+        int row_cnt = 0;
+        auto it = ll.modules.find(target);
+        if (it != ll.modules.end() && !it->second.down_key.empty() && !it->second.up_key.empty()) {
+            ref = &it->second;
+        } else if (!fused_target.empty()) {
+            auto fit = ll.modules.find(fused_target);
+            if (fit != ll.modules.end() && !fit->second.down_key.empty() && !fit->second.up_key.empty()) {
+                ref = &fit->second;
+                row_off = qs;
+                row_cnt = out_d;
+            }
+        }
+        if (ref == nullptr) continue;
+        std::vector<float> down_w;
+        std::vector<int64_t> down_sh;
+        if (!read_tensor_f32_slice(ll.fd, ll.doc, ref->down_key, 0, 0, down_w, down_sh, err)) {
+            return false;
+        }
+        std::vector<float> up_w;
+        std::vector<int64_t> up_sh;
+        if (!read_tensor_f32_slice(ll.fd, ll.doc, ref->up_key, row_off, row_cnt, up_w, up_sh, err)) {
+            return false;
+        }
+        if (down_sh.size() != 2 || up_sh.size() != 2) {
+            err = "LoRA 权重必须为 2D：" + target;
+            return false;
+        }
+        int rank = static_cast<int>(down_sh[0]);
+        int l_in = static_cast<int>(down_sh[1]);
+        int l_out = static_cast<int>(up_sh[0]);
+        int l_r2 = static_cast<int>(up_sh[1]);
+        if (rank <= 0 || rank != l_r2 || l_in != in_d || l_out != out_d) {
+            err = "LoRA 维度与底座不匹配：" + target;
+            return false;
+        }
+        float alpha = static_cast<float>(rank);
+        if (!ref->alpha_key.empty()) {
+            std::vector<float> av;
+            std::vector<int64_t> ash;
+            if (read_tensor_f32_slice(ll.fd, ll.doc, ref->alpha_key, 0, 0, av, ash, err) && !av.empty()) {
+                alpha = av[0];
+            }
+        }
+        const float scale = ll.strength * (alpha / static_cast<float>(rank));
+        parallel_rows(out_d, [&](int r0, int r1) {
+            for (int o = r0; o < r1; ++o) {
+                float* wrow = w.data() + static_cast<size_t>(o) * in_d;
+                const float* urow = up_w.data() + static_cast<size_t>(o) * rank;
+                for (int k = 0; k < rank; ++k) {
+                    float uk = urow[k] * scale;
+                    const float* drow = down_w.data() + static_cast<size_t>(k) * in_d;
+                    for (int i = 0; i < in_d; ++i) {
+                        wrow[i] += uk * drow[i];
+                    }
+                }
+            }
+        });
+    }
+    return true;
+}
+
+}
+
+bool compile_pte_with_loras_fd(
+    int src_fd,
+    const std::string& at2t_gz_path,
+    const std::string& out_pte_path,
+    int layer_base,
+    const std::string& prefix_override,
+    bool has_convrot_override,
+    bool force_convrot,
+    int convrot_gs_override,
+    const std::vector<LoraSpec>& loras,
+    ProgressFn cb,
+    std::atomic<bool>* cancel,
+    std::string& err) {
     std::fesetround(FE_TONEAREST);
     SafetensorsDoc doc;
     if (!load_safetensors_doc(src_fd, out_pte_path, -1, doc, err)) {
+        return false;
+    }
+    std::vector<LoadedLora> loaded_loras;
+    if (!loras.empty() && !load_lora_list(loras, loaded_loras, err)) {
         return false;
     }
     TemplateBundle tpl;
@@ -1666,6 +2274,11 @@ bool compile_pte_from_fd(
                 int in_d = static_cast<int>(wshape[1]);
                 if (in_d % 128 != 0) {
                     return fail("权重输入维度不是 128 的倍数：" + rk);
+                }
+                if (!loaded_loras.empty()) {
+                    if (!apply_loras_to_weight(loaded_loras, sm, layer_base, out_d, in_d, w, err)) {
+                        return fail(err);
+                    }
                 }
                 int num_groups = in_d / 128;
                 int pad_in_half = (((in_d + 7) / 8) * 8) / 2;
@@ -2026,6 +2639,303 @@ bool compile_vae_bn_fd(
     if (::rename(tmp_path.c_str(), out_bin_path.c_str()) != 0) {
         ::unlink(tmp_path.c_str());
         err = "无法保存 vae_bn.bin";
+        return false;
+    }
+    return true;
+}
+
+bool compile_dit_lora_from_pte(
+    const std::string& base_pte_path,
+    const std::string& at2t_gz_path,
+    const std::string& out_pte_path,
+    int layer_base,
+    const std::vector<LoraSpec>& loras,
+    ProgressFn cb,
+    std::atomic<bool>* cancel,
+    std::string& err) {
+    std::fesetround(FE_TONEAREST);
+    TemplateBundle tpl;
+    if (!load_template(at2t_gz_path, tpl, err)) {
+        return false;
+    }
+    std::vector<LoadedLora> loaded_loras;
+    if (!load_lora_list(loras, loaded_loras, err)) {
+        return false;
+    }
+    int in_fd = ::open(base_pte_path.c_str(), O_RDONLY);
+    if (in_fd < 0) {
+        err = "无法打开底座分片：" + base_pte_path;
+        return false;
+    }
+    std::string tmp_path = out_pte_path + ".part";
+    int out_fd = ::open(tmp_path.c_str(), O_CREAT | O_TRUNC | O_RDWR, 0644);
+    if (out_fd < 0) {
+        ::close(in_fd);
+        err = "无法创建 LoRA 分片：" + tmp_path;
+        return false;
+    }
+    auto fail = [&](const std::string& msg) {
+        ::close(in_fd);
+        ::close(out_fd);
+        ::unlink(tmp_path.c_str());
+        err = msg;
+        return false;
+    };
+    if (::ftruncate(out_fd, static_cast<off_t>(tpl.total_pte_size)) != 0) {
+        return fail("存储空间不足，无法生成 LoRA 分片");
+    }
+    for (const auto& sp : tpl.spans) {
+        if (cancel && cancel->load()) return fail("已取消 LoRA 编译");
+        if (!sp.data.empty() && !pwrite_exact(out_fd, sp.data.data(), sp.data.size(), sp.offset, err)) {
+            return fail(err);
+        }
+    }
+
+    auto slot_group_key = [](const SlotMeta& sm) {
+        return sm.src_key + "|" + std::to_string(sm.layer_offset) + "|" + std::to_string(sm.slice_start) + "|" + std::to_string(sm.slice_len);
+    };
+    std::unordered_map<std::string, const SlotMeta*> packed_slots;
+    std::unordered_map<std::string, const SlotMeta*> scale_slots;
+    for (const auto& sm : tpl.slots) {
+        if (sm.transform == "q4_packed") packed_slots[slot_group_key(sm)] = &sm;
+        else if (sm.transform == "q4_scales") scale_slots[slot_group_key(sm)] = &sm;
+    }
+
+    std::unordered_map<std::string, std::shared_ptr<Q4CacheEntry>> q4_cache;
+    std::unordered_map<std::string, int> q4_uses;
+    for (const auto& sm : tpl.slots) {
+        if (sm.transform == "q4_packed" || sm.transform == "q4_scales" || sm.transform == "q4_sums") {
+            q4_uses[slot_group_key(sm)]++;
+        }
+    }
+
+    std::vector<uint8_t> copy_buf(1024 * 1024);
+    const int64_t total = static_cast<int64_t>(tpl.slots.size());
+    for (int64_t i = 0; i < total; ++i) {
+        if (cancel && cancel->load()) return fail("已取消 LoRA 编译");
+        const SlotMeta& sm = tpl.slots[static_cast<size_t>(i)];
+        bool is_q4 = (sm.transform == "q4_packed" || sm.transform == "q4_scales" || sm.transform == "q4_sums");
+        if (!is_q4 || !slot_has_any_lora(loaded_loras, sm, layer_base)) {
+            uint64_t rem = sm.size;
+            uint64_t off = sm.offset;
+            while (rem > 0) {
+                size_t chunk = static_cast<size_t>(std::min<uint64_t>(rem, copy_buf.size()));
+                if (!pread_exact(in_fd, copy_buf.data(), chunk, off, err)) return fail(err);
+                if (!pwrite_exact(out_fd, copy_buf.data(), chunk, off, err)) return fail(err);
+                rem -= chunk;
+                off += chunk;
+            }
+            if (is_q4) {
+                q4_uses[slot_group_key(sm)]--;
+            }
+            if (cb) cb(i + 1, total, sm.src_key);
+            continue;
+        }
+        std::string gkey = slot_group_key(sm);
+        auto cit = q4_cache.find(gkey);
+        std::shared_ptr<Q4CacheEntry> entry;
+        if (cit == q4_cache.end()) {
+            const SlotMeta* ps = packed_slots[gkey];
+            const SlotMeta* ss = scale_slots[gkey];
+            if (!ps || !ss) return fail("底座分片缺少量化槽位：" + sm.src_key);
+            int out_d = ps->out_dim;
+            int in_d = ps->in_dim;
+            int num_groups = in_d / 128;
+            int pad_in_half = (((in_d + 7) / 8) * 8) / 2;
+            int scale_stride = ((out_d + 3) / 4) * 4;
+            int sum_stride = ((out_d + 7) / 8) * 8;
+            std::vector<uint8_t> old_packed(static_cast<size_t>(ps->size));
+            std::vector<float> old_scales(static_cast<size_t>(ss->size / 4));
+            if (!pread_exact(in_fd, old_packed.data(), old_packed.size(), ps->offset, err)) return fail(err);
+            if (!pread_exact(in_fd, old_scales.data(), ss->size, ss->offset, err)) return fail(err);
+            std::vector<float> w(static_cast<size_t>(out_d) * in_d);
+            parallel_rows(out_d, [&](int r0, int r1) {
+                for (int r = r0; r < r1; ++r) {
+                    const uint8_t* prow = old_packed.data() + static_cast<size_t>(r) * pad_in_half;
+                    float* wrow = w.data() + static_cast<size_t>(r) * in_d;
+                    for (int g = 0; g < num_groups; ++g) {
+                        float sc = old_scales[static_cast<size_t>(g) * scale_stride + r];
+                        int base = g * 128;
+                        for (int k = 0; k < 128; k += 2) {
+                            uint8_t byte_v = prow[(base + k) / 2];
+                            int q0 = static_cast<int>(byte_v & 0x0F) - 8;
+                            int q1 = static_cast<int>(byte_v >> 4) - 8;
+                            wrow[base + k] = q0 * sc;
+                            wrow[base + k + 1] = q1 * sc;
+                        }
+                    }
+                }
+            });
+            if (!apply_loras_to_weight(loaded_loras, sm, layer_base, out_d, in_d, w, err)) return fail(err);
+            entry = std::make_shared<Q4CacheEntry>();
+            entry->key_id = gkey;
+            entry->out_dim = out_d;
+            entry->in_dim = in_d;
+            entry->scale_stride = scale_stride;
+            entry->sum_stride = sum_stride;
+            entry->packed.assign(static_cast<size_t>(out_d) * pad_in_half, 0);
+            entry->scales.assign(static_cast<size_t>(num_groups) * scale_stride, 0.0f);
+            entry->sums.assign(static_cast<size_t>(num_groups) * sum_stride, 0);
+            parallel_rows(out_d, [&](int r0, int r1) {
+                for (int r = r0; r < r1; ++r) {
+                    quantize_q4_group128_row(
+                        w.data() + static_cast<size_t>(r) * in_d,
+                        in_d,
+                        128,
+                        entry->packed.data() + static_cast<size_t>(r) * pad_in_half,
+                        entry->scales.data(),
+                        entry->sums.data(),
+                        r,
+                        scale_stride,
+                        sum_stride);
+                }
+            });
+            q4_cache.emplace(gkey, entry);
+        } else {
+            entry = cit->second;
+        }
+        if (sm.transform == "q4_packed") {
+            if (!pwrite_exact(out_fd, entry->packed.data(), entry->packed.size(), sm.offset, err)) return fail(err);
+        } else if (sm.transform == "q4_scales") {
+            if (!pwrite_exact(out_fd, entry->scales.data(), entry->scales.size() * 4, sm.offset, err)) return fail(err);
+        } else {
+            if (!pwrite_exact(out_fd, entry->sums.data(), entry->sums.size() * 4, sm.offset, err)) return fail(err);
+        }
+        if (--q4_uses[gkey] <= 0) {
+            q4_cache.erase(gkey);
+        }
+        if (cb) cb(i + 1, total, sm.src_key);
+    }
+    ::fsync(out_fd);
+    ::close(in_fd);
+    ::close(out_fd);
+    ::unlink(out_pte_path.c_str());
+    if (::rename(tmp_path.c_str(), out_pte_path.c_str()) != 0) {
+        ::unlink(tmp_path.c_str());
+        err = "无法完成 LoRA 分片重命名";
+        return false;
+    }
+    return true;
+}
+
+bool repack_quant(
+    const std::string& src_pte_path,
+    const std::string& src_at2t_gz,
+    const std::string& dst_at2t_gz,
+    const std::string& dst_pte_path,
+    ProgressFn cb,
+    std::atomic<bool>* cancel,
+    std::string& err) {
+    TemplateBundle src_tpl;
+    TemplateBundle dst_tpl;
+    if (!load_template(src_at2t_gz, src_tpl, err) || !load_template(dst_at2t_gz, dst_tpl, err)) {
+        return false;
+    }
+    std::unordered_map<std::string, SlotMeta> src_map;
+    std::unordered_map<std::string, SlotMeta> src_packed_map;
+    auto base_id = [](const SlotMeta& s) {
+        return s.src_key + "|" + std::to_string(s.layer_offset) + "|" + std::to_string(s.slice_start) + "|" + std::to_string(s.slice_len);
+    };
+    for (const auto& s : src_tpl.slots) {
+        src_map[slot_match_id(s)] = s;
+        if (s.transform == "q4_packed") {
+            src_packed_map[base_id(s)] = s;
+        }
+    }
+    int in_fd = ::open(src_pte_path.c_str(), O_RDONLY);
+    if (in_fd < 0) {
+        err = "无法打开源分片：" + src_pte_path;
+        return false;
+    }
+    std::string tmp_path = dst_pte_path + ".part";
+    int out_fd = ::open(tmp_path.c_str(), O_CREAT | O_TRUNC | O_RDWR, 0644);
+    if (out_fd < 0) {
+        ::close(in_fd);
+        err = "无法创建目标分片：" + tmp_path;
+        return false;
+    }
+    auto fail = [&](const std::string& msg) {
+        ::close(in_fd);
+        ::close(out_fd);
+        ::unlink(tmp_path.c_str());
+        err = msg;
+        return false;
+    };
+    if (::ftruncate(out_fd, static_cast<off_t>(dst_tpl.total_pte_size)) != 0) {
+        return fail("存储空间不足，无法转换内核分片");
+    }
+    for (const auto& sp : dst_tpl.spans) {
+        if (cancel && cancel->load()) return fail("已取消内核转换");
+        if (!sp.data.empty() && !pwrite_exact(out_fd, sp.data.data(), sp.data.size(), sp.offset, err)) {
+            return fail(err);
+        }
+    }
+    std::vector<uint8_t> buf(1024 * 1024);
+    const int64_t total = static_cast<int64_t>(dst_tpl.slots.size());
+    for (int64_t i = 0; i < total; ++i) {
+        if (cancel && cancel->load()) return fail("已取消内核转换");
+        const SlotMeta& ds = dst_tpl.slots[static_cast<size_t>(i)];
+        auto it = src_map.find(slot_match_id(ds));
+        if (it != src_map.end()) {
+            const SlotMeta& ss = it->second;
+            uint64_t rem = ds.size;
+            uint64_t soff = ss.offset;
+            uint64_t doff = ds.offset;
+            while (rem > 0) {
+                size_t chunk = static_cast<size_t>(std::min<uint64_t>(rem, buf.size()));
+                if (!pread_exact(in_fd, buf.data(), chunk, soff, err)) return fail(err);
+                if (!pwrite_exact(out_fd, buf.data(), chunk, doff, err)) return fail(err);
+                rem -= chunk;
+                soff += chunk;
+                doff += chunk;
+            }
+        } else if (ds.transform == "q4_sums") {
+            auto pit = src_packed_map.find(base_id(ds));
+            if (pit == src_packed_map.end()) {
+                return fail("缺少用于派生 q4_sums 的 q4_packed 槽位：" + ds.src_key);
+            }
+            const SlotMeta& ps = pit->second;
+            int out_d = ds.out_dim > 0 ? ds.out_dim : ps.out_dim;
+            int in_d = ds.in_dim > 0 ? ds.in_dim : ps.in_dim;
+            int num_groups = in_d / 128;
+            int pad_in_half = (((in_d + 7) / 8) * 8) / 2;
+            int sum_stride = ((out_d + 7) / 8) * 8;
+            std::vector<uint8_t> packed(static_cast<size_t>(ps.size));
+            if (!pread_exact(in_fd, packed.data(), packed.size(), ps.offset, err)) return fail(err);
+            std::vector<int32_t> sums(static_cast<size_t>(num_groups) * sum_stride, 0);
+            parallel_rows(out_d, [&](int r0, int r1) {
+                for (int r = r0; r < r1; ++r) {
+                    const uint8_t* prow = packed.data() + static_cast<size_t>(r) * pad_in_half;
+                    for (int g = 0; g < num_groups; ++g) {
+                        int32_t gsum = 0;
+                        int base = g * 128;
+                        for (int k = 0; k < 128; k += 2) {
+                            uint8_t bv = prow[(base + k) / 2];
+                            int q0 = static_cast<int>(bv & 0x0F) - 8;
+                            int q1 = static_cast<int>(bv >> 4) - 8;
+                            gsum += q0 + q1;
+                        }
+                        sums[static_cast<size_t>(g) * sum_stride + r] = gsum;
+                    }
+                }
+            });
+            size_t bytes = sums.size() * sizeof(int32_t);
+            if (bytes != ds.size) {
+                return fail("派生 q4_sums 大小不匹配：" + ds.src_key);
+            }
+            if (!pwrite_exact(out_fd, sums.data(), bytes, ds.offset, err)) return fail(err);
+        } else {
+            return fail("内核转换缺少兼容槽位：" + ds.src_key + " (" + ds.transform + ")");
+        }
+        if (cb) cb(i + 1, total, ds.src_key);
+    }
+    ::fsync(out_fd);
+    ::close(in_fd);
+    ::close(out_fd);
+    ::unlink(dst_pte_path.c_str());
+    if (::rename(tmp_path.c_str(), dst_pte_path.c_str()) != 0) {
+        ::unlink(tmp_path.c_str());
+        err = "无法完成内核分片重命名";
         return false;
     }
     return true;

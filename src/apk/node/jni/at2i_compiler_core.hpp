@@ -4,10 +4,16 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace at2i {
 
 using ProgressFn = std::function<void(int64_t done, int64_t total, const std::string& msg)>;
+
+struct LoraSpec {
+    int fd = -1;
+    float strength = 1.0f;
+};
 
 std::string inspect_safetensors_fd(int fd, const std::string& display_name, int64_t known_size = -1);
 
@@ -20,6 +26,39 @@ bool compile_pte_from_fd(
     bool has_convrot_override,
     bool force_convrot,
     int convrot_gs_override,
+    ProgressFn cb,
+    std::atomic<bool>* cancel,
+    std::string& err);
+
+bool compile_pte_with_loras_fd(
+    int src_fd,
+    const std::string& at2t_gz_path,
+    const std::string& out_pte_path,
+    int layer_base,
+    const std::string& prefix_override,
+    bool has_convrot_override,
+    bool force_convrot,
+    int convrot_gs_override,
+    const std::vector<LoraSpec>& loras,
+    ProgressFn cb,
+    std::atomic<bool>* cancel,
+    std::string& err);
+
+bool compile_dit_lora_from_pte(
+    const std::string& base_pte_path,
+    const std::string& at2t_gz_path,
+    const std::string& out_pte_path,
+    int layer_base,
+    const std::vector<LoraSpec>& loras,
+    ProgressFn cb,
+    std::atomic<bool>* cancel,
+    std::string& err);
+
+bool repack_quant(
+    const std::string& src_pte_path,
+    const std::string& src_at2t_gz,
+    const std::string& dst_at2t_gz,
+    const std::string& dst_pte_path,
     ProgressFn cb,
     std::atomic<bool>* cancel,
     std::string& err);

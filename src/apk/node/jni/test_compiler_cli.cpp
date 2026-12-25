@@ -96,6 +96,35 @@ int main(int argc, char** argv) {
         std::cout << "OK" << std::endl;
         return 0;
     }
+    if (cmd == "repack-quant" && argc >= 6) {
+        bool ok = at2i::repack_quant(argv[2], argv[3], argv[4], argv[5], nullptr, &cancel, err);
+        if (!ok) {
+            std::cerr << err << std::endl;
+            return 1;
+        }
+        std::cout << "OK" << std::endl;
+        return 0;
+    }
+    if (cmd == "compile-lora-from-pte" && argc >= 8) {
+        int layer_base = std::stoi(argv[5]);
+        std::vector<at2i::LoraSpec> loras;
+        for (int i = 6; i + 1 < argc; i += 2) {
+            int lfd = ::open(argv[i], O_RDONLY);
+            if (lfd < 0) return 1;
+            at2i::LoraSpec sp;
+            sp.fd = lfd;
+            sp.strength = std::stof(argv[i + 1]);
+            loras.push_back(sp);
+        }
+        bool ok = at2i::compile_dit_lora_from_pte(argv[2], argv[3], argv[4], layer_base, loras, nullptr, &cancel, err);
+        for (const auto& sp : loras) ::close(sp.fd);
+        if (!ok) {
+            std::cerr << err << std::endl;
+            return 1;
+        }
+        std::cout << "OK" << std::endl;
+        return 0;
+    }
     if (cmd == "hadamard-test" && argc >= 6) {
         int rows = std::stoi(argv[3]);
         int cols = std::stoi(argv[4]);

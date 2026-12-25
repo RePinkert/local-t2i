@@ -51,5 +51,34 @@ public final class NativeCompiler {
             String dstPtePath,
             ProgressListener listener);
 
+    public static native String nativeCompilePteWithLorasFd(
+            int srcFd,
+            String at2tGzPath,
+            String outPtePath,
+            int layerBase,
+            String prefixOverride,
+            boolean hasConvrotOverride,
+            boolean forceConvrot,
+            int convrotGsOverride,
+            int[] loraFds,
+            float[] loraStrengths,
+            ProgressListener listener);
+
+    public static native String nativeCompileDitLoraFromPte(
+            String basePtePath,
+            String at2tGzPath,
+            String outPtePath,
+            int layerBase,
+            int[] loraFds,
+            float[] loraStrengths,
+            ProgressListener listener);
+
+    public static native String nativeRepackQuant(
+            String srcPtePath,
+            String srcAt2tGz,
+            String dstAt2tGz,
+            String dstPtePath,
+            ProgressListener listener);
+
     public static native String nativeSha256Fd(int fd, ProgressListener listener);
 }
