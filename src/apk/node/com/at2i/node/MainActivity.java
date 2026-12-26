@@ -56,11 +56,16 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        boolean isDark = (getResources().getConfiguration().uiMode
+                & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        int bgColor = isDark ? 0xFF102A43 : 0xFFF0F4F8;
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(0xFFF0F4F8);
+        root.setBackgroundColor(bgColor);
 
         web = new WebView(this);
-        web.setBackgroundColor(0xFFF0F4F8);
+        web.setBackgroundColor(bgColor);
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setDomStorageEnabled(true);
         web.setWebViewClient(new WebViewClient() {
@@ -101,6 +106,17 @@ public class MainActivity extends Activity {
         });
         setContentView(root);
         root.requestApplyInsets();
+        if (Build.VERSION.SDK_INT < 35) {
+            getWindow().setStatusBarColor(bgColor);
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            android.view.WindowInsetsController ctrl = getWindow().getInsetsController();
+            if (ctrl != null) {
+                int mask = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                ctrl.setSystemBarsAppearance(isDark ? 0 : mask, mask);
+            }
+        }
 
         Intent service = new Intent(this, NodeService.class);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

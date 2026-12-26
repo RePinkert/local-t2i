@@ -62,3 +62,6 @@ def test_compiled_store_slimming_and_multi_lora_overlay():
     main_act = (ROOT / "src" / "apk" / "node" / "com" / "at2i" / "node" / "MainActivity.java").read_text(encoding="utf-8")
     assert "WindowInsets.Type.systemBars()" in main_act
     assert "requestApplyInsets()" in main_act
+    assert "FEATURE_NO_TITLE" in main_act
+    manifest = (ROOT / "src" / "apk" / "node" / "AndroidManifest.xml").read_text(encoding="utf-8")
+    assert "NoActionBar" in manifest
