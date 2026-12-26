@@ -130,6 +130,7 @@ h1 {
 }
 .where {
   margin: 0;
+  min-width: 0;
   font-size: var(--text-xs);
   color: var(--text-tertiary);
   line-height: var(--leading-normal);
@@ -155,6 +156,15 @@ nav.tabbar {
   background: var(--surface-tint);
   color: var(--action);
   font-weight: var(--weight-bold);
+}
+@media (max-width: 520px) {
+  header {
+    flex-wrap: wrap;
+    row-gap: var(--space-1);
+  }
+  .tab {
+    padding: var(--space-1) var(--space-3);
+  }
 }
 .banners {
   display: flex;
@@ -207,6 +217,17 @@ nav.tabbar {
   border-radius: var(--radius);
   padding: var(--space-2);
   overflow: hidden;
+}
+@media (max-width: 759px) {
+  .studio {
+    flex: 0 0 auto;
+  }
+  .stage-col, .controls-col {
+    flex-shrink: 0;
+  }
+  .stage-card {
+    height: auto;
+  }
 }
 @media (min-width: 760px) {
   .viewport {
@@ -436,6 +457,7 @@ button:disabled {
 }
 .meter-meta {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: var(--space-2);
   font-size: var(--text-xs);
@@ -528,6 +550,17 @@ a.save {
   display: grid;
   grid-template-columns: 1fr;
   gap: var(--space-3);
+}
+@media (max-width: 759px) {
+  .studio {
+    flex: 0 0 auto;
+  }
+  .stage-col, .controls-col {
+    flex-shrink: 0;
+  }
+  .stage-card {
+    height: auto;
+  }
 }
 @media (min-width: 760px) {
   .perf-grid {
@@ -864,7 +897,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
     </section>
 
     <section class="perf-pane" id="panePerf" hidden>
-      <div class="section-head" style="margin-bottom:var(--space-12)">
+      <div class="section-head" style="margin-bottom:var(--space-3)">
         <h2 class="section-title">设备状态</h2>
         <div class="chips" id="perfModeChips">
           <button class="chip active" data-perf-mode="simple" type="button">普通视图</button>
@@ -968,8 +1001,8 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
     <div class="section-head">
       <h2 class="section-title" id="loraTriggerTitle">设置触发词</h2>
     </div>
-    <p class="hint" id="loraTriggerDesc" style="margin:var(--space-8) 0">启用该风格模型时会自动注入正向提示词；如无触发词可留空。</p>
-    <input class="node-input" id="loraTriggerInput" type="text" placeholder="输入触发词，例如：anime style（可留空）" style="width:100%;margin-bottom:var(--space-12)">
+    <p class="hint" id="loraTriggerDesc" style="margin:var(--space-2) 0">启用该风格模型时会自动注入正向提示词；如无触发词可留空。</p>
+    <input class="node-input" id="loraTriggerInput" type="text" placeholder="输入触发词，例如：anime style（可留空）" style="width:100%;margin-bottom:var(--space-3)">
     <div class="actions">
       <button class="quiet" id="loraTriggerCancelBtn" type="button">取消</button>
       <button class="quiet" id="loraTriggerDisableBtn" type="button" hidden>临时停用</button>
@@ -984,7 +1017,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
     <div class="section-head">
       <h2 class="section-title">量化格式兼容性提示</h2>
     </div>
-    <p class="hint" id="modelWarnText" style="color:var(--text-primary);margin:var(--space-12) 0"></p>
+    <p class="hint" id="modelWarnText" style="color:var(--text-primary);margin:var(--space-3) 0"></p>
     <div class="actions">
       <button class="quiet" id="modelWarnCancelBtn" type="button">取消导入</button>
       <button class="quiet" id="modelWarnConfirmBtn" type="button" style="color:var(--danger)">坚持使用</button>

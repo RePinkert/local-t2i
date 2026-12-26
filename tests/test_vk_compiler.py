@@ -54,3 +54,11 @@ def test_compiled_store_slimming_and_multi_lora_overlay():
         assert "package com.at2i.node.vk;" in text
         assert "->" not in text, path.name
         assert "huggingface.co" not in text, path.name
+    html = (ROOT / "src" / "device" / "index.html").read_text(encoding="utf-8")
+    assert "@media (max-width: 759px)" in html
+    assert "flex: 0 0 auto;" in html
+    assert "flex-shrink: 0;" in html
+    assert "@media (max-width: 520px)" in html
+    main_act = (ROOT / "src" / "apk" / "node" / "com" / "at2i" / "node" / "MainActivity.java").read_text(encoding="utf-8")
+    assert "WindowInsets.Type.systemBars()" in main_act
+    assert "requestApplyInsets()" in main_act

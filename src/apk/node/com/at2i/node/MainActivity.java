@@ -87,11 +87,20 @@ public class MainActivity extends Activity {
         root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override
             public android.view.WindowInsets onApplyWindowInsets(View v, android.view.WindowInsets insets) {
+                if (Build.VERSION.SDK_INT >= 30) {
+                    android.graphics.Insets sys = insets.getInsets(
+                            android.view.WindowInsets.Type.systemBars()
+                                    | android.view.WindowInsets.Type.displayCutout()
+                                    | android.view.WindowInsets.Type.ime());
+                    v.setPadding(sys.left, sys.top, sys.right, sys.bottom);
+                    return android.view.WindowInsets.CONSUMED;
+                }
                 v.setPadding(0, insets.getSystemWindowInsetTop(), 0, insets.getSystemWindowInsetBottom());
                 return insets;
             }
         });
         setContentView(root);
+        root.requestApplyInsets();
 
         Intent service = new Intent(this, NodeService.class);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
