@@ -132,6 +132,7 @@ def main():
     sub.add_parser("models")
     sub.add_parser("logs")
     sub.add_parser("runs")
+    sub.add_parser("gallery")
 
     p_trace = sub.add_parser("trace")
     p_trace.add_argument("job_id")
@@ -153,6 +154,7 @@ def main():
     p_run.add_argument("--cfg", type=float, default=3.0)
     p_run.add_argument("--seed", type=int, default=42)
     p_run.add_argument("--resident", choices=["true", "false"], default="true")
+    p_run.add_argument("--no-save-gallery", action="store_true")
     p_run.add_argument("--timeout", type=int, default=3600)
     p_run.add_argument("--out", default="")
 
@@ -178,6 +180,11 @@ def main():
     if args.cmd == "runs":
         rs = json.loads(http_req(base, "/dev/runs", token)[0].decode("utf-8"))
         print(json.dumps(rs, indent=2, ensure_ascii=False))
+        return
+
+    if args.cmd == "gallery":
+        gl = json.loads(http_req(base, "/gallery", token)[0].decode("utf-8"))
+        print(json.dumps(gl, indent=2, ensure_ascii=False))
         return
 
     if args.cmd == "trace":
@@ -206,7 +213,7 @@ def main():
             "cfg": args.cfg,
             "seed": args.seed,
             "keep_dit_resident": args.resident == "true",
-            "save_gallery": False,
+            "save_gallery": not args.no_save_gallery,
             "trace": True,
             "async": False,
             "include_b64": True,

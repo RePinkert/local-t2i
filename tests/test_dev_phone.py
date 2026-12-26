@@ -35,3 +35,5 @@ def test_dev_phone_cli_exists_and_handles_usb_and_lan():
     assert "Wireless Dev Mode" in cli
     assert "trace.json" in cli
     assert "logcat.txt" in cli
+    assert "--no-save-gallery" in cli
+    assert "not args.no_save_gallery" in cli
