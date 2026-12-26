@@ -84,9 +84,17 @@ public class SystemTelemetry {
             pressure = "moderate";
         }
 
+        String socModel = Build.VERSION.SDK_INT >= 31 ? Build.SOC_MODEL : Build.HARDWARE;
+        if (socModel == null || socModel.isEmpty()) {
+            socModel = Build.HARDWARE;
+        }
         StringBuilder sb = new StringBuilder(2048);
         sb.append('{');
-        sb.append("\"ts\":").append(System.currentTimeMillis());
+        sb.append("\"ctx\":\"app\"");
+        sb.append(",\"ts\":").append(System.currentTimeMillis());
+        sb.append(",\"soc_model\":\"").append(escape(socModel)).append("\"");
+        sb.append(",\"device_model\":\"").append(escape(Build.MODEL)).append("\"");
+        sb.append(",\"npu_available\":").append(hasUsableNpu(context) ? "true" : "false");
         sb.append(",\"running\":").append(running ? "true" : "false");
         sb.append(",\"cpu\":{");
         sb.append("\"total_pct\":").append(cpuTotalPct);
@@ -268,7 +276,16 @@ public class SystemTelemetry {
         info.tempC = -1.0;
         info.model = readFirstLine("/sys/class/kgsl/kgsl-3d0/gpu_model");
         if (info.model.isEmpty()) {
-            info.model = "Adreno GPU";
+            String soc = Build.VERSION.SDK_INT >= 31 ? Build.SOC_MODEL : Build.HARDWARE;
+            String socUp = (soc == null ? "" : soc).toUpperCase(Locale.US);
+            String hwUp = (Build.HARDWARE == null ? "" : Build.HARDWARE).toUpperCase(Locale.US);
+            if (socUp.contains("MT6991") || hwUp.contains("MT6991")) {
+                info.model = "Immortalis-G925 (MT6991)";
+            } else if (socUp.contains("MT") || hwUp.contains("MT")) {
+                info.model = "ARM Mali / Immortalis (" + (socUp.isEmpty() ? hwUp : socUp) + ")";
+            } else {
+                info.model = "Adreno GPU";
+            }
         }
         int busy = readGpuBusyPct();
         int cur = readFreqMhzFromHz("/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq");
@@ -318,6 +335,12 @@ public class SystemTelemetry {
         info.skel = "";
         info.fastrpc = "unknown";
         info.vendorQnn = false;
+        if (!isQualcommSoC()) {
+            info.present = false;
+            info.source = "unavailable";
+            info.status = "当前芯片无高通 Hexagon HTP（自动走 Vulkan GPU）";
+            return info;
+        }
         String appLibDir = context != null && context.getApplicationInfo() != null
                 ? context.getApplicationInfo().nativeLibraryDir : "";
         if (appLibDir != null && !appLibDir.isEmpty()) {
@@ -646,6 +669,36 @@ public class SystemTelemetry {
             return "";
         }
         return text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ").replace("\r", " ");
+    }
+
+    public static boolean isDimensity9400Class() {
+        String soc = Build.VERSION.SDK_INT >= 31 ? Build.SOC_MODEL : Build.HARDWARE;
+        String combined = ((soc == null ? "" : soc) + " " + (Build.HARDWARE == null ? "" : Build.HARDWARE)).toUpperCase(Locale.US);
+        return combined.contains("MT6991") || combined.contains("MT6989") || combined.contains("DIMENSITY");
+    }
+
+    public static String recommendedQuantLabel() {
+        if (isDimensity9400Class()) {
+            return "检测到天玑平台：自动优先 W4A8 极速内核（实测快约 1.7 倍）";
+        }
+        return "默认使用 INT4 稳定内核（Adreno / 通用 Vulkan 兼容性最佳）";
+    }
+
+    public static boolean isQualcommSoC() {
+        String soc = Build.VERSION.SDK_INT >= 31 ? Build.SOC_MODEL : Build.HARDWARE;
+        String combined = ((soc == null ? "" : soc) + " " + (Build.HARDWARE == null ? "" : Build.HARDWARE)).toUpperCase(Locale.US);
+        if (combined.contains("MT") || combined.contains("EXYNOS") || combined.contains("KIRIN") || combined.contains("TENSOR")) {
+            return false;
+        }
+        return combined.contains("QCOM") || combined.contains("SM8") || combined.contains("SM7") || combined.contains("KALAMA") || combined.contains("PINEAPPLE") || combined.contains("SUN");
+    }
+
+    public static boolean hasUsableNpu(Context context) {
+        if (!isQualcommSoC()) {
+            return false;
+        }
+        NpuInfo npu = readNpuInfo(context, false, "idle");
+        return npu.present && !npu.arch.isEmpty();
     }
 
     private static class MemInfo {

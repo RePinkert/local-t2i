@@ -130,6 +130,7 @@ h1 {
 }
 .where {
   margin: 0;
+  min-width: 0;
   font-size: var(--text-xs);
   color: var(--text-tertiary);
   line-height: var(--leading-normal);
@@ -155,6 +156,15 @@ nav.tabbar {
   background: var(--surface-tint);
   color: var(--action);
   font-weight: var(--weight-bold);
+}
+@media (max-width: 520px) {
+  header {
+    flex-wrap: wrap;
+    row-gap: var(--space-1);
+  }
+  .tab {
+    padding: var(--space-1) var(--space-3);
+  }
 }
 .banners {
   display: flex;
@@ -207,6 +217,17 @@ nav.tabbar {
   border-radius: var(--radius);
   padding: var(--space-2);
   overflow: hidden;
+}
+@media (max-width: 759px) {
+  .studio {
+    flex: 0 0 auto;
+  }
+  .stage-col, .controls-col {
+    flex-shrink: 0;
+  }
+  .stage-card {
+    height: auto;
+  }
 }
 @media (min-width: 760px) {
   .viewport {
@@ -436,6 +457,7 @@ button:disabled {
 }
 .meter-meta {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: var(--space-2);
   font-size: var(--text-xs);
@@ -528,6 +550,17 @@ a.save {
   display: grid;
   grid-template-columns: 1fr;
   gap: var(--space-3);
+}
+@media (max-width: 759px) {
+  .studio {
+    flex: 0 0 auto;
+  }
+  .stage-col, .controls-col {
+    flex-shrink: 0;
+  }
+  .stage-card {
+    height: auto;
+  }
 }
 @media (min-width: 760px) {
   .perf-grid {
@@ -647,11 +680,13 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
     </section>
 
     <section class="card setup" id="setupCard" hidden>
-      <p class="setup-title" id="setupTitle">首次使用需准备 MOSS-Image 模型（约 6.8 GB）</p>
-      <p class="setup-desc" id="setupDesc">支持断点续传，仅下载现代 MOSS-Image 权重，默认在 Hexagon NPU（HTP0）上推理。</p>
+      <p class="setup-title" id="setupTitle">首次使用需准备 MOSS-Image 模型</p>
+      <p class="setup-desc" id="setupDesc">支持断点续传与本地文件零拷贝预编译，自动匹配本机 NPU 或 Vulkan GPU 硬件加速。</p>
       <div class="meter" id="dlMeter" hidden><div class="bar" id="dlBar"></div></div>
       <div class="row">
-        <button class="quiet" id="prepareBtn" type="button">下载模型</button>
+        <button class="quiet" id="prepareBtn" type="button">一键准备模型</button>
+        <button class="quiet" id="setupImportBtn" type="button">导入本地模型</button>
+        <button class="quiet" id="setupScanBtn" type="button">扫描文件夹</button>
         <span class="hint" id="dlText"></span>
       </div>
     </section>
@@ -688,7 +723,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
             <button class="quiet" id="shareBtn" type="button">分享</button>
             <a class="save" id="save" download="at2i.png">保存图片</a>
           </div>
-          <p id="status"></p>
+          <p id="status" aria-live="polite"></p>
         </div>
       </div>
 
@@ -696,7 +731,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
         <div class="card composer">
           <div class="section-head">
             <h2 class="section-title">出图设置</h2>
-            <span class="hint" id="ratioSub">FHD 全高清 · 2.07 MP</span>
+            <span class="hint" id="ratioSub">1K 高清 · 1.05 MP</span>
           </div>
 
           <textarea id="prompt" placeholder="写一句想看什么，比如：黄昏的海边灯塔，电影感逆光" aria-label="提示词"></textarea>
@@ -717,8 +752,13 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
           <div class="group">
             <span class="group-label">目标像素规模</span>
             <div class="chips" id="tierChips">
-              <button class="chip" data-tier="hd" type="button">1K 高清</button>
-              <button class="chip" data-tier="fhd" type="button">FHD 全高清</button>
+              <button class="chip" data-tier="512" data-engine="vulkan" type="button" hidden>512 快速</button>
+              <button class="chip" data-tier="768" data-engine="vulkan" type="button" hidden>768 均衡</button>
+              <button class="chip" data-tier="1024" data-engine="vulkan" type="button" hidden>1K 高清</button>
+              <button class="chip" data-tier="fhd" data-engine="vulkan" type="button" hidden>FHD 全高清</button>
+              <button class="chip" data-tier="2k" data-engine="vulkan" type="button" hidden>2K 超清</button>
+              <button class="chip" data-tier="hd" data-engine="htp" type="button">1K 高清</button>
+              <button class="chip" data-tier="fhd" data-engine="htp" type="button">FHD 全高清</button>
             </div>
           </div>
 
@@ -727,6 +767,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
             <div class="chips" id="stepChips">
               <button class="chip" data-steps="4" type="button">4 步</button>
               <button class="chip" data-steps="8" type="button">8 步</button>
+              <button class="chip" data-steps="12" type="button">12 步</button>
               <button class="chip" data-steps="16" type="button">16 步</button>
               <button class="chip" data-steps="25" type="button">25 步</button>
             </div>
@@ -737,6 +778,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
             <button class="quiet" id="again" type="button" disabled>再来一张</button>
             <span class="hint" id="specHint">MOSS-Image</span>
           </div>
+          <span class="hint" id="settingsNote" hidden></span>
         </div>
 
         <div class="card" id="settingsPanel">
@@ -748,16 +790,20 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
           <div class="group" id="checkpointGroup">
             <div class="section-head">
               <span class="group-label">底座模型（MOSS-Image）</span>
-              <button class="quiet" id="importModelBtn" type="button">+ 导入模型</button>
+              <div class="row">
+                <button class="quiet" id="scanFolderBtn" type="button">扫描目录</button>
+                <button class="quiet" id="importModelBtn" type="button">+ 导入模型</button>
+              </div>
             </div>
             <div class="chips" id="checkpointChips">
               <button class="chip active" data-checkpoint="" type="button">默认 MOSS-Image</button>
             </div>
             <div class="row" id="checkpointActionRow" hidden>
               <span class="hint" id="checkpointMeta" style="flex:1"></span>
+              <button class="quiet" id="compileVkBtn" type="button" hidden>立即预编译</button>
               <button class="quiet" id="deleteModelBtn" type="button">移除模型</button>
             </div>
-            <span class="hint" id="checkpointHint">支持导入其他 MOSS-Image 底座（.gguf），请优先使用 W8A16 量化版本以确保兼容性。</span>
+            <span class="hint" id="checkpointHint">支持导入 MOSS-Image 底座（.gguf 与社区 .safetensors），自动适配当前加速引擎。</span>
           </div>
 
           <div class="group">
@@ -772,12 +818,13 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 
           <div class="group" id="loraGroup">
             <div class="section-head">
-              <span class="group-label">风格模型（LoRA）</span>
+              <span class="group-label">风格模型（多 LoRA 叠加）</span>
               <button class="quiet" id="importLoraBtn" type="button">+ 导入 LoRA</button>
             </div>
             <div class="chips" id="loraChips">
               <button class="chip active" data-lora="" type="button">不使用</button>
             </div>
+            <div class="group" id="activeLoraList"></div>
             <div class="row" id="loraStrengthRow" hidden>
               <span class="hint">强度</span>
               <input id="loraStrength" type="range" min="0.1" max="1.5" step="0.05" value="1.0" style="flex:1">
@@ -786,12 +833,39 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
               <button class="quiet" id="disableLoraBtn" type="button">停用</button>
               <button class="quiet" id="deleteLoraBtn" type="button" style="color:var(--danger)">移除</button>
             </div>
-            <span class="hint" id="loraHint">点右上角「+ 导入 LoRA」选择本地 .safetensors 文件，启用后约 +3.35 秒/步。</span>
+            <span class="hint" id="loraHint">点右上角「+ 导入 LoRA」选择本地 .safetensors 文件，支持多 LoRA 同时叠加（NPU 约 +3.35 秒/步，Vulkan 合并后零额外耗时）。</span>
           </div>
 
           <details class="group" id="advancedGroup">
             <summary class="group-label" style="cursor:pointer">更多连接与设备选项</summary>
-            <div class="group" style="margin-top:var(--space-12)">
+            <div class="group" style="margin-top:var(--space-3)">
+              <span class="group-label">推理引擎</span>
+              <div class="chips" id="engineChips">
+                <button class="chip active" data-engine-mode="auto" type="button">自动适配</button>
+                <button class="chip" data-engine-mode="htp" type="button">Hexagon NPU</button>
+                <button class="chip" data-engine-mode="vulkan" type="button">Vulkan GPU</button>
+              </div>
+              <span class="hint" id="engineHint">自动优先高通 NPU，其余 ARM 芯片自动走 Vulkan GPU。</span>
+            </div>
+            <div class="group" id="vkQuantGroup" style="margin-top:var(--space-3)">
+              <span class="group-label">Vulkan 量化内核</span>
+              <div class="chips" id="quantChips">
+                <button class="chip" data-quant="auto" type="button">自动推荐</button>
+                <button class="chip" data-quant="int4_wo_g128" type="button">INT4 稳定</button>
+                <button class="chip" data-quant="w4a8_g128" type="button">W4A8 极速</button>
+              </div>
+              <span class="hint" id="quantHint">天玑平台自动推荐 W4A8，骁龙与通用平台默认 INT4。</span>
+            </div>
+            <div class="group" style="margin-top:var(--space-3)">
+              <span class="group-label">开发互联与缓存</span>
+              <div class="row">
+                <button class="quiet" id="lanToggleBtn" type="button">局域网互联：关闭</button>
+                <button class="quiet" id="copyTokenBtn" type="button">复制令牌</button>
+                <button class="quiet" id="cleanupCacheBtn" type="button">清理冗余缓存</button>
+              </div>
+              <span class="hint" id="lanHint">默认仅监听本机回环地址；开启局域网互联后需重启应用生效。</span>
+            </div>
+            <div class="group" style="margin-top:var(--space-3)">
               <span class="group-label">远程节点（可选）</span>
               <div class="row">
                 <input class="node-input" id="nodeAddr" type="text" placeholder="留空使用本机，示例：局域网地址">
@@ -824,7 +898,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
     </section>
 
     <section class="perf-pane" id="panePerf" hidden>
-      <div class="section-head" style="margin-bottom:var(--space-12)">
+      <div class="section-head" style="margin-bottom:var(--space-3)">
         <h2 class="section-title">设备状态</h2>
         <div class="chips" id="perfModeChips">
           <button class="chip active" data-perf-mode="simple" type="button">普通视图</button>
@@ -862,7 +936,21 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
       </div>
 
       <div class="perf-grid" id="perfDev" hidden>
-        <div class="card">
+        <div class="card" id="perfVkCard" hidden>
+          <div class="section-head">
+            <h2 class="section-title">Vulkan GPU 引擎（ExecuTorch）</h2>
+            <span class="perf-big" id="perfVkState">待命</span>
+          </div>
+          <div class="stat-list">
+            <div class="stat-item"><span class="stat-k">芯片 / GPU</span><span class="stat-v" id="perfVkModel">--</span></div>
+            <div class="stat-item"><span class="stat-k">量化内核</span><span class="stat-v" id="perfVkQuant">--</span></div>
+            <div class="stat-item"><span class="stat-k">整机功耗（电池）</span><span class="stat-v" id="perfVkPower">--</span></div>
+            <div class="stat-item"><span class="stat-k">整机温度 / 热档</span><span class="stat-v" id="perfVkTemp">--</span></div>
+          </div>
+          <span class="hint">ExecuTorch Vulkan 1.7.0 纯 GPU 路径（禁止回退 CPU）。</span>
+        </div>
+
+        <div class="card" id="perfNpuCard">
           <div class="section-head">
             <h2 class="section-title">NPU 神经处理单元（主力推理）</h2>
             <span class="perf-big" id="perfNpuTotal">待命</span>
@@ -914,8 +1002,8 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
     <div class="section-head">
       <h2 class="section-title" id="loraTriggerTitle">设置触发词</h2>
     </div>
-    <p class="hint" id="loraTriggerDesc" style="margin:var(--space-8) 0">启用该风格模型时会自动注入正向提示词；如无触发词可留空。</p>
-    <input class="node-input" id="loraTriggerInput" type="text" placeholder="输入触发词，例如：anime style（可留空）" style="width:100%;margin-bottom:var(--space-12)">
+    <p class="hint" id="loraTriggerDesc" style="margin:var(--space-2) 0">启用该风格模型时会自动注入正向提示词；如无触发词可留空。</p>
+    <input class="node-input" id="loraTriggerInput" type="text" placeholder="输入触发词，例如：anime style（可留空）" style="width:100%;margin-bottom:var(--space-3)">
     <div class="actions">
       <button class="quiet" id="loraTriggerCancelBtn" type="button">取消</button>
       <button class="quiet" id="loraTriggerDisableBtn" type="button" hidden>临时停用</button>
@@ -930,7 +1018,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
     <div class="section-head">
       <h2 class="section-title">量化格式兼容性提示</h2>
     </div>
-    <p class="hint" id="modelWarnText" style="color:var(--text-primary);margin:var(--space-12) 0"></p>
+    <p class="hint" id="modelWarnText" style="color:var(--text-primary);margin:var(--space-3) 0"></p>
     <div class="actions">
       <button class="quiet" id="modelWarnCancelBtn" type="button">取消导入</button>
       <button class="quiet" id="modelWarnConfirmBtn" type="button" style="color:var(--danger)">坚持使用</button>
@@ -982,7 +1070,6 @@ const ratioSub = document.getElementById('ratioSub');
 const paneCreate = document.getElementById('paneCreate');
 const paneGallery = document.getElementById('paneGallery');
 const panePerf = document.getElementById('panePerf');
-const vramHint = document.getElementById('vramHint');
 const perfCpuTotal = document.getElementById('perfCpuTotal');
 const cpuChart = document.getElementById('cpuChart');
 const perfCpuProc = document.getElementById('perfCpuProc');
@@ -1016,13 +1103,6 @@ function setPerfMode(mode) {
     }
   }
 }
-const perfGpuTotal = document.getElementById('perfGpuTotal');
-const gpuChart = document.getElementById('gpuChart');
-const perfGpuFreq = document.getElementById('perfGpuFreq');
-const perfGpuTemp = document.getElementById('perfGpuTemp');
-const perfGpuBackend = document.getElementById('perfGpuBackend');
-const perfGpuSegs = document.getElementById('perfGpuSegs');
-const perfGpuNote = document.getElementById('perfGpuNote');
 const perfMemBadge = document.getElementById('perfMemBadge');
 const memChart = document.getElementById('memChart');
 const perfMemAvail = document.getElementById('perfMemAvail');
@@ -1040,11 +1120,33 @@ const perfNpuNote = document.getElementById('perfNpuNote');
 const setupCard = document.getElementById('setupCard');
 const setupTitle = document.getElementById('setupTitle');
 const prepareBtn = document.getElementById('prepareBtn');
+const setupImportBtn = document.getElementById('setupImportBtn');
+const setupScanBtn = document.getElementById('setupScanBtn');
 const dlMeter = document.getElementById('dlMeter');
 const dlBar = document.getElementById('dlBar');
 const dlText = document.getElementById('dlText');
 const loraChips = document.getElementById('loraChips');
+const activeLoraList = document.getElementById('activeLoraList');
 const loraStrengthRow = document.getElementById('loraStrengthRow');
+const scanFolderBtn = document.getElementById('scanFolderBtn');
+const compileVkBtn = document.getElementById('compileVkBtn');
+const engineChips = document.getElementById('engineChips');
+const engineHint = document.getElementById('engineHint');
+const vkQuantGroup = document.getElementById('vkQuantGroup');
+const quantChips = document.getElementById('quantChips');
+const quantHint = document.getElementById('quantHint');
+const lanToggleBtn = document.getElementById('lanToggleBtn');
+const copyTokenBtn = document.getElementById('copyTokenBtn');
+const cleanupCacheBtn = document.getElementById('cleanupCacheBtn');
+const lanHint = document.getElementById('lanHint');
+const perfVkCard = document.getElementById('perfVkCard');
+const perfNpuCard = document.getElementById('perfNpuCard');
+const perfVkState = document.getElementById('perfVkState');
+const perfVkModel = document.getElementById('perfVkModel');
+const perfVkQuant = document.getElementById('perfVkQuant');
+const perfVkPower = document.getElementById('perfVkPower');
+const perfVkTemp = document.getElementById('perfVkTemp');
+let pendingConvrot = false;
 const loraStrength = document.getElementById('loraStrength');
 const loraStrengthVal = document.getElementById('loraStrengthVal');
 const importLoraBtn = document.getElementById('importLoraBtn');
@@ -1094,10 +1196,23 @@ const lbShareBtn = document.getElementById('lbShareBtn');
 const lbSaveLink = document.getElementById('lbSaveLink');
 const lbCloseBtn = document.getElementById('lbCloseBtn');
 
-let currentState = { aspect: '1:1', tier: 'hd', stepCount: 16, width: 1024, height: 1024, backend: 'htp', accel: 'guided', lora: '', lora_strength: 1.0, lora_step_s: 3.35, lora_extra_s: 54, loras: [], eta_seconds: 0, last_job: null };
+let currentState = { aspect: '1:1', tier: 'hd', stepCount: 16, width: 1024, height: 1024, backend: 'htp', engine_mode: 'auto', effective_engine: 'htp', npu_available: true, accel: 'guided', lora: '', active_loras: [], lora_strength: 1.0, lora_step_s: 3.35, lora_extra_s: 54, loras: [], eta_seconds: 0, last_job: null, vk: null };
 let activeLightboxUrl = '';
 
+const CHOICE_KEYS = ['aspect', 'tier', 'steps', 'accel', 'lora', 'lora_strength', 'custom_model', 'backend', 'engine_mode', 'effective_engine', 'active_loras', 'vk', 'lan_enabled'];
+const CHOICE_LABELS = { aspect: '画面比例', tier: '目标像素规模', steps: '采样步数', accel: '画质与速度', lora: '风格模型', lora_strength: '风格强度', custom_model: '底座模型', backend: '推理后端', engine_mode: '推理引擎', active_loras: '风格模型', vk: 'Vulkan 设置', lan_enabled: '局域网互联', quant: 'Vulkan 量化', auto_quant: 'Vulkan 量化', vk_tier: 'Vulkan 档位', active_checkpoint: 'Vulkan 底座' };
+let choiceEpoch = 0;
+let confirmedEpoch = 0;
+let choicesLocked = false;
+let runningDims = null;
+const settingsNote = document.getElementById('settingsNote');
+
 function token() { return localStorage.getItem('at2i-token') || ''; }
+function authHeaders(json) {
+  const h = { 'Authorization': 'Bearer ' + token(), 'X-AT2I-Token': token() };
+  if (json) { h['Content-Type'] = 'application/json'; }
+  return h;
+}
 
 function say(text, bad) {
   status.textContent = text;
@@ -1136,9 +1251,72 @@ function switchTab(name) {
 
 function setActive(containerId, attr, value) {
   const buttons = document.querySelectorAll('#' + containerId + ' .chip');
+  const eng = currentState.effective_engine || 'htp';
   for (const btn of buttons) {
-    btn.classList.toggle('active', btn.getAttribute(attr) === String(value));
+    const engine = btn.getAttribute('data-engine');
+    let on = btn.getAttribute(attr) === String(value);
+    if (containerId === 'tierChips' && engine && engine !== eng) { on = false; }
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
   }
+}
+
+function markPressed() {
+  const buttons = document.querySelectorAll('.chips .chip');
+  for (const btn of buttons) {
+    btn.setAttribute('aria-pressed', btn.classList.contains('active') ? 'true' : 'false');
+  }
+}
+
+function withoutChoices(data) {
+  const rest = {};
+  for (const key in data) {
+    if (CHOICE_KEYS.indexOf(key) < 0) { rest[key] = data[key]; }
+  }
+  return rest;
+}
+
+function describePatch(patch) {
+  const names = [];
+  for (const key in patch) {
+    names.push(CHOICE_LABELS[key] || key);
+  }
+  return names.join('、');
+}
+
+function showSettingsNote(text) {
+  settingsNote.textContent = text;
+  settingsNote.hidden = !text;
+}
+
+function setChoicesLocked(locked) {
+  choicesLocked = locked;
+  const groups = ['aspectChips', 'tierChips', 'stepChips', 'accelChips', 'engineChips', 'quantChips'];
+  for (const id of groups) {
+    const box = document.getElementById(id);
+    if (!box) { continue; }
+    const chips = box.querySelectorAll('.chip');
+    for (const chip of chips) { chip.disabled = locked; }
+  }
+}
+
+function reportSize(realW, realH, wantW, wantH) {
+  if (realW > 0 && realH > 0 && (realW !== wantW || realH !== wantH)) {
+    say('节点实际输出 ' + realW + '×' + realH + '，与所选 ' + wantW + '×' + wantH + ' 不符', true);
+    return false;
+  }
+  return true;
+}
+
+function choose(key, value, containerId, attr) {
+  if (choicesLocked) { return; }
+  currentState[key] = value;
+  if (key === 'steps') { currentState.stepCount = Number(value); }
+  setActive(containerId, attr, value);
+  showRatioPreview(false);
+  const patch = {};
+  patch[key] = value;
+  postSettings(patch);
 }
 
 const BACKEND_HINTS = {
@@ -1156,15 +1334,41 @@ const TIER_PIXELS = {
   'fhd': 2073600
 };
 
+const VK_TIER_HW_CAP = {
+  '512': 1024,
+  '768': 2304,
+  '1024': 4096,
+  'fhd': 8192,
+  '2k': 12288
+};
+
 const TIER_LABELS = {
-  'hd': '1K 高清 · 1.05 MP',
-  'fhd': 'FHD 全高清 · 2.07 MP'
+  '512': '512 \u5feb\u901f \u00b7 0.26 MP',
+  '768': '768 \u5747\u8861 \u00b7 0.59 MP',
+  '1024': '1K \u9ad8\u6e05 \u00b7 1.05 MP',
+  'hd': '1K \u9ad8\u6e05 \u00b7 1.05 MP',
+  'fhd': 'FHD \u5168\u9ad8\u6e05 \u00b7 2.10 MP',
+  '2k': '2K \u8d85\u6e05 \u00b7 3.15 MP'
 };
 
 function computeDims(aspect, tier) {
   const parts = String(aspect || '16:9').split(':');
   const rw = parseInt(parts[0], 10) || 1;
   const rh = parseInt(parts[1], 10) || 1;
+  if (currentState.effective_engine === 'vulkan' && VK_TIER_HW_CAP[tier]) {
+    const cap = VK_TIER_HW_CAP[tier];
+    const target = cap * 256;
+    let w = Math.round(Math.sqrt(target * rw / rh) / 16) * 16;
+    let h = Math.round(Math.sqrt(target * rh / rw) / 16) * 16;
+    w = Math.max(256, Math.min(2048, w));
+    h = Math.max(256, Math.min(2048, h));
+    while ((w / 16) * (h / 16) > cap) {
+      if (w >= h && w > 256) { w -= 16; }
+      else if (h > 256) { h -= 16; }
+      else { break; }
+    }
+    return { w: w, h: h };
+  }
   const target = TIER_PIXELS[tier] || 2073600;
   const w = Math.max(256, Math.min(2560, Math.round(Math.sqrt(target * rw / rh) / 64) * 64));
   const h = Math.max(256, Math.min(2560, Math.round(Math.sqrt(target * rh / rw) / 64) * 64));
@@ -1172,7 +1376,7 @@ function computeDims(aspect, tier) {
 }
 
 function fitPreviewFrame() {
-  const dims = computeDims(currentState.aspect, currentState.tier);
+  const dims = runningDims || computeDims(currentState.aspect, currentState.tier);
   const pad = 16;
   const availW = Math.max(120, stageBox.clientWidth - pad);
   const availH = Math.max(120, stageBox.clientHeight - pad);
@@ -1184,7 +1388,7 @@ function fitPreviewFrame() {
 }
 
 function showRatioPreview(resetImage) {
-  const dims = computeDims(currentState.aspect, currentState.tier);
+  const dims = runningDims || computeDims(currentState.aspect, currentState.tier);
   currentState.width = dims.w;
   currentState.height = dims.h;
   ratioBox.textContent = currentState.aspect;
@@ -1259,8 +1463,10 @@ function drawSparkline(canvas, samples) {
 }
 
 function updateTopBar(freeMb, totalMb) {
-  const loraTag = currentState.lora ? ' \u00b7 \u98ce\u683c ' + currentState.lora : '';
-  const statusTag = currentState.downloading ? '\u6b63\u5728\u51c6\u5907\u6a21\u578b' : (currentState.ready ? '\u672c\u5730\u5c31\u7eea' : '\u5f85\u51c6\u5907\u6a21\u578b');
+  const activeCount = Array.isArray(currentState.active_loras) ? currentState.active_loras.length : (currentState.lora ? 1 : 0);
+  const loraTag = activeCount > 1 ? (' \u00b7 ' + activeCount + ' LoRA') : (currentState.lora ? ' \u00b7 \u98ce\u683c ' + currentState.lora : '');
+  const engTag = currentState.effective_engine === 'vulkan' ? 'Vulkan GPU' : 'Hexagon NPU';
+  const statusTag = currentState.downloading ? '\u6b63\u5728\u51c6\u5907\u6a21\u578b' : (currentState.ready ? (engTag + ' \u5c31\u7eea') : (engTag + ' \u5f85\u51c6\u5907'));
   where.textContent = statusTag + loraTag;
 }
 
@@ -1382,6 +1588,23 @@ async function pollTelemetry() {
       }
       if (currentTab === 'perf' && !perfDev.hidden) { drawSparkline(memChart, histMem); }
     }
+    if (perfVkCard && perfNpuCard) {
+      const isVk = currentState.effective_engine === 'vulkan';
+      perfVkCard.hidden = !isVk;
+      perfNpuCard.hidden = isVk;
+      if (isVk) {
+        perfVkState.textContent = d.running ? '\u8fd0\u884c\u4e2d' : '\u5f85\u547d';
+        perfVkModel.textContent = ((d.soc_model || '') + (d.gpu && d.gpu.model ? ' \u00b7 ' + d.gpu.model : '')).trim() || '--';
+        perfVkQuant.textContent = (currentState.vk && currentState.vk.quant) || '--';
+        perfVkPower.textContent = d.battery && d.battery.power_mw > 0
+          ? (d.battery.power_mw / 1000).toFixed(2) + ' W \u00b7 ' + d.battery.current_ma + ' mA'
+          : '--';
+        const heatVk = [];
+        if (d.battery && d.battery.temp_c > 0) { heatVk.push(Number(d.battery.temp_c).toFixed(1) + ' \u2103 \u7535\u6c60'); }
+        if (d.thermal && d.thermal.status >= 0) { heatVk.push('\u70ed\u6863 ' + d.thermal.status); }
+        perfVkTemp.textContent = heatVk.length ? heatVk.join(' \u00b7 ') : '--';
+      }
+    }
     if (d.npu) {
       const npuLoad = Number(d.npu.load_pct);
       perfNpuTotal.textContent = npuLoad >= 0 ? npuLoad + '%' : '--';
@@ -1431,23 +1654,27 @@ function ensureDownloadPolling(active) {
 function renderLoras(data) {
   if (!loraChips) { return; }
   const list = Array.isArray(data.loras) ? data.loras : (Array.isArray(currentState.loras) ? currentState.loras : []);
-  const selected = typeof data.lora === 'string' ? data.lora : (currentState.lora || '');
+  const activeArr = Array.isArray(data.active_loras) ? data.active_loras : (Array.isArray(currentState.active_loras) ? currentState.active_loras : []);
+  const activeSet = {};
+  for (let i = 0; i < activeArr.length; i++) {
+    activeSet[activeArr[i].name] = activeArr[i];
+  }
+  const selected = activeArr.length > 0 ? activeArr[0].name : (typeof data.lora === 'string' ? data.lora : '');
   const strength = Number(data.lora_strength || currentState.lora_strength || 1.0);
   const steps = Number(data.steps || currentState.steps || 16);
   const stepS = Number(data.lora_step_s || currentState.lora_step_s || 3.35);
   const extraS = Number(data.lora_extra_s || currentState.lora_extra_s || Math.round(stepS * steps));
   loraChips.innerHTML = '';
   const noneBtn = document.createElement('button');
-  noneBtn.className = 'chip' + (!selected ? ' active' : '');
+  noneBtn.className = 'chip' + (activeArr.length === 0 ? ' active' : '');
   noneBtn.type = 'button';
   noneBtn.setAttribute('data-lora', '');
   noneBtn.textContent = '\u4e0d\u4f7f\u7528';
   loraChips.appendChild(noneBtn);
-  let activeItem = null;
   for (let i = 0; i < list.length; i++) {
     const item = list[i];
     const btn = document.createElement('button');
-    const isSel = selected === item.name;
+    const isSel = !!activeSet[item.name];
     btn.className = 'chip' + (isSel ? ' active' : '');
     btn.type = 'button';
     btn.setAttribute('data-lora', item.name);
@@ -1458,27 +1685,110 @@ function renderLoras(data) {
     if (!item.ok) {
       btn.style.opacity = '0.55';
     }
-    if (isSel) { activeItem = item; }
     loraChips.appendChild(btn);
   }
-  loraStrengthRow.hidden = !selected;
+  if (activeLoraList) {
+    activeLoraList.innerHTML = '';
+    for (let i = 0; i < activeArr.length; i++) {
+      const a = activeArr[i];
+      const row = document.createElement('div');
+      row.className = 'row';
+      const lbl = document.createElement('span');
+      lbl.className = 'hint';
+      lbl.textContent = a.name;
+      const slider = document.createElement('input');
+      slider.type = 'range';
+      slider.min = '0.1';
+      slider.max = '1.5';
+      slider.step = '0.05';
+      slider.value = Number(a.strength || 1.0).toFixed(2);
+      slider.style.flex = '1';
+      const valEl = document.createElement('span');
+      valEl.className = 'hint';
+      valEl.textContent = slider.value;
+      slider.addEventListener('input', function () { valEl.textContent = Number(slider.value).toFixed(2); });
+      slider.addEventListener('change', function () {
+        fetch('/loras/strength', {
+          method: 'POST',
+          headers: authHeaders(true),
+          body: JSON.stringify({ name: a.name, strength: Number(slider.value) })
+        }).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) { if (d) applySettings(d); });
+      });
+      const trigBtn = document.createElement('button');
+      trigBtn.className = 'quiet';
+      trigBtn.type = 'button';
+      trigBtn.textContent = '\u89e6\u53d1\u8bcd';
+      trigBtn.addEventListener('click', function () { openLoraTriggerModal(a.name, a.trigger || '', false); });
+      const offBtn = document.createElement('button');
+      offBtn.className = 'quiet';
+      offBtn.type = 'button';
+      offBtn.textContent = '\u505c\u7528';
+      offBtn.addEventListener('click', function () {
+        fetch('/loras/toggle', {
+          method: 'POST',
+          headers: authHeaders(true),
+          body: JSON.stringify({ name: a.name, enabled: false })
+        }).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) { if (d) applySettings(d); });
+      });
+      row.appendChild(lbl);
+      row.appendChild(slider);
+      row.appendChild(valEl);
+      row.appendChild(trigBtn);
+      row.appendChild(offBtn);
+      activeLoraList.appendChild(row);
+    }
+  }
+  loraStrengthRow.hidden = true;
   loraStrength.value = strength.toFixed(2);
   loraStrengthVal.textContent = strength.toFixed(2);
-  if (selected) {
-    const trig = activeItem && activeItem.trigger ? '\u89e6\u53d1\u8bcd\uff1a' + activeItem.trigger + '\uff08\u751f\u6210\u65f6\u81ea\u52a8\u6ce8\u5165\uff09\u00b7 ' : '';
-    loraHint.textContent = trig + '\u9884\u8ba1\u589e\u52a0\u7ea6 +' + stepS.toFixed(2) + ' \u79d2/\u6b65\uff08\u672c\u6b21\u7ea6 +' + extraS + ' \u79d2\uff09\uff1b\u518d\u70b9\u8be5\u6a21\u578b\u53ef\u6539\u89e6\u53d1\u8bcd\u6216\u79fb\u9664\u3002';
+  if (activeArr.length > 0) {
+    loraHint.textContent = '\u5df2\u53e0\u52a0 ' + activeArr.length + ' \u4e2a LoRA\uff1b\u70b9\u51fb\u4e0a\u65b9\u6807\u7b7e\u53ef\u7ee7\u7eed\u589e\u51cf\uff0cNPU \u7ea6 +' + stepS.toFixed(2) + ' \u79d2/\u6b65\uff0cVulkan \u5408\u5e76\u540e\u96f6\u989d\u5916\u8017\u65f6\u3002';
   } else if (list.length === 0) {
     loraHint.textContent = '\u8fd8\u6ca1\u6709\u5bfc\u5165\u98ce\u683c\u6a21\u578b\uff0c\u70b9\u53f3\u4e0a\u89d2\u300c+ \u5bfc\u5165 LoRA\u300d\u9009\u62e9\u672c\u5730 .safetensors \u6587\u4ef6\uff08\u7ea6 +' + stepS.toFixed(2) + ' \u79d2/\u6b65\uff09\u3002';
   } else {
-    loraHint.textContent = '\u5df2\u5bfc\u5165 ' + list.length + ' \u4e2a\u98ce\u683c\u6a21\u578b\uff0c\u542f\u7528\u540e\u7ea6 +' + stepS.toFixed(2) + ' \u79d2/\u6b65\uff08' + steps + ' \u6b65\u7ea6 +' + extraS + ' \u79d2\uff09\u3002';
+    loraHint.textContent = '\u5df2\u5bfc\u5165 ' + list.length + ' \u4e2a\u98ce\u683c\u6a21\u578b\uff0c\u652f\u6301\u591a LoRA \u540c\u65f6\u53e0\u52a0\uff08' + steps + ' \u6b65\u7ea6 +' + extraS + ' \u79d2\uff09\u3002';
   }
 }
 
 function renderCheckpoints(data) {
   if (!checkpointChips) { return; }
+  const isVk = (data.effective_engine || currentState.effective_engine) === 'vulkan';
+  checkpointChips.innerHTML = '';
+  if (isVk && data.vk && Array.isArray(data.vk.checkpoints)) {
+    const list = data.vk.checkpoints;
+    const activeId = data.vk.active_checkpoint || '';
+    let activeItem = null;
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      const btn = document.createElement('button');
+      const isSel = activeId === item.id;
+      btn.className = 'chip' + (isSel ? ' active' : '');
+      btn.type = 'button';
+      btn.setAttribute('data-vk-ckpt', item.id);
+      btn.textContent = (item.label || item.id) + (item.compiled_ok ? '' : ' (\u5f85\u9884\u7f16\u8bd1)');
+      if (isSel) { activeItem = item; }
+      checkpointChips.appendChild(btn);
+    }
+    if (list.length === 0) {
+      const emptyBtn = document.createElement('button');
+      emptyBtn.className = 'chip active';
+      emptyBtn.type = 'button';
+      emptyBtn.textContent = '\u5c1a\u672a\u5bfc\u5165 Vulkan \u5e95\u5ea7';
+      checkpointChips.appendChild(emptyBtn);
+    }
+    checkpointActionRow.hidden = !activeItem;
+    if (compileVkBtn) { compileVkBtn.hidden = !(activeItem && !activeItem.compiled_ok); }
+    if (activeItem) {
+      checkpointMeta.textContent = (activeItem.quant_format || 'safetensors') + ' \u00b7 '
+        + ((activeItem.size_bytes || 0) / (1024 * 1024 * 1024)).toFixed(2) + ' GB'
+        + (activeItem.compiled_ok ? ' \u00b7 \u5df2\u9884\u7f16\u8bd1' : ' \u00b7 \u5f85\u9884\u7f16\u8bd1');
+    } else {
+      checkpointMeta.textContent = '';
+    }
+    return;
+  }
   const list = Array.isArray(data.checkpoints) ? data.checkpoints : [];
   const selected = data.custom_model || '';
-  checkpointChips.innerHTML = '';
   const defBtn = document.createElement('button');
   defBtn.className = 'chip' + (!selected ? ' active' : '');
   defBtn.type = 'button';
@@ -1498,6 +1808,7 @@ function renderCheckpoints(data) {
     checkpointChips.appendChild(btn);
   }
   checkpointActionRow.hidden = !selected;
+  if (compileVkBtn) { compileVkBtn.hidden = true; }
   if (activeItem) {
     checkpointMeta.textContent = activeItem.quant + ' \u00b7 ' + (activeItem.size_mb / 1024).toFixed(2) + ' GB'
       + (activeItem.w8a16 ? '' : ' \u00b7 \u5f53\u524d\u975e W8A16 \u91cf\u5316');
@@ -1506,29 +1817,62 @@ function renderCheckpoints(data) {
   }
 }
 
-function applySettings(data) {
+function applySettings(data, meta) {
   if (!data) { return; }
-  currentState = Object.assign(currentState, data);
+  const epoch = meta && typeof meta.epoch === 'number' ? meta.epoch : choiceEpoch;
+  const fromWrite = !!(meta && meta.fromWrite);
+  const stale = epoch < choiceEpoch || (!fromWrite && (choiceEpoch > confirmedEpoch || epoch < confirmedEpoch));
+  currentState = Object.assign(currentState, stale ? withoutChoices(data) : data);
   updateTopBar(data.free_mb, data.total_mb);
-  const etaTag = data.eta_seconds > 0 ? ' \u00b7 \u9884\u8ba1 ' + fmtDuration(data.eta_seconds) : '';
-  specHint.textContent = (data.quality_label || data.label || 'MOSS-Image') + etaTag;
+  const dims = runningDims || computeDims(currentState.aspect, currentState.tier);
+  const steps = Number(currentState.steps || currentState.stepCount || 16);
+  const etaTag = (!data.running && data.eta_seconds > 0) ? ' \u00b7 \u9884\u8ba1 ' + fmtDuration(data.eta_seconds) : '';
+  specHint.textContent = currentState.aspect + ' \u00b7 ' + dims.w + '\u00d7' + dims.h + ' px \u00b7 ' + steps + ' \u6b65' + etaTag;
 
-  if (data.backend) {
-    setActive('backendChips', 'data-backend', data.backend);
-    backendHint.textContent = BACKEND_HINTS[data.backend] || BACKEND_HINTS['htp'];
+  const effEng = currentState.effective_engine || 'htp';
+  const tierButtons = document.querySelectorAll('#tierChips .chip');
+  for (let i = 0; i < tierButtons.length; i++) {
+    const te = tierButtons[i].getAttribute('data-engine');
+    if (te) { tierButtons[i].hidden = (te !== effEng); }
   }
-  if (data.accel) {
-    setActive('accelChips', 'data-accel', data.accel);
-    accelHint.textContent = ACCEL_HINTS[data.accel] || '';
+  if (vkQuantGroup) {
+    vkQuantGroup.hidden = effEng !== 'vulkan';
   }
-  if (data.aspect) { setActive('aspectChips', 'data-aspect', data.aspect); }
-  if (data.tier) { setActive('tierChips', 'data-tier', data.tier); }
-  if (data.steps) { setActive('stepChips', 'data-steps', data.steps); }
-  if (Array.isArray(data.checkpoints) || typeof data.custom_model === 'string') {
-    renderCheckpoints(data);
-  }
-  if (Array.isArray(data.loras) || typeof data.lora === 'string') {
-    renderLoras(data);
+
+  if (!stale) {
+    if (data.engine_mode) {
+      setActive('engineChips', 'data-engine-mode', data.engine_mode);
+    }
+    if (data.vk && quantChips) {
+      const qVal = data.vk.quant_explicit ? data.vk.quant : 'auto';
+      setActive('quantChips', 'data-quant', qVal);
+      if (quantHint && data.vk.soc_hint) { quantHint.textContent = data.vk.soc_hint; }
+    }
+    if (lanToggleBtn && typeof data.lan_enabled === 'boolean') {
+      lanToggleBtn.textContent = data.lan_enabled ? '\u5c40\u57df\u7f51\u4e92\u8054\uff1a\u5f00\u542f' : '\u5c40\u57df\u7f51\u4e92\u8054\uff1a\u5173\u95ed';
+    }
+    if (data.backend) {
+      setActive('backendChips', 'data-backend', data.backend);
+      backendHint.textContent = BACKEND_HINTS[data.backend] || BACKEND_HINTS['htp'];
+    }
+    if (data.accel) {
+      setActive('accelChips', 'data-accel', data.accel);
+      accelHint.textContent = ACCEL_HINTS[data.accel] || '';
+    }
+    if (data.aspect) { setActive('aspectChips', 'data-aspect', data.aspect); }
+    const tierValue = (effEng === 'vulkan' && data.vk && data.vk.tier) ? data.vk.tier : data.tier;
+    if (tierValue) {
+      currentState.tier = String(tierValue);
+      setActive('tierChips', 'data-tier', tierValue);
+    }
+    if (data.steps) { setActive('stepChips', 'data-steps', data.steps); }
+    if (Array.isArray(data.checkpoints) || typeof data.custom_model === 'string') {
+      renderCheckpoints(data);
+    }
+    if (Array.isArray(data.loras) || typeof data.lora === 'string') {
+      renderLoras(data);
+    }
+    markPressed();
   }
   showRatioPreview(false);
 
@@ -1571,24 +1915,42 @@ function applySettings(data) {
 }
 
 async function fetchSettings() {
+  const epoch = choiceEpoch;
   try {
     const answer = await fetch('/settings', { headers: { 'Authorization': 'Bearer ' + token() } });
     if (!answer.ok) { return; }
-    applySettings(await answer.json());
+    applySettings(await answer.json(), { epoch: epoch });
   } catch (error) { }
 }
 
 async function postSettings(patch) {
+  choiceEpoch++;
+  const epoch = choiceEpoch;
+  const label = describePatch(patch);
+  let result = 'unreachable';
   try {
     const answer = await fetch('/settings', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token() },
+      headers: authHeaders(true),
       body: JSON.stringify(patch)
     });
-    if (answer.ok) {
-      applySettings(await answer.json());
+    if (!answer.ok) { throw new Error('HTTP ' + answer.status); }
+    const data = await answer.json();
+    confirmedEpoch = Math.max(confirmedEpoch, epoch);
+    applySettings(data, { fromWrite: true, epoch: epoch });
+    result = 'saved';
+    for (const key of ['aspect', 'tier', 'steps', 'accel']) {
+      if (key in patch && key in data && String(data[key]) !== String(patch[key])) { result = 'rejected'; }
     }
   } catch (error) { }
+  if (result === 'rejected') {
+    showSettingsNote('节点不接受「' + label + '」，已恢复为节点的选择。');
+  } else if (result === 'unreachable') {
+    showSettingsNote('当前节点没有保存「' + label + '」（设置接口不可用），本次出图仍按界面所选提交。');
+  } else {
+    showSettingsNote('');
+  }
+  return result;
 }
 
 function startReconnect() {
@@ -1660,11 +2022,15 @@ async function refreshStrip() {
 }
 
 async function watchProgress() {
+  const epoch = choiceEpoch;
   try {
     const answer = await fetch('/progress', { headers: { 'Authorization': 'Bearer ' + token() } });
     if (!answer.ok) { return; }
     const data = await answer.json();
-    applySettings(data);
+    runningDims = (data.running && data.effective_engine !== 'vulkan' && data.width > 0 && data.height > 0)
+      ? { w: Number(data.width), h: Number(data.height) } : null;
+    applySettings(data, { epoch: epoch });
+    setChoicesLocked(!!data.running || inFlightGenerate);
     if (data.running) {
       idleStrikes = 0;
       wasRunning = true;
@@ -1718,10 +2084,25 @@ async function watchProgress() {
 async function run() {
   const prompt = box.value.trim();
   if (!prompt) { say('\u5148\u5199\u4e00\u53e5\u60f3\u770b\u4ec0\u4e48', true); return; }
+  if (inFlightGenerate) { return; }
+  const dims = computeDims(currentState.aspect, currentState.tier);
+  const steps = Number(currentState.steps || currentState.stepCount || 16);
+  const request = {
+    width: dims.w,
+    height: dims.h,
+    steps: steps,
+    tier: currentState.tier,
+    aspect: currentState.aspect,
+    accel: currentState.accel || 'guided',
+    lora: typeof currentState.lora === 'string' ? currentState.lora : undefined,
+    seed: Math.floor(Math.random() * 100000),
+    prompt: prompt
+  };
   go.disabled = true;
   again.disabled = true;
   save.style.display = 'none';
   showRatioPreview(true);
+  setChoicesLocked(true);
   meter.hidden = false;
   cancelBtn.hidden = false;
   cancelBtn.disabled = false;
@@ -1730,7 +2111,7 @@ async function run() {
   liveProgress = {
     running: true,
     done: 0,
-    totalSteps: currentState.steps || currentState.stepCount || 4,
+    totalSteps: steps,
     elapsed: 0,
     eta: currentState.eta_seconds || 0,
     stepAvg: 0,
@@ -1745,8 +2126,8 @@ async function run() {
   try {
     const answer = await fetch('/v1/images/generations', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token() },
-      body: JSON.stringify({ prompt: prompt, seed: Math.floor(Math.random() * 100000) })
+      headers: authHeaders(true),
+      body: JSON.stringify(request)
     });
     if (!answer.ok) {
       let detail = String(answer.status);
@@ -1762,6 +2143,9 @@ async function run() {
     const imgUrl = (data.data && data.data[0] && data.data[0].url) || data.url || '';
     const encoded = data.data && data.data[0] && data.data[0].b64_json;
     if (!imgUrl && !encoded) { say('\u8bbe\u5907\u6ca1\u6709\u8fd4\u56de\u56fe\u7247', true); return; }
+    shot.onload = function () {
+      reportSize(shot.naturalWidth, shot.naturalHeight, dims.w, dims.h);
+    };
     shot.src = imgUrl ? (imgUrl + '?t=' + Date.now()) : ('data:image/png;base64,' + encoded);
     shot.style.display = 'block';
     idle.hidden = true;
@@ -1780,6 +2164,7 @@ async function run() {
     } else {
       say('\u597d\u4e86\uff0c\u7528\u65f6 ' + fmtDuration((Date.now() - started) / 1000) + extra);
     }
+    reportSize(Number(data.width || 0), Number(data.height || 0), dims.w, dims.h);
     refreshStrip();
     fetchSettings();
   } catch (error) {
@@ -1793,6 +2178,8 @@ async function run() {
     again.disabled = false;
     cancelBtn.hidden = true;
     cancelBtn.disabled = false;
+    setChoicesLocked(false);
+    runningDims = null;
     ensureProgressPolling(false);
     setTimeout(function () { meter.hidden = true; }, 1200);
   }
@@ -1820,28 +2207,19 @@ document.querySelector('nav.tabbar').addEventListener('click', function (event) 
 document.getElementById('aspectChips').addEventListener('click', function (event) {
   const btn = event.target.closest('.chip');
   if (!btn) { return; }
-  currentState.aspect = btn.getAttribute('data-aspect');
-  setActive('aspectChips', 'data-aspect', currentState.aspect);
-  showRatioPreview(true);
-  postSettings({ aspect: currentState.aspect });
+  choose('aspect', btn.getAttribute('data-aspect'), 'aspectChips', 'data-aspect');
 });
 
 document.getElementById('tierChips').addEventListener('click', function (event) {
   const btn = event.target.closest('.chip');
   if (!btn) { return; }
-  currentState.tier = btn.getAttribute('data-tier');
-  setActive('tierChips', 'data-tier', currentState.tier);
-  showRatioPreview(true);
-  postSettings({ tier: currentState.tier });
+  choose('tier', btn.getAttribute('data-tier'), 'tierChips', 'data-tier');
 });
 
 document.getElementById('stepChips').addEventListener('click', function (event) {
   const btn = event.target.closest('.chip');
   if (!btn) { return; }
-  const count = parseInt(btn.getAttribute('data-steps'), 10);
-  currentState.stepCount = count;
-  setActive('stepChips', 'data-steps', count);
-  postSettings({ steps: count });
+  choose('steps', parseInt(btn.getAttribute('data-steps'), 10), 'stepChips', 'data-steps');
 });
 
 document.getElementById('backendChips').addEventListener('click', function (event) {
@@ -1849,20 +2227,36 @@ document.getElementById('backendChips').addEventListener('click', function (even
   if (btn) { postSettings({ backend: btn.getAttribute('data-backend') }); }
 });
 
-document.getElementById('loraChips').addEventListener('click', function (event) {
+document.getElementById('loraChips').addEventListener('click', async function (event) {
   const btn = event.target.closest('.chip');
   if (!btn) { return; }
   const name = btn.getAttribute('data-lora') || '';
-  if (name && btn.getAttribute('data-ok') === '0') {
+  if (!name) {
+    const activeArr = Array.isArray(currentState.active_loras) ? currentState.active_loras : [];
+    for (let i = 0; i < activeArr.length; i++) {
+      await fetch('/loras/toggle', {
+        method: 'POST',
+        headers: authHeaders(true),
+        body: JSON.stringify({ name: activeArr[i].name, enabled: false })
+      });
+    }
+    fetchSettings();
+    return;
+  }
+  if (btn.getAttribute('data-ok') === '0') {
     const reason = btn.getAttribute('data-reason') || '\u8be5 LoRA \u4e0e\u5f53\u524d\u5e95\u5ea7\u4e0d\u5339\u914d';
     say('\u5df2\u62d2\u7edd LoRA ' + name + '\uff1a' + reason, true);
     return;
   }
-  if (name && name === currentState.lora) {
-    openLoraTriggerModal(name, btn.getAttribute('data-trigger') || '', false);
-    return;
+  const isActive = btn.classList.contains('active');
+  const answer = await fetch('/loras/toggle', {
+    method: 'POST',
+    headers: authHeaders(true),
+    body: JSON.stringify({ name: name, enabled: !isActive })
+  });
+  if (answer.ok) {
+    applySettings(await answer.json());
   }
-  postSettings({ lora: name });
 });
 
 loraStrength.addEventListener('input', function () {
@@ -1875,18 +2269,106 @@ loraStrength.addEventListener('change', function () {
 
 document.getElementById('accelChips').addEventListener('click', function (event) {
   const btn = event.target.closest('.chip');
-  if (btn) { postSettings({ accel: btn.getAttribute('data-accel') }); }
+  if (!btn) { return; }
+  const mode = btn.getAttribute('data-accel');
+  choose('accel', mode, 'accelChips', 'data-accel');
+  accelHint.textContent = ACCEL_HINTS[mode] || '';
 });
 
 prepareBtn.addEventListener('click', async function () {
   prepareBtn.disabled = true;
-  if (window.android && window.android.prepare) {
+  if (currentState.effective_engine === 'vulkan') {
+    try {
+      await fetch('/models/download', { method: 'POST', headers: authHeaders(true), body: '{}' });
+    } catch (e) { }
+  } else if (window.android && window.android.prepare) {
     window.android.prepare();
   } else {
-    try { await fetch('/prepare', { method: 'POST' }); } catch (e) { }
+    try { await fetch('/prepare', { method: 'POST', headers: authHeaders(false) }); } catch (e) { }
   }
   ensureDownloadPolling(true);
 });
+
+if (setupImportBtn) {
+  setupImportBtn.addEventListener('click', function () {
+    if (window.android && window.android.pickModelFiles) { window.android.pickModelFiles(); }
+    else if (window.android && window.android.pickModel) { window.android.pickModel(); }
+  });
+}
+
+if (setupScanBtn) {
+  setupScanBtn.addEventListener('click', function () {
+    if (window.android && window.android.pickModelFolder) { window.android.pickModelFolder(); }
+  });
+}
+
+if (scanFolderBtn) {
+  scanFolderBtn.addEventListener('click', function () {
+    if (window.android && window.android.pickModelFolder) { window.android.pickModelFolder(); }
+  });
+}
+
+if (compileVkBtn) {
+  compileVkBtn.addEventListener('click', async function () {
+    await fetch('/models/compile', { method: 'POST', headers: authHeaders(true), body: '{}' });
+    ensureDownloadPolling(true);
+    say('\u5df2\u542f\u52a8\u672c\u5730\u9884\u7f16\u8bd1\uff0c\u8bf7\u7b49\u5f85\u5b8c\u6210');
+  });
+}
+
+if (engineChips) {
+  engineChips.addEventListener('click', function (ev) {
+    const btn = ev.target.closest('.chip');
+    if (btn) { postSettings({ engine_mode: btn.getAttribute('data-engine-mode') }); }
+  });
+}
+
+if (quantChips) {
+  quantChips.addEventListener('click', function (ev) {
+    const btn = ev.target.closest('.chip');
+    if (!btn) { return; }
+    const q = btn.getAttribute('data-quant');
+    if (q === 'auto') { postSettings({ auto_quant: true }); }
+    else { postSettings({ quant: q }); }
+  });
+}
+
+if (lanToggleBtn) {
+  lanToggleBtn.addEventListener('click', function () {
+    postSettings({ lan_enabled: !currentState.lan_enabled });
+  });
+}
+
+if (copyTokenBtn) {
+  copyTokenBtn.addEventListener('click', function () {
+    const t = token();
+    if (window.android && window.android.copyText) { window.android.copyText(t); }
+    else if (navigator.clipboard) { navigator.clipboard.writeText(t); }
+    say('\u5df2\u590d\u5236\u5f53\u524d\u4f1a\u8bdd\u4ee4\u724c');
+  });
+}
+
+if (cleanupCacheBtn) {
+  cleanupCacheBtn.addEventListener('click', async function () {
+    const r1 = await fetch('/models/clear-cache', { method: 'POST', headers: authHeaders(true), body: '{}' });
+    const r2 = await fetch('/models/cleanup', { method: 'POST', headers: authHeaders(true), body: '{}' });
+    let freed = 0;
+    try { freed += ((await r1.json()).freed_bytes || 0); } catch (e) { }
+    try { freed += ((await r2.json()).freed_bytes || 0); } catch (e) { }
+    say('\u5df2\u6e05\u7406\u5197\u4f59\u7f13\u5b58 ' + (freed / (1024 * 1024)).toFixed(1) + ' MB');
+  });
+}
+
+window.at2iImportResult = function () {
+  fetchSettings();
+};
+
+window.at2iConvrotConfirm = function (info) {
+  pendingConvrot = true;
+  pendingModelFile = (info && info.display_name) || '';
+  modelWarnText.textContent = '\u68c0\u6d4b\u5230 ' + pendingModelFile + ' \u53ef\u80fd\u4e3a\u65e0\u6807\u8bb0 TorchAO ConvRot \u6a21\u578b\uff0c\u662f\u5426\u6309 ConvRot (gs=256) \u6267\u884c\u9006\u65cb\u8f6c\u9884\u7f16\u8bd1\uff1f';
+  modelWarnModal.hidden = false;
+};
 
 recoverSafeBtn.addEventListener('click', async function () {
   const job = currentState.last_job;
@@ -1923,15 +2405,22 @@ localBtn.addEventListener('click', function () {
   }
 });
 
+async function imageBytes() {
+  const src = shot.src || '';
+  if (!src) { return ''; }
+  if (src.indexOf('data:image') === 0) { return src.split(',')[1]; }
+  try { return await fetchBase64(src); } catch (error) { return ''; }
+}
+
 album.addEventListener('click', async function () {
-  const encoded = window.currentImage();
-  if (!encoded) { say('\u5148\u751f\u6210\u4e00\u5f20', true); return; }
-  if (window.android && window.android.save) {
-    window.android.save(encoded);
-    return;
-  }
   album.disabled = true;
   try {
+    const encoded = await imageBytes();
+    if (!encoded) { say('\u5148\u753b\u4e00\u5f20', true); return; }
+    if (window.android && window.android.save) {
+      window.android.save(encoded);
+      return;
+    }
     const answer = await fetch('/save', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token() },
@@ -1946,9 +2435,9 @@ album.addEventListener('click', async function () {
   }
 });
 
-shareBtn.addEventListener('click', function () {
-  const encoded = window.currentImage();
-  if (!encoded) { say('\u5148\u751f\u6210\u4e00\u5f20', true); return; }
+shareBtn.addEventListener('click', async function () {
+  const encoded = await imageBytes();
+  if (!encoded) { say('\u5148\u753b\u4e00\u5f20', true); return; }
   if (window.android && window.android.share) {
     window.android.share(encoded);
   } else {
@@ -1987,11 +2476,11 @@ lightboxStage.addEventListener('click', function (event) {
   if (event.target === lightboxStage) { closeLightbox(); }
 });
 
-save.addEventListener('click', function (event) {
-  if (window.android && window.android.save && window.currentImage()) {
-    event.preventDefault();
-    window.android.save(window.currentImage());
-  }
+save.addEventListener('click', async function (event) {
+  if (!(window.android && window.android.save)) { return; }
+  event.preventDefault();
+  const encoded = await imageBytes();
+  if (encoded) { window.android.save(encoded); }
 });
 
 go.addEventListener('click', run);
@@ -2047,18 +2536,25 @@ if (checkpointChips) {
   checkpointChips.addEventListener('click', function (ev) {
     const btn = ev.target.closest('.chip');
     if (!btn) { return; }
+    const vkId = btn.getAttribute('data-vk-ckpt');
+    if (vkId !== null) {
+      postSettings({ active_checkpoint: vkId });
+      return;
+    }
     postSettings({ custom_model: btn.getAttribute('data-checkpoint') || '' });
   });
 }
 
 if (importModelBtn) {
   importModelBtn.addEventListener('click', function () {
-    if (window.android && window.android.pickModel) {
+    if (currentState.effective_engine === 'vulkan' && window.android && window.android.pickModelFiles) {
+      window.android.pickModelFiles();
+    } else if (window.android && window.android.pickModel) {
       importModelBtn.disabled = true;
       importModelBtn.textContent = '\u6b63\u5728\u5bfc\u5165\u2026';
       window.android.pickModel();
     } else {
-      say('\u8bf7\u5728\u5e73\u677f App \u5185\u70b9\u51fb\u5bfc\u5165\u672c\u5730 MOSS-Image .gguf \u6a21\u578b', true);
+      say('\u8bf7\u5728 App \u5185\u70b9\u51fb\u5bfc\u5165\u672c\u5730 MOSS-Image \u6a21\u578b', true);
     }
   });
 }
@@ -2110,17 +2606,20 @@ if (modelWarnConfirmBtn) {
   modelWarnConfirmBtn.addEventListener('click', async function () {
     modelWarnModal.hidden = true;
     const f = pendingModelFile;
+    const isCr = pendingConvrot;
     pendingModelFile = '';
-    if (!f) { return; }
+    pendingConvrot = false;
+    if (!f && !isCr) { return; }
     try {
+      const payload = isCr ? { force_convrot: true, convrot_gs: 256 } : { file: f };
       const answer = await fetch('/models/import/confirm', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token() },
-        body: JSON.stringify({ file: f })
+        headers: authHeaders(true),
+        body: JSON.stringify(payload)
       });
       if (answer.ok) {
-        applySettings(await answer.json());
-        say('\u5df2\u575a\u6301\u5bfc\u5165\u5e76\u5207\u6362\u81f3\u8be5\u6a21\u578b', true);
+        fetchSettings();
+        say(isCr ? '\u5df2\u6309 ConvRot \u767b\u8bb0\u6a21\u578b' : '\u5df2\u575a\u6301\u5bfc\u5165\u5e76\u5207\u6362\u81f3\u8be5\u6a21\u578b', true);
       } else {
         say('\u786e\u8ba4\u5bfc\u5165\u5931\u8d25', true);
       }
@@ -2302,6 +2801,7 @@ if (perfModeChips) {
   setPerfMode(savedPerfMode);
 }
 
+markPressed();
 showRatioPreview(true);
 fetchSettings();
 refreshStrip();

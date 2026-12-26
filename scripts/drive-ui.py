@@ -4,7 +4,7 @@ import sys
 import time
 from pathlib import Path
 
-ADB = r"C:\Yet\Playground\android-t2i\tools\platform-tools\adb.exe"
+ADB = str(Path(__file__).resolve().parents[1] / "tools" / "platform-tools" / "adb.exe")
 
 
 def adb(*args, timeout=90):
@@ -14,8 +14,9 @@ def adb(*args, timeout=90):
 
 def dump():
     adb("shell", "uiautomator dump /data/local/tmp/ui.xml")
-    adb("pull", "/data/local/tmp/ui.xml", r"C:\Yet\Playground\android-t2i\artifacts\ui.xml")
-    text = Path(r"C:\Yet\Playground\android-t2i\artifacts\ui.xml").read_text(encoding="utf-8", errors="replace")
+    ui_xml = Path(__file__).resolve().parents[1] / "artifacts" / "ui.xml"
+    adb("pull", "/data/local/tmp/ui.xml", str(ui_xml))
+    text = ui_xml.read_text(encoding="utf-8", errors="replace")
     nodes = []
     for node in re.finditer(r"<node ([^>]+?)/?>", text):
         attrs = node.group(1)

@@ -18,7 +18,7 @@ public class ModelStore {
 
     public static final String[] MODELS = {"moss"};
 
-    public static final String[] BACKENDS = {"htp"};
+    public static final String[] BACKENDS = {"auto", "htp", "vulkan"};
 
     public static final String[] ASPECTS = {"1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3"};
 
@@ -284,6 +284,124 @@ public class ModelStore {
         return NpuPlan.seconds(accelMode, stepCount, w, h, promptChars, hasLora, hasQnnVae());
     }
 
+    public String engineMode() {
+        String value = getPreferences().getString("engine_mode", "auto");
+        if ("htp".equals(value) || "vulkan".equals(value) || "auto".equals(value)) {
+            return value;
+        }
+        return "auto";
+    }
+
+    public void setEngineMode(String value) {
+        if ("htp".equals(value) || "vulkan".equals(value) || "auto".equals(value)) {
+            getPreferences().edit().putString("engine_mode", value).apply();
+        }
+    }
+
+    public String effectiveEngine() {
+        String mode = engineMode();
+        if ("htp".equals(mode)) {
+            return SystemTelemetry.hasUsableNpu(context) ? "htp" : "vulkan";
+        }
+        if ("vulkan".equals(mode)) {
+            return "vulkan";
+        }
+        return SystemTelemetry.hasUsableNpu(context) ? "htp" : "vulkan";
+    }
+
+    public boolean lanEnabled() {
+        return getPreferences().getBoolean("lan_enabled", false);
+    }
+
+    public void setLanEnabled(boolean enabled) {
+        getPreferences().edit().putBoolean("lan_enabled", enabled).apply();
+    }
+
+    public java.util.List<String> activeLoras() {
+        java.util.List<String> out = new java.util.ArrayList<String>();
+        String raw = getPreferences().getString("active_loras_csv", "");
+        if (raw != null && !raw.trim().isEmpty()) {
+            String[] parts = raw.split("\n");
+            for (int i = 0; i < parts.length; i++) {
+                String clean = stripSafetensors(parts[i].trim());
+                if (clean.isEmpty() || out.contains(clean)) {
+                    continue;
+                }
+                File f = loraFile(clean);
+                if (f != null && f.isFile()) {
+                    out.add(clean);
+                }
+            }
+        }
+        if (out.isEmpty()) {
+            String legacy = lora();
+            if (!legacy.isEmpty()) {
+                out.add(legacy);
+            }
+        }
+        return out;
+    }
+
+    public void setActiveLoras(java.util.List<String> names) {
+        StringBuilder sb = new StringBuilder();
+        String first = "";
+        if (names != null) {
+            for (int i = 0; i < names.size(); i++) {
+                String clean = stripSafetensors(names.get(i).trim());
+                if (clean.isEmpty()) {
+                    continue;
+                }
+                File f = loraFile(clean);
+                if (f == null || !f.isFile()) {
+                    continue;
+                }
+                if (sb.length() > 0) {
+                    sb.append('\n');
+                } else {
+                    first = clean;
+                }
+                sb.append(clean);
+            }
+        }
+        getPreferences().edit()
+                .putString("active_loras_csv", sb.toString())
+                .putString("lora", first)
+                .apply();
+    }
+
+    public void toggleLora(String name, boolean enabled) {
+        String clean = stripSafetensors(name == null ? "" : name.trim());
+        if (clean.isEmpty()) {
+            return;
+        }
+        java.util.List<String> cur = new java.util.ArrayList<String>(activeLoras());
+        if (enabled) {
+            File f = loraFile(clean);
+            if (f != null && f.isFile() && !cur.contains(clean)) {
+                cur.add(clean);
+            }
+        } else {
+            cur.remove(clean);
+        }
+        setActiveLoras(cur);
+    }
+
+    public String activeLorasJson() {
+        java.util.List<String> cur = activeLoras();
+        StringBuilder out = new StringBuilder("[");
+        for (int i = 0; i < cur.size(); i++) {
+            String n = cur.get(i);
+            if (i > 0) {
+                out.append(',');
+            }
+            out.append("{\"name\":\"").append(escapeJson(n)).append("\"")
+                    .append(",\"strength\":").append(String.format(java.util.Locale.US, "%.2f", loraStrength(n)))
+                    .append(",\"trigger\":\"").append(escapeJson(loraTrigger(n))).append("\"")
+                    .append('}');
+        }
+        return out.append(']').toString();
+    }
+
     public String backend() {
         String value = getPreferences().getString("backend", "htp");
         for (int i = 0; i < BACKENDS.length; i++) {
@@ -425,7 +543,7 @@ public class ModelStore {
         }
         File base = activeMoss();
         if (!base.isFile()) {
-            return new LoraCheck.Verdict(false, "底座权重尚未就绪，无法校验 LoRA", 0, 0);
+            return LoraCheck.checkUniversal(lora);
         }
         String key = lora.getAbsolutePath() + ":" + lora.length() + ":" + lora.lastModified()
                 + ":" + base.length() + ":" + base.lastModified();
@@ -436,6 +554,12 @@ public class ModelStore {
             }
         }
         LoraCheck.Verdict verdict = LoraCheck.check(lora, base);
+        if (!verdict.ok) {
+            LoraCheck.Verdict univ = LoraCheck.checkUniversal(lora);
+            if (univ.ok) {
+                verdict = univ;
+            }
+        }
         synchronized (LORA_CACHE) {
             LORA_CACHE.put(key, verdict);
         }

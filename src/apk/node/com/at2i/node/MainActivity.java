@@ -2,14 +2,19 @@ package com.at2i.node;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
+import android.provider.OpenableColumns;
 import android.util.Base64;
 import android.view.View;
 import android.webkit.JavascriptInterface;
@@ -20,10 +25,18 @@ import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 
+import com.at2i.node.vk.CompiledStore;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.io.OutputStream;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 
 public class MainActivity extends Activity {
 
@@ -31,6 +44,8 @@ public class MainActivity extends Activity {
     private static final int DISCOVERY_PORT = 4711;
     private static final int REQ_PICK_LORA = 4712;
     private static final int REQ_PICK_MODEL = 4713;
+    private static final int REQ_PICK_FILES = 4721;
+    private static final int REQ_PICK_FOLDER = 4722;
 
     private WebView web;
     private boolean pageReady = false;
@@ -41,11 +56,16 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        boolean isDark = (getResources().getConfiguration().uiMode
+                & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        int bgColor = isDark ? 0xFF102A43 : 0xFFF0F4F8;
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(0xFFF0F4F8);
+        root.setBackgroundColor(bgColor);
 
         web = new WebView(this);
-        web.setBackgroundColor(0xFFF0F4F8);
+        web.setBackgroundColor(bgColor);
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setDomStorageEnabled(true);
         web.setWebViewClient(new WebViewClient() {
@@ -72,11 +92,31 @@ public class MainActivity extends Activity {
         root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override
             public android.view.WindowInsets onApplyWindowInsets(View v, android.view.WindowInsets insets) {
+                if (Build.VERSION.SDK_INT >= 30) {
+                    android.graphics.Insets sys = insets.getInsets(
+                            android.view.WindowInsets.Type.systemBars()
+                                    | android.view.WindowInsets.Type.displayCutout()
+                                    | android.view.WindowInsets.Type.ime());
+                    v.setPadding(sys.left, sys.top, sys.right, sys.bottom);
+                    return android.view.WindowInsets.CONSUMED;
+                }
                 v.setPadding(0, insets.getSystemWindowInsetTop(), 0, insets.getSystemWindowInsetBottom());
                 return insets;
             }
         });
         setContentView(root);
+        root.requestApplyInsets();
+        if (Build.VERSION.SDK_INT < 35) {
+            getWindow().setStatusBarColor(bgColor);
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            android.view.WindowInsetsController ctrl = getWindow().getInsetsController();
+            if (ctrl != null) {
+                int mask = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                ctrl.setSystemBarsAppearance(isDark ? 0 : mask, mask);
+            }
+        }
 
         Intent service = new Intent(this, NodeService.class);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -86,13 +126,24 @@ public class MainActivity extends Activity {
         }
 
         String saved = getPreferences(Context.MODE_PRIVATE).getString("node_url", "");
-        currentUrl = saved.isEmpty() ? LOCAL_URL : saved;
+        currentUrl = saved.isEmpty() ? currentLocalUrl() : saved;
         web.postDelayed(new Runnable() {
             @Override
             public void run() {
+                if (saved.isEmpty()) {
+                    currentUrl = currentLocalUrl();
+                }
                 web.loadUrl(currentUrl);
             }
         }, 600);
+    }
+
+    private String currentLocalUrl() {
+        NodeServer srv = NodeService.activeServer;
+        if (srv != null) {
+            return "http://127.0.0.1:" + NodeService.boundPort + "/?token=" + srv.sessionToken();
+        }
+        return LOCAL_URL;
     }
 
     private void reload() {
@@ -258,7 +309,168 @@ public class MainActivity extends Activity {
                 return;
             }
             importModelFromUri(data.getData());
+            return;
         }
+        if (requestCode == REQ_PICK_FILES) {
+            if (resultCode != RESULT_OK || data == null) {
+                callJs("window.at2iImportResult && window.at2iImportResult([])");
+                return;
+            }
+            List<Uri> uris = new ArrayList<Uri>();
+            ClipData clip = data.getClipData();
+            if (clip != null) {
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    Uri u = clip.getItemAt(i).getUri();
+                    if (u != null) {
+                        uris.add(u);
+                    }
+                }
+            } else if (data.getData() != null) {
+                uris.add(data.getData());
+            }
+            if (!uris.isEmpty()) {
+                processVkPickedList(uris, null, null);
+            } else {
+                callJs("window.at2iImportResult && window.at2iImportResult([])");
+            }
+            return;
+        }
+        if (requestCode == REQ_PICK_FOLDER && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            final Uri treeUri = data.getData();
+            try {
+                getContentResolver().takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (Exception ignored) {
+            }
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    List<Uri> uris = new ArrayList<Uri>();
+                    List<String> names = new ArrayList<String>();
+                    List<Long> sizes = new ArrayList<Long>();
+                    String rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
+                    collectTreeCandidates(treeUri, rootDocId, 0, uris, names, sizes);
+                    if (uris.isEmpty()) {
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                toast("该文件夹中未找到 .safetensors / .gguf 或 tokenizer.json");
+                            }
+                        });
+                        callJs("window.at2iImportResult && window.at2iImportResult([])");
+                        return;
+                    }
+                    processVkPickedList(uris, names, sizes);
+                }
+            }).start();
+        }
+    }
+
+    private void callJs(final String script) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (web != null) {
+                    web.evaluateJavascript(script, null);
+                }
+            }
+        });
+    }
+
+    private long queryFileSize(Uri uri) {
+        Cursor c = null;
+        try {
+            c = getContentResolver().query(uri, new String[]{OpenableColumns.SIZE}, null, null, null);
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(OpenableColumns.SIZE);
+                if (idx >= 0 && !c.isNull(idx)) {
+                    return c.getLong(idx);
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) {
+                c.close();
+            }
+        }
+        return -1L;
+    }
+
+    private void collectTreeCandidates(Uri treeUri, String parentDocId, int depth, List<Uri> outUris, List<String> outNames, List<Long> outSizes) {
+        if (depth > 2) {
+            return;
+        }
+        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId);
+        String[] proj = new String[]{
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE
+        };
+        Cursor c = null;
+        try {
+            c = getContentResolver().query(childrenUri, proj, null, null, null);
+            if (c == null) {
+                return;
+            }
+            while (c.moveToNext()) {
+                String docId = c.getString(0);
+                String name = c.getString(1);
+                String mime = c.getString(2);
+                long size = c.isNull(3) ? -1L : c.getLong(3);
+                if (name == null) {
+                    continue;
+                }
+                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                    collectTreeCandidates(treeUri, docId, depth + 1, outUris, outNames, outSizes);
+                    continue;
+                }
+                String lower = name.toLowerCase(Locale.US);
+                if (lower.endsWith(".safetensors") || lower.equals("tokenizer.json") || lower.endsWith(".gguf")) {
+                    outUris.add(DocumentsContract.buildDocumentUriUsingTree(treeUri, docId));
+                    outNames.add(name);
+                    outSizes.add(size);
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) {
+                c.close();
+            }
+        }
+    }
+
+    private void processVkPickedList(final List<Uri> uris, final List<String> names, final List<Long> sizes) {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                NodeServer srv = NodeService.activeServer;
+                if (srv == null) {
+                    callJs("window.at2iImportResult && window.at2iImportResult([])");
+                    return;
+                }
+                CompiledStore vkStore = srv.vkStore();
+                JSONArray results = new JSONArray();
+                JSONObject needConfirm = null;
+                for (int i = 0; i < uris.size(); i++) {
+                    Uri u = uris.get(i);
+                    String name = (names != null && i < names.size()) ? names.get(i) : queryDisplayName(u);
+                    long sz = (sizes != null && i < sizes.size()) ? sizes.get(i) : queryFileSize(u);
+                    JSONObject res = vkStore.inspectAndRegisterUri(u, name, sz);
+                    try {
+                        res.put("display_name", name);
+                    } catch (Exception ignored) {
+                    }
+                    results.put(res);
+                    if (res.optBoolean("needs_convrot_confirm", false) && needConfirm == null) {
+                        needConfirm = res;
+                    }
+                }
+                if (needConfirm != null) {
+                    callJs("window.at2iConvrotConfirm && window.at2iConvrotConfirm(" + needConfirm.toString() + ")");
+                }
+                callJs("window.at2iImportResult && window.at2iImportResult(" + results.toString() + ")");
+            }
+        }).start();
     }
 
     private String queryDisplayName(Uri uri) {
@@ -319,13 +531,19 @@ public class MainActivity extends Activity {
                     }
                     out.close();
                     in.close();
-                    if (store.moss().isFile()) {
-                        LoraCheck.Verdict verdict = LoraCheck.check(tmp, store.moss());
-                        if (!verdict.ok) {
-                            tmp.delete();
-                            notifyLoraImport(false, verdict.reason);
-                            return;
+                    LoraCheck.Verdict verdict = store.moss().isFile()
+                            ? LoraCheck.check(tmp, store.moss())
+                            : LoraCheck.checkUniversal(tmp);
+                    if (!verdict.ok && store.moss().isFile()) {
+                        LoraCheck.Verdict univ = LoraCheck.checkUniversal(tmp);
+                        if (univ.ok) {
+                            verdict = univ;
                         }
+                    }
+                    if (!verdict.ok) {
+                        tmp.delete();
+                        notifyLoraImport(false, verdict.reason);
+                        return;
                     }
                     if (dst.isFile()) {
                         dst.delete();
@@ -539,6 +757,47 @@ public class MainActivity extends Activity {
                 @Override
                 public void run() {
                     pickModelFile();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void pickModelFiles() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType("*/*");
+                    intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                    startActivityForResult(intent, REQ_PICK_FILES);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void pickModelFolder() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                    startActivityForResult(intent, REQ_PICK_FOLDER);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void copyText(final String text) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(ClipData.newPlainText("at2i", text));
+                    }
+                    toast("已复制");
                 }
             });
         }

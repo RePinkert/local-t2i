@@ -19,6 +19,8 @@ public class NodeService extends Service {
     public static volatile boolean downloading = false;
     public static volatile String downloadText = "";
     public static volatile int downloadPercent = 0;
+    public static volatile NodeServer activeServer = null;
+    public static volatile int boundPort = 8082;
 
     private static final AtomicBoolean PREPARING = new AtomicBoolean(false);
 
@@ -36,6 +38,8 @@ public class NodeService extends Service {
         try {
             server = new NodeServer(this);
             server.start(8082);
+            boundPort = server.port();
+            activeServer = server;
             startForeground(7, notification("已在 " + server.port() + " 端口待命"));
         } catch (Exception error) {
             Log.e(TAG, "the node server could not start", error);
@@ -146,6 +150,9 @@ public class NodeService extends Service {
 
     @Override
     public void onDestroy() {
+        if (activeServer == server) {
+            activeServer = null;
+        }
         if (server != null) {
             server.stop();
         }
