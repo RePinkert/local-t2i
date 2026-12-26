@@ -65,6 +65,12 @@ def test_the_pre_commit_hook_runs_the_check_and_the_test():
     assert "pytest" in hook
 
 
+def test_the_hygiene_check_exempts_generated_reports():
+    check = (ROOT / "scripts" / "check.py").read_text(encoding="utf-8")
+    assert "def run_hygiene_check(root, patterns, doc_patterns=None)" in check
+    assert "if doc_patterns and matches_any(rel, doc_patterns):" in check
+
+
 def test_the_gitignore_covers_the_product_directories():
     rules = (ROOT / ".gitignore").read_text(encoding="utf-8")
     for entry in ("tools/", "artifacts/", "models/*", "models.manifest.json", "__pycache__/", "*.log", "*.part"):

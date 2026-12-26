@@ -959,10 +959,12 @@ def run_budget_check(root, patterns):
     return 0
 
 
-def run_hygiene_check(root, patterns):
+def run_hygiene_check(root, patterns, doc_patterns=None):
     bad = 0
     checked = 0
     for full, rel in collect_files(root):
+        if doc_patterns and matches_any(rel, doc_patterns):
+            continue
         keep = report_markdown(rel, full.name) or (
             "/" not in rel and full.name.lower() in INSTRUCTION_FILES and not matches_any(rel, patterns)
         )
@@ -1148,7 +1150,7 @@ def main(argv):
     if mode == "budget":
         return run_budget_check(root, patterns)
     if mode == "hygiene":
-        return run_hygiene_check(root, patterns)
+        return run_hygiene_check(root, patterns, doc_patterns)
     if mode == "tracked":
         return run_tracked_check(root)
     if mode == "hook":
@@ -1156,7 +1158,7 @@ def main(argv):
     code = run_code_check(root, patterns)
     docs = run_docs_check(root, patterns, doc_patterns)
     budget = run_budget_check(root, patterns)
-    hygiene = run_hygiene_check(root, patterns)
+    hygiene = run_hygiene_check(root, patterns, doc_patterns)
     tracked = run_tracked_check(root)
     hook = run_hook_check(root) if git_tracked(root) is not None else 0
     if code or docs or budget or hygiene or tracked or hook:
