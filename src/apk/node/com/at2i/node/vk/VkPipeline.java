@@ -775,8 +775,10 @@ public final class VkPipeline {
         sumObj.put("pixel_healthy", fullHealthy);
         sumObj.put("png_bytes", pngBytes.length);
         traceObj.put("summary", sumObj);
+        String traceJson;
         synchronized (telemetrySeries) {
             traceObj.put("telemetry_series", telemetrySeries);
+            traceJson = traceObj.toString();
         }
 
         Result res = new Result();
@@ -792,7 +794,7 @@ public final class VkPipeline {
         res.memAvailAfterKb = availAfterKb;
         res.pixelHealthy = fullHealthy;
         res.logs = logBuf.toString();
-        res.traceJson = traceObj.toString();
+        res.traceJson = traceJson;
         return res;
         } finally {
             closeAdpfSession(adpfSession);

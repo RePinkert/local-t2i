@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -65,3 +66,16 @@ def test_compiled_store_slimming_and_multi_lora_overlay():
     assert "FEATURE_NO_TITLE" in main_act
     manifest = (ROOT / "src" / "apk" / "node" / "AndroidManifest.xml").read_text(encoding="utf-8")
     assert "NoActionBar" in manifest
+
+
+def test_the_vulkan_trace_serializes_telemetry_under_its_lock():
+    pipeline = (VK_JAVA / "VkPipeline.java").read_text(encoding="utf-8")
+    block = re.search(
+        r"synchronized \(telemetrySeries\) \{\s*"
+        r'traceObj\.put\("telemetry_series", telemetrySeries\);\s*'
+        r"traceJson = traceObj\.toString\(\);\s*\}",
+        pipeline,
+    )
+    assert block
+    assert "res.traceJson = traceJson;" in pipeline
+    assert "res.traceJson = traceObj.toString();" not in pipeline
