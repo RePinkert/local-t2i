@@ -18,7 +18,6 @@ def find_adb():
     candidates = [
         os.environ.get("AT2I_ADB", ""),
         str(ROOT / "tools" / "platform-tools" / "adb.exe"),
-        str(ROOT.parents[1] / "android-t2i" / "tools" / "platform-tools" / "adb.exe"),
     ]
     for c in candidates:
         if c and Path(c).is_file():

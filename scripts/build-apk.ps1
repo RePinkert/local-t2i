@@ -8,15 +8,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $tools = if ($ToolsRoot) { $ToolsRoot } else { Join-Path $root 'tools\apk' }
-if (-not (Test-Path $tools)) {
-    $fallbackTools = Join-Path (Split-Path -Parent (Split-Path -Parent $root)) 'android-t2i\tools\apk'
-    if (Test-Path $fallbackTools) { $tools = $fallbackTools }
-}
 $rtRoot = if ($RuntimeRoot) { $RuntimeRoot } else { Join-Path $root 'artifacts' }
-if (-not (Test-Path (Join-Path $rtRoot 'android-build'))) {
-    $fallbackRt = Join-Path (Split-Path -Parent (Split-Path -Parent $root)) 'android-t2i\artifacts'
-    if (Test-Path (Join-Path $fallbackRt 'android-build')) { $rtRoot = $fallbackRt }
-}
 $build = Join-Path $root 'artifacts\apk-build'
 $aarDir = Join-Path $root 'artifacts\aar'
 New-Item -ItemType Directory -Force -Path (Join-Path $aarDir 'deps') | Out-Null
