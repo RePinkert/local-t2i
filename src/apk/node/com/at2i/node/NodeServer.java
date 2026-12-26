@@ -815,6 +815,19 @@ public class NodeServer {
 
     private TinyHttp.Answer updateSettings(TinyHttp.Request incoming) {
         String text = new String(incoming.body, StandardCharsets.UTF_8);
+        JSONObject patch = null;
+        try {
+            patch = new JSONObject(text);
+        } catch (Exception ignored) {
+        }
+        if (patch != null) {
+            if (patch.has("tier") && !isKnownTier(patch.optString("tier"))) {
+                return TinyHttp.Answer.jsonError(400, "未知的像素档位: " + patch.optString("tier"));
+            }
+            if (patch.has("vk_tier") && !isKnownTier(patch.optString("vk_tier"))) {
+                return TinyHttp.Answer.jsonError(400, "未知的像素档位: " + patch.optString("vk_tier"));
+            }
+        }
         String backend = field(text, "backend");
         if (!backend.isEmpty()) {
             store.setBackend(backend);
@@ -856,10 +869,9 @@ public class NodeServer {
             store.setLanEnabled(lan);
         }
         try {
-            JSONObject patch = new JSONObject(text);
-            if (patch.has("quant") || patch.has("auto_quant") || patch.has("vk_tier")
-                    || patch.has("active_checkpoint") || patch.has("seed")
-                    || patch.has("aspect") || patch.has("steps") || patch.has("accel") || patch.has("lan_enabled")) {
+            if (patch != null && (patch.has("quant") || patch.has("auto_quant") || patch.has("vk_tier")
+                    || patch.has("tier") || patch.has("active_checkpoint") || patch.has("seed")
+                    || patch.has("aspect") || patch.has("steps") || patch.has("accel") || patch.has("lan_enabled"))) {
                 JSONObject vkPatch = new JSONObject();
                 if (patch.has("quant")) vkPatch.put("quant", patch.optString("quant"));
                 if (patch.has("auto_quant")) vkPatch.put("auto_quant", patch.optBoolean("auto_quant"));
@@ -884,6 +896,15 @@ public class NodeServer {
         return TinyHttp.Answer.json(settingsJson());
     }
 
+    private static boolean isKnownTier(String tier) {
+        return "hd".equals(tier) || "fhd".equals(tier) || "512".equals(tier)
+                || "768".equals(tier) || "1024".equals(tier) || "2k".equals(tier);
+    }
+
+    private String effectiveTier() {
+        return "vulkan".equals(store.effectiveEngine()) ? vkStore.currentTier() : store.tier();
+    }
+
     private String settingsJson() {
         long freeMb = memAvailableMb();
         long totalMb = memTotalMb();
@@ -906,7 +927,7 @@ public class NodeServer {
                 + ",\"backend_label\":\"" + escape(isVk ? "Vulkan GPU (ExecuTorch)" : store.backendLabel()) + "\""
                 + ",\"qnn_vae\":" + (store.hasQnnVae() ? "true" : "false")
                 + ",\"aspect\":\"" + store.aspect() + "\""
-                + ",\"tier\":\"" + (isVk ? vkStore.currentTier() : store.tier()) + "\""
+                + ",\"tier\":\"" + effectiveTier() + "\""
                 + ",\"tier_label\":\"" + escape(store.tierLabel()) + "\""
                 + ",\"accel\":\"" + store.accel() + "\""
                 + ",\"accel_label\":\"" + escape(store.accelLabel()) + "\""
@@ -965,7 +986,7 @@ public class NodeServer {
                 + ",\"effective_engine\":\"" + escape(store.effectiveEngine()) + "\""
                 + ",\"backend_label\":\"" + escape(store.backendLabel()) + "\""
                 + ",\"aspect\":\"" + store.aspect() + "\""
-                + ",\"tier\":\"" + store.tier() + "\""
+                + ",\"tier\":\"" + effectiveTier() + "\""
                 + ",\"accel\":\"" + store.accel() + "\""
                 + ",\"lora\":\"" + escape(store.lora()) + "\""
                 + ",\"active_loras\":" + store.activeLorasJson()
@@ -1432,6 +1453,9 @@ public class NodeServer {
             String reqTier = body.optString("tier", snap.optString("tier", "512"));
             if ("hd".equals(reqTier)) {
                 reqTier = "1024";
+            }
+            if (!isKnownTier(reqTier)) {
+                throw new IllegalArgumentException("未知的像素档位: " + reqTier);
             }
             job.tier = CompiledStore.normalizeTier(reqTier);
             String aspect = body.optString("aspect", store.aspect());

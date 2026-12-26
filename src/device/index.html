@@ -723,7 +723,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
             <button class="quiet" id="shareBtn" type="button">分享</button>
             <a class="save" id="save" download="at2i.png">保存图片</a>
           </div>
-          <p id="status"></p>
+          <p id="status" aria-live="polite"></p>
         </div>
       </div>
 
@@ -731,7 +731,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
         <div class="card composer">
           <div class="section-head">
             <h2 class="section-title">出图设置</h2>
-            <span class="hint" id="ratioSub">FHD 全高清 · 2.07 MP</span>
+            <span class="hint" id="ratioSub">1K 高清 · 1.05 MP</span>
           </div>
 
           <textarea id="prompt" placeholder="写一句想看什么，比如：黄昏的海边灯塔，电影感逆光" aria-label="提示词"></textarea>
@@ -778,6 +778,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
             <button class="quiet" id="again" type="button" disabled>再来一张</button>
             <span class="hint" id="specHint">MOSS-Image</span>
           </div>
+          <span class="hint" id="settingsNote" hidden></span>
         </div>
 
         <div class="card" id="settingsPanel">
@@ -1069,7 +1070,6 @@ const ratioSub = document.getElementById('ratioSub');
 const paneCreate = document.getElementById('paneCreate');
 const paneGallery = document.getElementById('paneGallery');
 const panePerf = document.getElementById('panePerf');
-const vramHint = document.getElementById('vramHint');
 const perfCpuTotal = document.getElementById('perfCpuTotal');
 const cpuChart = document.getElementById('cpuChart');
 const perfCpuProc = document.getElementById('perfCpuProc');
@@ -1103,13 +1103,6 @@ function setPerfMode(mode) {
     }
   }
 }
-const perfGpuTotal = document.getElementById('perfGpuTotal');
-const gpuChart = document.getElementById('gpuChart');
-const perfGpuFreq = document.getElementById('perfGpuFreq');
-const perfGpuTemp = document.getElementById('perfGpuTemp');
-const perfGpuBackend = document.getElementById('perfGpuBackend');
-const perfGpuSegs = document.getElementById('perfGpuSegs');
-const perfGpuNote = document.getElementById('perfGpuNote');
 const perfMemBadge = document.getElementById('perfMemBadge');
 const memChart = document.getElementById('memChart');
 const perfMemAvail = document.getElementById('perfMemAvail');
@@ -1206,6 +1199,14 @@ const lbCloseBtn = document.getElementById('lbCloseBtn');
 let currentState = { aspect: '1:1', tier: 'hd', stepCount: 16, width: 1024, height: 1024, backend: 'htp', engine_mode: 'auto', effective_engine: 'htp', npu_available: true, accel: 'guided', lora: '', active_loras: [], lora_strength: 1.0, lora_step_s: 3.35, lora_extra_s: 54, loras: [], eta_seconds: 0, last_job: null, vk: null };
 let activeLightboxUrl = '';
 
+const CHOICE_KEYS = ['aspect', 'tier', 'steps', 'accel', 'lora', 'lora_strength', 'custom_model', 'backend', 'engine_mode', 'effective_engine', 'active_loras', 'vk', 'lan_enabled'];
+const CHOICE_LABELS = { aspect: '画面比例', tier: '目标像素规模', steps: '采样步数', accel: '画质与速度', lora: '风格模型', lora_strength: '风格强度', custom_model: '底座模型', backend: '推理后端', engine_mode: '推理引擎', active_loras: '风格模型', vk: 'Vulkan 设置', lan_enabled: '局域网互联', quant: 'Vulkan 量化', auto_quant: 'Vulkan 量化', vk_tier: 'Vulkan 档位', active_checkpoint: 'Vulkan 底座' };
+let choiceEpoch = 0;
+let confirmedEpoch = 0;
+let choicesLocked = false;
+let runningDims = null;
+const settingsNote = document.getElementById('settingsNote');
+
 function token() { return localStorage.getItem('at2i-token') || ''; }
 function authHeaders(json) {
   const h = { 'Authorization': 'Bearer ' + token(), 'X-AT2I-Token': token() };
@@ -1250,9 +1251,72 @@ function switchTab(name) {
 
 function setActive(containerId, attr, value) {
   const buttons = document.querySelectorAll('#' + containerId + ' .chip');
+  const eng = currentState.effective_engine || 'htp';
   for (const btn of buttons) {
-    btn.classList.toggle('active', btn.getAttribute(attr) === String(value));
+    const engine = btn.getAttribute('data-engine');
+    let on = btn.getAttribute(attr) === String(value);
+    if (containerId === 'tierChips' && engine && engine !== eng) { on = false; }
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
   }
+}
+
+function markPressed() {
+  const buttons = document.querySelectorAll('.chips .chip');
+  for (const btn of buttons) {
+    btn.setAttribute('aria-pressed', btn.classList.contains('active') ? 'true' : 'false');
+  }
+}
+
+function withoutChoices(data) {
+  const rest = {};
+  for (const key in data) {
+    if (CHOICE_KEYS.indexOf(key) < 0) { rest[key] = data[key]; }
+  }
+  return rest;
+}
+
+function describePatch(patch) {
+  const names = [];
+  for (const key in patch) {
+    names.push(CHOICE_LABELS[key] || key);
+  }
+  return names.join('、');
+}
+
+function showSettingsNote(text) {
+  settingsNote.textContent = text;
+  settingsNote.hidden = !text;
+}
+
+function setChoicesLocked(locked) {
+  choicesLocked = locked;
+  const groups = ['aspectChips', 'tierChips', 'stepChips', 'accelChips', 'engineChips', 'quantChips'];
+  for (const id of groups) {
+    const box = document.getElementById(id);
+    if (!box) { continue; }
+    const chips = box.querySelectorAll('.chip');
+    for (const chip of chips) { chip.disabled = locked; }
+  }
+}
+
+function reportSize(realW, realH, wantW, wantH) {
+  if (realW > 0 && realH > 0 && (realW !== wantW || realH !== wantH)) {
+    say('节点实际输出 ' + realW + '×' + realH + '，与所选 ' + wantW + '×' + wantH + ' 不符', true);
+    return false;
+  }
+  return true;
+}
+
+function choose(key, value, containerId, attr) {
+  if (choicesLocked) { return; }
+  currentState[key] = value;
+  if (key === 'steps') { currentState.stepCount = Number(value); }
+  setActive(containerId, attr, value);
+  showRatioPreview(false);
+  const patch = {};
+  patch[key] = value;
+  postSettings(patch);
 }
 
 const BACKEND_HINTS = {
@@ -1266,12 +1330,16 @@ const ACCEL_HINTS = {
 };
 
 const TIER_PIXELS = {
-  '512': 262144,
-  '768': 589824,
-  '1024': 1048576,
   'hd': 1048576,
-  'fhd': 2097152,
-  '2k': 3145728
+  'fhd': 2073600
+};
+
+const VK_TIER_HW_CAP = {
+  '512': 1024,
+  '768': 2304,
+  '1024': 4096,
+  'fhd': 8192,
+  '2k': 12288
 };
 
 const TIER_LABELS = {
@@ -1287,6 +1355,20 @@ function computeDims(aspect, tier) {
   const parts = String(aspect || '16:9').split(':');
   const rw = parseInt(parts[0], 10) || 1;
   const rh = parseInt(parts[1], 10) || 1;
+  if (currentState.effective_engine === 'vulkan' && VK_TIER_HW_CAP[tier]) {
+    const cap = VK_TIER_HW_CAP[tier];
+    const target = cap * 256;
+    let w = Math.round(Math.sqrt(target * rw / rh) / 16) * 16;
+    let h = Math.round(Math.sqrt(target * rh / rw) / 16) * 16;
+    w = Math.max(256, Math.min(2048, w));
+    h = Math.max(256, Math.min(2048, h));
+    while ((w / 16) * (h / 16) > cap) {
+      if (w >= h && w > 256) { w -= 16; }
+      else if (h > 256) { h -= 16; }
+      else { break; }
+    }
+    return { w: w, h: h };
+  }
   const target = TIER_PIXELS[tier] || 2073600;
   const w = Math.max(256, Math.min(2560, Math.round(Math.sqrt(target * rw / rh) / 64) * 64));
   const h = Math.max(256, Math.min(2560, Math.round(Math.sqrt(target * rh / rw) / 64) * 64));
@@ -1294,7 +1376,7 @@ function computeDims(aspect, tier) {
 }
 
 function fitPreviewFrame() {
-  const dims = computeDims(currentState.aspect, currentState.tier);
+  const dims = runningDims || computeDims(currentState.aspect, currentState.tier);
   const pad = 16;
   const availW = Math.max(120, stageBox.clientWidth - pad);
   const availH = Math.max(120, stageBox.clientHeight - pad);
@@ -1306,7 +1388,7 @@ function fitPreviewFrame() {
 }
 
 function showRatioPreview(resetImage) {
-  const dims = computeDims(currentState.aspect, currentState.tier);
+  const dims = runningDims || computeDims(currentState.aspect, currentState.tier);
   currentState.width = dims.w;
   currentState.height = dims.h;
   ratioBox.textContent = currentState.aspect;
@@ -1735,17 +1817,19 @@ function renderCheckpoints(data) {
   }
 }
 
-function applySettings(data) {
+function applySettings(data, meta) {
   if (!data) { return; }
-  currentState = Object.assign(currentState, data);
+  const epoch = meta && typeof meta.epoch === 'number' ? meta.epoch : choiceEpoch;
+  const fromWrite = !!(meta && meta.fromWrite);
+  const stale = epoch < choiceEpoch || (!fromWrite && (choiceEpoch > confirmedEpoch || epoch < confirmedEpoch));
+  currentState = Object.assign(currentState, stale ? withoutChoices(data) : data);
   updateTopBar(data.free_mb, data.total_mb);
-  const etaTag = data.eta_seconds > 0 ? ' \u00b7 \u9884\u8ba1 ' + fmtDuration(data.eta_seconds) : '';
-  specHint.textContent = (data.quality_label || data.label || 'MOSS-Image') + etaTag;
+  const dims = runningDims || computeDims(currentState.aspect, currentState.tier);
+  const steps = Number(currentState.steps || currentState.stepCount || 16);
+  const etaTag = (!data.running && data.eta_seconds > 0) ? ' \u00b7 \u9884\u8ba1 ' + fmtDuration(data.eta_seconds) : '';
+  specHint.textContent = currentState.aspect + ' \u00b7 ' + dims.w + '\u00d7' + dims.h + ' px \u00b7 ' + steps + ' \u6b65' + etaTag;
 
-  if (data.engine_mode) {
-    setActive('engineChips', 'data-engine-mode', data.engine_mode);
-  }
-  const effEng = data.effective_engine || currentState.effective_engine || 'htp';
+  const effEng = currentState.effective_engine || 'htp';
   const tierButtons = document.querySelectorAll('#tierChips .chip');
   for (let i = 0; i < tierButtons.length; i++) {
     const te = tierButtons[i].getAttribute('data-engine');
@@ -1754,30 +1838,41 @@ function applySettings(data) {
   if (vkQuantGroup) {
     vkQuantGroup.hidden = effEng !== 'vulkan';
   }
-  if (data.vk && quantChips) {
-    const qVal = data.vk.quant_explicit ? data.vk.quant : 'auto';
-    setActive('quantChips', 'data-quant', qVal);
-    if (quantHint && data.vk.soc_hint) { quantHint.textContent = data.vk.soc_hint; }
-  }
-  if (lanToggleBtn) {
-    lanToggleBtn.textContent = data.lan_enabled ? '\u5c40\u57df\u7f51\u4e92\u8054\uff1a\u5f00\u542f' : '\u5c40\u57df\u7f51\u4e92\u8054\uff1a\u5173\u95ed';
-  }
-  if (data.backend) {
-    setActive('backendChips', 'data-backend', data.backend);
-    backendHint.textContent = BACKEND_HINTS[data.backend] || BACKEND_HINTS['htp'];
-  }
-  if (data.accel) {
-    setActive('accelChips', 'data-accel', data.accel);
-    accelHint.textContent = ACCEL_HINTS[data.accel] || '';
-  }
-  if (data.aspect) { setActive('aspectChips', 'data-aspect', data.aspect); }
-  if (data.tier) { setActive('tierChips', 'data-tier', data.tier); }
-  if (data.steps) { setActive('stepChips', 'data-steps', data.steps); }
-  if (Array.isArray(data.checkpoints) || typeof data.custom_model === 'string') {
-    renderCheckpoints(data);
-  }
-  if (Array.isArray(data.loras) || typeof data.lora === 'string') {
-    renderLoras(data);
+
+  if (!stale) {
+    if (data.engine_mode) {
+      setActive('engineChips', 'data-engine-mode', data.engine_mode);
+    }
+    if (data.vk && quantChips) {
+      const qVal = data.vk.quant_explicit ? data.vk.quant : 'auto';
+      setActive('quantChips', 'data-quant', qVal);
+      if (quantHint && data.vk.soc_hint) { quantHint.textContent = data.vk.soc_hint; }
+    }
+    if (lanToggleBtn && typeof data.lan_enabled === 'boolean') {
+      lanToggleBtn.textContent = data.lan_enabled ? '\u5c40\u57df\u7f51\u4e92\u8054\uff1a\u5f00\u542f' : '\u5c40\u57df\u7f51\u4e92\u8054\uff1a\u5173\u95ed';
+    }
+    if (data.backend) {
+      setActive('backendChips', 'data-backend', data.backend);
+      backendHint.textContent = BACKEND_HINTS[data.backend] || BACKEND_HINTS['htp'];
+    }
+    if (data.accel) {
+      setActive('accelChips', 'data-accel', data.accel);
+      accelHint.textContent = ACCEL_HINTS[data.accel] || '';
+    }
+    if (data.aspect) { setActive('aspectChips', 'data-aspect', data.aspect); }
+    const tierValue = (effEng === 'vulkan' && data.vk && data.vk.tier) ? data.vk.tier : data.tier;
+    if (tierValue) {
+      currentState.tier = String(tierValue);
+      setActive('tierChips', 'data-tier', tierValue);
+    }
+    if (data.steps) { setActive('stepChips', 'data-steps', data.steps); }
+    if (Array.isArray(data.checkpoints) || typeof data.custom_model === 'string') {
+      renderCheckpoints(data);
+    }
+    if (Array.isArray(data.loras) || typeof data.lora === 'string') {
+      renderLoras(data);
+    }
+    markPressed();
   }
   showRatioPreview(false);
 
@@ -1820,24 +1915,42 @@ function applySettings(data) {
 }
 
 async function fetchSettings() {
+  const epoch = choiceEpoch;
   try {
     const answer = await fetch('/settings', { headers: { 'Authorization': 'Bearer ' + token() } });
     if (!answer.ok) { return; }
-    applySettings(await answer.json());
+    applySettings(await answer.json(), { epoch: epoch });
   } catch (error) { }
 }
 
 async function postSettings(patch) {
+  choiceEpoch++;
+  const epoch = choiceEpoch;
+  const label = describePatch(patch);
+  let result = 'unreachable';
   try {
     const answer = await fetch('/settings', {
       method: 'POST',
       headers: authHeaders(true),
       body: JSON.stringify(patch)
     });
-    if (answer.ok) {
-      applySettings(await answer.json());
+    if (!answer.ok) { throw new Error('HTTP ' + answer.status); }
+    const data = await answer.json();
+    confirmedEpoch = Math.max(confirmedEpoch, epoch);
+    applySettings(data, { fromWrite: true, epoch: epoch });
+    result = 'saved';
+    for (const key of ['aspect', 'tier', 'steps', 'accel']) {
+      if (key in patch && key in data && String(data[key]) !== String(patch[key])) { result = 'rejected'; }
     }
   } catch (error) { }
+  if (result === 'rejected') {
+    showSettingsNote('节点不接受「' + label + '」，已恢复为节点的选择。');
+  } else if (result === 'unreachable') {
+    showSettingsNote('当前节点没有保存「' + label + '」（设置接口不可用），本次出图仍按界面所选提交。');
+  } else {
+    showSettingsNote('');
+  }
+  return result;
 }
 
 function startReconnect() {
@@ -1909,11 +2022,15 @@ async function refreshStrip() {
 }
 
 async function watchProgress() {
+  const epoch = choiceEpoch;
   try {
     const answer = await fetch('/progress', { headers: { 'Authorization': 'Bearer ' + token() } });
     if (!answer.ok) { return; }
     const data = await answer.json();
-    applySettings(data);
+    runningDims = (data.running && data.effective_engine !== 'vulkan' && data.width > 0 && data.height > 0)
+      ? { w: Number(data.width), h: Number(data.height) } : null;
+    applySettings(data, { epoch: epoch });
+    setChoicesLocked(!!data.running || inFlightGenerate);
     if (data.running) {
       idleStrikes = 0;
       wasRunning = true;
@@ -1967,10 +2084,25 @@ async function watchProgress() {
 async function run() {
   const prompt = box.value.trim();
   if (!prompt) { say('\u5148\u5199\u4e00\u53e5\u60f3\u770b\u4ec0\u4e48', true); return; }
+  if (inFlightGenerate) { return; }
+  const dims = computeDims(currentState.aspect, currentState.tier);
+  const steps = Number(currentState.steps || currentState.stepCount || 16);
+  const request = {
+    width: dims.w,
+    height: dims.h,
+    steps: steps,
+    tier: currentState.tier,
+    aspect: currentState.aspect,
+    accel: currentState.accel || 'guided',
+    lora: typeof currentState.lora === 'string' ? currentState.lora : undefined,
+    seed: Math.floor(Math.random() * 100000),
+    prompt: prompt
+  };
   go.disabled = true;
   again.disabled = true;
   save.style.display = 'none';
   showRatioPreview(true);
+  setChoicesLocked(true);
   meter.hidden = false;
   cancelBtn.hidden = false;
   cancelBtn.disabled = false;
@@ -1979,7 +2111,7 @@ async function run() {
   liveProgress = {
     running: true,
     done: 0,
-    totalSteps: currentState.steps || currentState.stepCount || 4,
+    totalSteps: steps,
     elapsed: 0,
     eta: currentState.eta_seconds || 0,
     stepAvg: 0,
@@ -1995,7 +2127,7 @@ async function run() {
     const answer = await fetch('/v1/images/generations', {
       method: 'POST',
       headers: authHeaders(true),
-      body: JSON.stringify({ prompt: prompt, seed: Math.floor(Math.random() * 100000) })
+      body: JSON.stringify(request)
     });
     if (!answer.ok) {
       let detail = String(answer.status);
@@ -2011,6 +2143,9 @@ async function run() {
     const imgUrl = (data.data && data.data[0] && data.data[0].url) || data.url || '';
     const encoded = data.data && data.data[0] && data.data[0].b64_json;
     if (!imgUrl && !encoded) { say('\u8bbe\u5907\u6ca1\u6709\u8fd4\u56de\u56fe\u7247', true); return; }
+    shot.onload = function () {
+      reportSize(shot.naturalWidth, shot.naturalHeight, dims.w, dims.h);
+    };
     shot.src = imgUrl ? (imgUrl + '?t=' + Date.now()) : ('data:image/png;base64,' + encoded);
     shot.style.display = 'block';
     idle.hidden = true;
@@ -2029,6 +2164,7 @@ async function run() {
     } else {
       say('\u597d\u4e86\uff0c\u7528\u65f6 ' + fmtDuration((Date.now() - started) / 1000) + extra);
     }
+    reportSize(Number(data.width || 0), Number(data.height || 0), dims.w, dims.h);
     refreshStrip();
     fetchSettings();
   } catch (error) {
@@ -2042,6 +2178,8 @@ async function run() {
     again.disabled = false;
     cancelBtn.hidden = true;
     cancelBtn.disabled = false;
+    setChoicesLocked(false);
+    runningDims = null;
     ensureProgressPolling(false);
     setTimeout(function () { meter.hidden = true; }, 1200);
   }
@@ -2069,28 +2207,19 @@ document.querySelector('nav.tabbar').addEventListener('click', function (event) 
 document.getElementById('aspectChips').addEventListener('click', function (event) {
   const btn = event.target.closest('.chip');
   if (!btn) { return; }
-  currentState.aspect = btn.getAttribute('data-aspect');
-  setActive('aspectChips', 'data-aspect', currentState.aspect);
-  showRatioPreview(true);
-  postSettings({ aspect: currentState.aspect });
+  choose('aspect', btn.getAttribute('data-aspect'), 'aspectChips', 'data-aspect');
 });
 
 document.getElementById('tierChips').addEventListener('click', function (event) {
   const btn = event.target.closest('.chip');
   if (!btn) { return; }
-  currentState.tier = btn.getAttribute('data-tier');
-  setActive('tierChips', 'data-tier', currentState.tier);
-  showRatioPreview(true);
-  postSettings({ tier: currentState.tier });
+  choose('tier', btn.getAttribute('data-tier'), 'tierChips', 'data-tier');
 });
 
 document.getElementById('stepChips').addEventListener('click', function (event) {
   const btn = event.target.closest('.chip');
   if (!btn) { return; }
-  const count = parseInt(btn.getAttribute('data-steps'), 10);
-  currentState.stepCount = count;
-  setActive('stepChips', 'data-steps', count);
-  postSettings({ steps: count });
+  choose('steps', parseInt(btn.getAttribute('data-steps'), 10), 'stepChips', 'data-steps');
 });
 
 document.getElementById('backendChips').addEventListener('click', function (event) {
@@ -2140,7 +2269,10 @@ loraStrength.addEventListener('change', function () {
 
 document.getElementById('accelChips').addEventListener('click', function (event) {
   const btn = event.target.closest('.chip');
-  if (btn) { postSettings({ accel: btn.getAttribute('data-accel') }); }
+  if (!btn) { return; }
+  const mode = btn.getAttribute('data-accel');
+  choose('accel', mode, 'accelChips', 'data-accel');
+  accelHint.textContent = ACCEL_HINTS[mode] || '';
 });
 
 prepareBtn.addEventListener('click', async function () {
@@ -2273,15 +2405,22 @@ localBtn.addEventListener('click', function () {
   }
 });
 
+async function imageBytes() {
+  const src = shot.src || '';
+  if (!src) { return ''; }
+  if (src.indexOf('data:image') === 0) { return src.split(',')[1]; }
+  try { return await fetchBase64(src); } catch (error) { return ''; }
+}
+
 album.addEventListener('click', async function () {
-  const encoded = window.currentImage();
-  if (!encoded) { say('\u5148\u751f\u6210\u4e00\u5f20', true); return; }
-  if (window.android && window.android.save) {
-    window.android.save(encoded);
-    return;
-  }
   album.disabled = true;
   try {
+    const encoded = await imageBytes();
+    if (!encoded) { say('\u5148\u753b\u4e00\u5f20', true); return; }
+    if (window.android && window.android.save) {
+      window.android.save(encoded);
+      return;
+    }
     const answer = await fetch('/save', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token() },
@@ -2296,9 +2435,9 @@ album.addEventListener('click', async function () {
   }
 });
 
-shareBtn.addEventListener('click', function () {
-  const encoded = window.currentImage();
-  if (!encoded) { say('\u5148\u751f\u6210\u4e00\u5f20', true); return; }
+shareBtn.addEventListener('click', async function () {
+  const encoded = await imageBytes();
+  if (!encoded) { say('\u5148\u753b\u4e00\u5f20', true); return; }
   if (window.android && window.android.share) {
     window.android.share(encoded);
   } else {
@@ -2337,11 +2476,11 @@ lightboxStage.addEventListener('click', function (event) {
   if (event.target === lightboxStage) { closeLightbox(); }
 });
 
-save.addEventListener('click', function (event) {
-  if (window.android && window.android.save && window.currentImage()) {
-    event.preventDefault();
-    window.android.save(window.currentImage());
-  }
+save.addEventListener('click', async function (event) {
+  if (!(window.android && window.android.save)) { return; }
+  event.preventDefault();
+  const encoded = await imageBytes();
+  if (encoded) { window.android.save(encoded); }
 });
 
 go.addEventListener('click', run);
@@ -2662,6 +2801,7 @@ if (perfModeChips) {
   setPerfMode(savedPerfMode);
 }
 
+markPressed();
 showRatioPreview(true);
 fetchSettings();
 refreshStrip();

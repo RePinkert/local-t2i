@@ -359,7 +359,7 @@ def test_the_web_view_waits_for_the_node_to_listen():
     assert "127.0.0.1:8082" in activity
 
 
-def test_the_page_leaves_the_size_and_the_steps_to_the_node():
+def test_the_page_never_hardcodes_a_size_or_a_step_count():
     page = (ROOT / "src" / "device" / "index.html").read_text(encoding="utf-8")
     assert "width: 512" not in page
     assert "steps: 4" not in page
