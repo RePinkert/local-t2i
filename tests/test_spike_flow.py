@@ -7,6 +7,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "host"))
 
 import pytest
 
+pytestmark = pytest.mark.skipif(
+    os.name == "nt",
+    reason="the spike orchestration waits on posix shell steps and real adb timeouts, so it needs a posix host",
+)
+
 from at2i import adb
 from at2i import png
 from at2i import push

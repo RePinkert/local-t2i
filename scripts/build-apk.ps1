@@ -47,7 +47,7 @@ Write-Output "the runtime in the apk: $([math]::Round((Get-Item (Join-Path $asse
 
 & $aapt2 compile --dir (Join-Path $source 'res') -o (Join-Path $build 'res.zip')
 if ($LASTEXITCODE -ne 0) { throw 'aapt2 compile failed' }
-& $aapt2 link -o (Join-Path $build 'base.apk') -I $androidJar --manifest (Join-Path $source 'AndroidManifest.xml') --java (Join-Path $build 'gen') --min-sdk-version 26 --target-sdk-version 35 --version-code 15 --version-name 2.13 -A $assets (Join-Path $build 'res.zip')
+& $aapt2 link -o (Join-Path $build 'base.apk') -I $androidJar --manifest (Join-Path $source 'AndroidManifest.xml') --java (Join-Path $build 'gen') --min-sdk-version 26 --target-sdk-version 35 -A $assets (Join-Path $build 'res.zip')
 if ($LASTEXITCODE -ne 0) { throw 'aapt2 link failed' }
 
 $sources = Get-ChildItem $source -Recurse -Filter '*.java' | ForEach-Object { $_.FullName }

@@ -57,6 +57,8 @@ def read_lines(path):
 
 
 def test_cpu_baseline_script_wires_the_runtime_arguments(tmp_path):
+    if os.name == "nt":
+        pytest.skip("these execute device scripts under a posix shell, which this host does not provide")
     if not Path(BASH).is_file():
         pytest.skip("no bash available")
     home, prefix, base = make_tree(tmp_path)
@@ -90,6 +92,8 @@ def test_cpu_baseline_script_wires_the_runtime_arguments(tmp_path):
 
 
 def test_cpu_baseline_script_runs_the_real_runtime(tmp_path):
+    if os.name == "nt":
+        pytest.skip("these execute device scripts under a posix shell, which this host does not provide")
     if not Path(BASH).is_file():
         pytest.skip("no bash available")
     runtime = ROOT / "tools" / "sd-win" / "sd-cli.exe"
@@ -141,6 +145,8 @@ def test_cpu_baseline_script_runs_the_real_runtime(tmp_path):
 
 
 def test_thermal_script_runs_ten_images_with_rising_seeds(tmp_path):
+    if os.name == "nt":
+        pytest.skip("these execute device scripts under a posix shell, which this host does not provide")
     if not Path(BASH).is_file():
         pytest.skip("no bash available")
     home, prefix, base = make_tree(tmp_path, FAKE_SD_APPEND)

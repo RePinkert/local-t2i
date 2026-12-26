@@ -641,14 +641,14 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
       <p class="setup-title" id="recoveryTitle">上次任务已中断</p>
       <p class="setup-desc" id="recoveryDesc"></p>
       <div class="row">
-        <button class="quiet" id="recoverSafeBtn" type="button">降档显存并恢复提示词</button>
+        <button class="quiet" id="recoverSafeBtn" type="button">切回 1K 引导区间并恢复提示词</button>
         <button class="quiet" id="dismissRecoveryBtn" type="button">知道了</button>
       </div>
     </section>
 
     <section class="card setup" id="setupCard" hidden>
       <p class="setup-title" id="setupTitle">首次使用需准备 MOSS-Image 模型（约 6.8 GB）</p>
-      <p class="setup-desc" id="setupDesc">支持断点续传，仅下载现代 MOSS-Image 权重，默认按层分片在手机 GPU 上渲染。</p>
+      <p class="setup-desc" id="setupDesc">支持断点续传，仅下载现代 MOSS-Image 权重，默认在 Hexagon NPU（HTP0）上推理。</p>
       <div class="meter" id="dlMeter" hidden><div class="bar" id="dlBar"></div></div>
       <div class="row">
         <button class="quiet" id="prepareBtn" type="button">下载模型</button>
@@ -664,8 +664,8 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
           <div class="stage-box" id="stageBox">
             <div class="frame" id="stageFrame">
               <div class="ratio-overlay" id="idle">
-                <span class="ratio-tag" id="ratioBox">16:9</span>
-                <p class="ratio-dims" id="ratioDims">1920 × 1088 · 2.09 MP</p>
+                <span class="ratio-tag" id="ratioBox">1:1</span>
+                <p class="ratio-dims" id="ratioDims">1024 × 1024 · 1.05 MP</p>
               </div>
               <img id="shot" alt="生成的图片">
             </div>
@@ -719,7 +719,6 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
             <div class="chips" id="tierChips">
               <button class="chip" data-tier="hd" type="button">1K 高清</button>
               <button class="chip" data-tier="fhd" type="button">FHD 全高清</button>
-              <button class="chip" data-tier="qhd" type="button">2K 超清</button>
             </div>
           </div>
 
@@ -742,54 +741,73 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 
         <div class="card" id="settingsPanel">
           <div class="section-head">
-            <h2 class="section-title">后端引擎设置</h2>
-            <span class="hint" id="modelStatus">正在检查权重…</span>
+            <h2 class="section-title">创作进阶</h2>
+            <span class="hint" id="modelStatus">正在检查模型…</span>
+          </div>
+
+          <div class="group" id="checkpointGroup">
+            <div class="section-head">
+              <span class="group-label">底座模型（MOSS-Image）</span>
+              <button class="quiet" id="importModelBtn" type="button">+ 导入模型</button>
+            </div>
+            <div class="chips" id="checkpointChips">
+              <button class="chip active" data-checkpoint="" type="button">默认 MOSS-Image</button>
+            </div>
+            <div class="row" id="checkpointActionRow" hidden>
+              <span class="hint" id="checkpointMeta" style="flex:1"></span>
+              <button class="quiet" id="deleteModelBtn" type="button">移除模型</button>
+            </div>
+            <span class="hint" id="checkpointHint">支持导入其他 MOSS-Image 底座（.gguf），请优先使用 W8A16 量化版本以确保兼容性。</span>
           </div>
 
           <div class="group">
-            <span class="group-label">渲染引擎（ARM GPU 分片加载）</span>
-            <div class="chips" id="backendChips">
-              <button class="chip" data-backend="hybrid" type="button">混合加速（CPU+GPU）</button>
-              <button class="chip" data-backend="Vulkan0-sharded" type="button">GPU 分片</button>
-              <button class="chip" data-backend="Vulkan0" type="button">GPU 全量</button>
-              <button class="chip" data-backend="htp" type="button">NPU（HTP0）</button>
-<button class="chip" data-backend="cpu" type="button">CPU 多核</button>
-            </div>
-            <span class="hint" id="backendHint">按层分片流式加载进 GPU 显存，兼顾速度与低内存安全。</span>
-          </div>
-
-          <div class="group" id="vramGroup">
-            <span class="group-label">分片显存预算（ARM 统一内存 UMA）</span>
-            <div class="chips" id="vramChips">
-              <button class="chip" data-vram="1.5" type="button">1.5 GiB（省内存）</button>
-              <button class="chip" data-vram="2.0" type="button">2.0 GiB（均衡）</button>
-              <button class="chip" data-vram="3.0" type="button">3.0 GiB（更快）</button>
-              <button class="chip" data-vram="max" type="button">最大化（留 1 GB 余量）</button>
-            </div>
-            <span class="hint" id="vramHint">最大化模式会动态保留 1 GB 安全内存，将剩余可用内存全部用于 GPU 分片以压榨性能。</span>
-          </div>
-
-          <div class="group">
-            <span class="group-label">加速策略（缓存 / 单路 / Turbo LoRA）</span>
+            <span class="group-label">画质与速度</span>
             <div class="chips" id="accelChips">
-              <button class="chip" data-accel="taylorseer" type="button">TaylorSeer 预测加速</button>
-              <button class="chip" data-accel="easycache" type="button">EasyCache 缓存</button>
-              <button class="chip" data-accel="standard" type="button">标准 CFG 3.0</button>
-              <button class="chip" data-accel="turbo" type="button">极速单路 CFG 1.0</button>
+              <button class="chip" data-accel="guided" type="button">均衡（推荐）</button>
+              <button class="chip" data-accel="full" type="button">精细画质</button>
+              <button class="chip" data-accel="turbo" type="button">极速预览</button>
             </div>
-            <span class="hint" id="accelHint">EasyCache 跳过冗余 DiT 特征计算，兼顾画质与速度。</span>
+            <span class="hint" id="accelHint">兼顾画面细节与生成速度，适合日常创作。</span>
           </div>
 
-          <div class="group">
-            <span class="group-label">局域网节点（可选）</span>
-            <div class="row">
-              <input class="node-input" id="nodeAddr" type="text" placeholder="留空用本机，示例：局域网地址">
-              <button class="quiet" id="discoverBtn" type="button">搜附近</button>
-              <button class="quiet" id="connectBtn" type="button">连接</button>
-              <button class="quiet" id="localBtn" type="button">本机</button>
+          <div class="group" id="loraGroup">
+            <div class="section-head">
+              <span class="group-label">风格模型（LoRA）</span>
+              <button class="quiet" id="importLoraBtn" type="button">+ 导入 LoRA</button>
             </div>
-            <span class="hint" id="nodeHint"></span>
+            <div class="chips" id="loraChips">
+              <button class="chip active" data-lora="" type="button">不使用</button>
+            </div>
+            <div class="row" id="loraStrengthRow" hidden>
+              <span class="hint">强度</span>
+              <input id="loraStrength" type="range" min="0.1" max="1.5" step="0.05" value="1.0" style="flex:1">
+              <span class="hint" id="loraStrengthVal">1.00</span>
+              <button class="quiet" id="editLoraTriggerBtn" type="button">触发词</button>
+              <button class="quiet" id="disableLoraBtn" type="button">停用</button>
+              <button class="quiet" id="deleteLoraBtn" type="button" style="color:var(--danger)">移除</button>
+            </div>
+            <span class="hint" id="loraHint">点右上角「+ 导入 LoRA」选择本地 .safetensors 文件，启用后约 +3.35 秒/步。</span>
           </div>
+
+          <details class="group" id="advancedGroup">
+            <summary class="group-label" style="cursor:pointer">更多连接与设备选项</summary>
+            <div class="group" style="margin-top:var(--space-12)">
+              <span class="group-label">远程节点（可选）</span>
+              <div class="row">
+                <input class="node-input" id="nodeAddr" type="text" placeholder="留空使用本机，示例：局域网地址">
+                <button class="quiet" id="discoverBtn" type="button">搜附近</button>
+                <button class="quiet" id="connectBtn" type="button">连接</button>
+                <button class="quiet" id="localBtn" type="button">本机</button>
+              </div>
+              <span class="hint" id="nodeHint"></span>
+            </div>
+            <div class="group" hidden>
+              <div class="chips" id="backendChips">
+                <button class="chip active" data-backend="htp" type="button">本地 NPU 加速</button>
+              </div>
+              <span class="hint" id="backendHint">已启用本地硬件加速。</span>
+            </div>
+          </details>
         </div>
       </div>
     </section>
@@ -806,33 +824,58 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
     </section>
 
     <section class="perf-pane" id="panePerf" hidden>
-      <div class="perf-grid">
+      <div class="section-head" style="margin-bottom:var(--space-12)">
+        <h2 class="section-title">设备状态</h2>
+        <div class="chips" id="perfModeChips">
+          <button class="chip active" data-perf-mode="simple" type="button">普通视图</button>
+          <button class="chip" data-perf-mode="dev" type="button">开发者视图</button>
+        </div>
+      </div>
+
+      <div class="perf-grid" id="perfSimple">
         <div class="card">
           <div class="section-head">
-            <h2 class="section-title">CPU 处理器</h2>
-            <span class="perf-big" id="perfCpuTotal">--%</span>
+            <h2 class="section-title">生成引擎</h2>
+            <span class="badge" id="simpleStateBadge">待命</span>
           </div>
-          <canvas class="perf-chart" id="cpuChart" width="420" height="64"></canvas>
           <div class="stat-list">
-            <div class="stat-item"><span class="stat-k">推理进程 CPU</span><span class="stat-v" id="perfCpuProc">0.0%</span></div>
-            <div class="stat-item"><span class="stat-k">采样源</span><span class="stat-v" id="perfCpuSrc">--</span></div>
+            <div class="stat-item"><span class="stat-k">当前工作</span><span class="stat-v" id="simplePhase">空闲待命</span></div>
+            <div class="stat-item"><span class="stat-k">实时功耗</span><span class="stat-v" id="simplePower">--</span></div>
+            <div class="stat-item"><span class="stat-k">机身温度</span><span class="stat-v" id="simpleTemp">--</span></div>
+            <div class="stat-item"><span class="stat-k">剩余电量</span><span class="stat-v" id="simpleBattery">--</span></div>
           </div>
-          <div class="core-grid" id="cpuCores"></div>
+          <span class="hint" id="simpleNote">出图全部由专用 AI 芯片（NPU）完成，功耗上升表示正在满速运算。</span>
         </div>
 
         <div class="card">
           <div class="section-head">
-            <h2 class="section-title" id="perfGpuTitle">GPU 图形处理器</h2>
-            <span class="perf-big" id="perfGpuTotal">--%</span>
+            <h2 class="section-title">内存与系统</h2>
+            <span class="badge" id="simpleMemBadge">充裕</span>
           </div>
-          <canvas class="perf-chart" id="gpuChart" width="420" height="64"></canvas>
+          <canvas class="perf-chart" id="simpleMemChart" width="420" height="64"></canvas>
           <div class="stat-list">
-            <div class="stat-item"><span class="stat-k">当前频率 / 峰值</span><span class="stat-v" id="perfGpuFreq">--</span></div>
-            <div class="stat-item"><span class="stat-k">温度</span><span class="stat-v" id="perfGpuTemp">--</span></div>
-            <div class="stat-item"><span class="stat-k">当前后端</span><span class="stat-v" id="perfGpuBackend">--</span></div>
-            <div class="stat-item"><span class="stat-k">DiT 分片数</span><span class="stat-v" id="perfGpuSegs">0</span></div>
+            <div class="stat-item"><span class="stat-k">可用内存</span><span class="stat-v" id="simpleMemAvail">--</span></div>
+            <div class="stat-item"><span class="stat-k">处理器占用</span><span class="stat-v" id="simpleCpu">--</span></div>
           </div>
-          <span class="hint" id="perfGpuNote">通过 Qualcomm KGSL 实时读取 Adreno 负载与频率。</span>
+          <span class="hint">生图期间处理器占用保持低位，前台界面可流畅操作。</span>
+        </div>
+      </div>
+
+      <div class="perf-grid" id="perfDev" hidden>
+        <div class="card">
+          <div class="section-head">
+            <h2 class="section-title">NPU 神经处理单元（主力推理）</h2>
+            <span class="perf-big" id="perfNpuTotal">待命</span>
+          </div>
+          <div class="stat-list">
+            <div class="stat-item"><span class="stat-k">架构 / 骨架库</span><span class="stat-v" id="perfNpuArch">--</span></div>
+            <div class="stat-item"><span class="stat-k">当前频率 / 峰值</span><span class="stat-v" id="perfNpuFreq">--</span></div>
+            <div class="stat-item"><span class="stat-k">后端探测</span><span class="stat-v" id="perfNpuDevices">--</span></div>
+            <div class="stat-item"><span class="stat-k">整机功耗（电池）</span><span class="stat-v" id="perfNpuPower">--</span></div>
+            <div class="stat-item"><span class="stat-k">整机温度 / 热档</span><span class="stat-v" id="perfNpuTemp">--</span></div>
+            <div class="stat-item"><span class="stat-k">硬件状态</span><span class="stat-v" id="perfNpuState">--</span></div>
+          </div>
+          <span class="hint" id="perfNpuNote">TE / DiT / QNN 分块 VAE 均跑在 HTP；免 root 无法读硬件占用率，用整机功耗作活跃度代理。</span>
         </div>
 
         <div class="card">
@@ -851,22 +894,48 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 
         <div class="card">
           <div class="section-head">
-            <h2 class="section-title">NPU 神经处理单元</h2>
-            <span class="perf-big" id="perfNpuTotal">--</span>
+            <h2 class="section-title">CPU 处理器</h2>
+            <span class="perf-big" id="perfCpuTotal">--%</span>
           </div>
+          <canvas class="perf-chart" id="cpuChart" width="420" height="64"></canvas>
           <div class="stat-list">
-            <div class="stat-item"><span class="stat-k">当前频率 / 峰值</span><span class="stat-v" id="perfNpuFreq">--</span></div>
-            <div class="stat-item"><span class="stat-k">架构 / 骨架库</span><span class="stat-v" id="perfNpuArch">--</span></div>
-            <div class="stat-item"><span class="stat-k">ggml 后端</span><span class="stat-v" id="perfNpuDevices">--</span></div>
-            <div class="stat-item"><span class="stat-k">整机功耗（电池）</span><span class="stat-v" id="perfNpuPower">--</span></div>
-            <div class="stat-item"><span class="stat-k">整机温度 / 热档</span><span class="stat-v" id="perfNpuTemp">--</span></div>
-            <div class="stat-item"><span class="stat-k">硬件状态</span><span class="stat-v" id="perfNpuState">--</span></div>
+            <div class="stat-item"><span class="stat-k">推理进程 CPU</span><span class="stat-v" id="perfCpuProc">0.0%</span></div>
+            <div class="stat-item"><span class="stat-k">采样源</span><span class="stat-v" id="perfCpuSrc">--</span></div>
           </div>
-          <span class="hint" id="perfNpuNote">读不到就显示 --，不编数字。</span>
+          <div class="core-grid" id="cpuCores"></div>
         </div>
       </div>
     </section>
   </main>
+</div>
+
+<div class="lightbox" id="loraTriggerModal" hidden>
+  <div class="card" style="max-width:440px;width:90%">
+    <div class="section-head">
+      <h2 class="section-title" id="loraTriggerTitle">设置触发词</h2>
+    </div>
+    <p class="hint" id="loraTriggerDesc" style="margin:var(--space-8) 0">启用该风格模型时会自动注入正向提示词；如无触发词可留空。</p>
+    <input class="node-input" id="loraTriggerInput" type="text" placeholder="输入触发词，例如：anime style（可留空）" style="width:100%;margin-bottom:var(--space-12)">
+    <div class="actions">
+      <button class="quiet" id="loraTriggerCancelBtn" type="button">取消</button>
+      <button class="quiet" id="loraTriggerDisableBtn" type="button" hidden>临时停用</button>
+      <button class="quiet" id="loraTriggerRemoveBtn" type="button" style="color:var(--danger)" hidden>移除 LoRA</button>
+      <button class="quiet" id="loraTriggerSaveBtn" type="button" style="color:var(--action)">保存触发词</button>
+    </div>
+  </div>
+</div>
+
+<div class="lightbox" id="modelWarnModal" hidden>
+  <div class="card" style="max-width:440px;width:90%">
+    <div class="section-head">
+      <h2 class="section-title">量化格式兼容性提示</h2>
+    </div>
+    <p class="hint" id="modelWarnText" style="color:var(--text-primary);margin:var(--space-12) 0"></p>
+    <div class="actions">
+      <button class="quiet" id="modelWarnCancelBtn" type="button">取消导入</button>
+      <button class="quiet" id="modelWarnConfirmBtn" type="button" style="color:var(--danger)">坚持使用</button>
+    </div>
+  </div>
 </div>
 
 <div class="lightbox" id="lightbox" hidden>
@@ -919,7 +988,34 @@ const cpuChart = document.getElementById('cpuChart');
 const perfCpuProc = document.getElementById('perfCpuProc');
 const perfCpuSrc = document.getElementById('perfCpuSrc');
 const cpuCores = document.getElementById('cpuCores');
-const perfGpuTitle = document.getElementById('perfGpuTitle');
+const perfModeChips = document.getElementById('perfModeChips');
+const perfSimple = document.getElementById('perfSimple');
+const perfDev = document.getElementById('perfDev');
+const simpleStateBadge = document.getElementById('simpleStateBadge');
+const simplePhase = document.getElementById('simplePhase');
+const simplePower = document.getElementById('simplePower');
+const simpleTemp = document.getElementById('simpleTemp');
+const simpleBattery = document.getElementById('simpleBattery');
+const simpleMemBadge = document.getElementById('simpleMemBadge');
+const simpleMemChart = document.getElementById('simpleMemChart');
+const simpleMemAvail = document.getElementById('simpleMemAvail');
+const simpleCpu = document.getElementById('simpleCpu');
+
+function setPerfMode(mode) {
+  const dev = mode === 'dev';
+  perfSimple.hidden = dev;
+  perfDev.hidden = !dev;
+  setActive('perfModeChips', 'data-perf-mode', dev ? 'dev' : 'simple');
+  try { localStorage.setItem('at2i_perf_mode', dev ? 'dev' : 'simple'); } catch (e) { }
+  if (currentTab === 'perf') {
+    if (dev) {
+      drawSparkline(cpuChart, histCpu);
+      drawSparkline(memChart, histMem);
+    } else {
+      drawSparkline(simpleMemChart, histMem);
+    }
+  }
+}
 const perfGpuTotal = document.getElementById('perfGpuTotal');
 const gpuChart = document.getElementById('gpuChart');
 const perfGpuFreq = document.getElementById('perfGpuFreq');
@@ -947,7 +1043,35 @@ const prepareBtn = document.getElementById('prepareBtn');
 const dlMeter = document.getElementById('dlMeter');
 const dlBar = document.getElementById('dlBar');
 const dlText = document.getElementById('dlText');
-const vramGroup = document.getElementById('vramGroup');
+const loraChips = document.getElementById('loraChips');
+const loraStrengthRow = document.getElementById('loraStrengthRow');
+const loraStrength = document.getElementById('loraStrength');
+const loraStrengthVal = document.getElementById('loraStrengthVal');
+const importLoraBtn = document.getElementById('importLoraBtn');
+const editLoraTriggerBtn = document.getElementById('editLoraTriggerBtn');
+const disableLoraBtn = document.getElementById('disableLoraBtn');
+const deleteLoraBtn = document.getElementById('deleteLoraBtn');
+const loraTriggerModal = document.getElementById('loraTriggerModal');
+const loraTriggerTitle = document.getElementById('loraTriggerTitle');
+const loraTriggerDesc = document.getElementById('loraTriggerDesc');
+const loraTriggerInput = document.getElementById('loraTriggerInput');
+const loraTriggerCancelBtn = document.getElementById('loraTriggerCancelBtn');
+const loraTriggerDisableBtn = document.getElementById('loraTriggerDisableBtn');
+const loraTriggerRemoveBtn = document.getElementById('loraTriggerRemoveBtn');
+const loraTriggerSaveBtn = document.getElementById('loraTriggerSaveBtn');
+let editingTriggerLora = '';
+const checkpointChips = document.getElementById('checkpointChips');
+const checkpointActionRow = document.getElementById('checkpointActionRow');
+const checkpointMeta = document.getElementById('checkpointMeta');
+const checkpointHint = document.getElementById('checkpointHint');
+const importModelBtn = document.getElementById('importModelBtn');
+const deleteModelBtn = document.getElementById('deleteModelBtn');
+const modelWarnModal = document.getElementById('modelWarnModal');
+const modelWarnText = document.getElementById('modelWarnText');
+const modelWarnCancelBtn = document.getElementById('modelWarnCancelBtn');
+const modelWarnConfirmBtn = document.getElementById('modelWarnConfirmBtn');
+let pendingModelFile = '';
+const loraHint = document.getElementById('loraHint');
 const backendHint = document.getElementById('backendHint');
 const accelHint = document.getElementById('accelHint');
 const modelStatus = document.getElementById('modelStatus');
@@ -970,7 +1094,7 @@ const lbShareBtn = document.getElementById('lbShareBtn');
 const lbSaveLink = document.getElementById('lbSaveLink');
 const lbCloseBtn = document.getElementById('lbCloseBtn');
 
-let currentState = { aspect: '16:9', tier: 'hd', stepCount: 4, width: 1024, height: 576, accel: 'taylorseer', eta_seconds: 0, last_job: null };
+let currentState = { aspect: '1:1', tier: 'hd', stepCount: 16, width: 1024, height: 1024, backend: 'htp', accel: 'guided', lora: '', lora_strength: 1.0, lora_step_s: 3.35, lora_extra_s: 54, loras: [], eta_seconds: 0, last_job: null };
 let activeLightboxUrl = '';
 
 function token() { return localStorage.getItem('at2i-token') || ''; }
@@ -1018,30 +1142,23 @@ function setActive(containerId, attr, value) {
 }
 
 const BACKEND_HINTS = {
-  'hybrid': '异构加速：Oryon CPU 跑 Q4_K DiT（更快且稳）+ Adreno GPU 跑 FLUX.2 VAE 解码。',
-  'Vulkan0-sharded': '按层分片流式加载进 GPU 显存，兼顾速度与低内存安全。',
-  'Vulkan0': '全量权重驻留 GPU 显存，需设备空闲内存充裕。',
-  'htp': 'Hexagon NPU 跑 DiT，文本编码与解码留在 CPU。',
-  'cpu': '多核 CPU 同步渲染，GPU 异常时也会自动回退到此模式。'
+  'htp': '已启用本地硬件加速。'
 };
 
 const ACCEL_HINTS = {
-  'taylorseer': 'TaylorSeer 泰勒展开预测跳层（6 步起效），高步数可省约 50% DiT 计算且保持 CFG 3.0 清晰度。',
-  'easycache': 'EasyCache 跳过冗余 DiT 特征计算（6 步起效），兼顾画质与速度。',
-  'standard': '标准 CFG 3.0 双路引导，提示词还原度最高但耗时翻倍。',
-  'turbo': '极速单路 CFG 1.0（约 2 倍提速）；需配合 MOSS Turbo LoRA 避免画面偏雾。'
+  'guided': '兼顾画面细节与生成速度，适合日常创作。',
+  'full': '全程细节增强，适合复杂构图，耗时较均衡模式更长。',
+  'turbo': '快速单路生成，推荐搭配 4 步风格模型使用。'
 };
 
 const TIER_PIXELS = {
   'hd': 1048576,
-  'fhd': 2073600,
-  'qhd': 3686400
+  'fhd': 2073600
 };
 
 const TIER_LABELS = {
   'hd': '1K 高清 · 1.05 MP',
-  'fhd': 'FHD 全高清 · 2.07 MP',
-  'qhd': '2K 超清 · 3.69 MP'
+  'fhd': 'FHD 全高清 · 2.07 MP'
 };
 
 function computeDims(aspect, tier) {
@@ -1094,7 +1211,6 @@ let inFlightGenerate = false;
 let idleStrikes = 0;
 let liveProgress = { running: false, done: 0, totalSteps: 1, elapsed: 0, eta: 0, stepAvg: 0, syncedAt: 0, memLine: '' };
 const histCpu = [];
-const histGpu = [];
 const histMem = [];
 
 function pushHist(arr, val) {
@@ -1143,20 +1259,9 @@ function drawSparkline(canvas, samples) {
 }
 
 function updateTopBar(freeMb, totalMb) {
-  const backendLabel = currentState.backend_label || currentState.backend || '';
-  const isMax = currentState.vram_mode === 'max';
-  const vramTag = currentState.backend === 'Vulkan0-sharded' && currentState.vram_gib
-    ? (isMax ? ' \u6700\u5927\u5316 ' + currentState.vram_gib + 'G' : ' ' + currentState.vram_gib + 'G')
-    : '';
-  const f = typeof freeMb === 'number' && freeMb > 0 ? freeMb : (currentState.free_mb || 0);
-  const t = typeof totalMb === 'number' && totalMb > 0 ? totalMb : (currentState.total_mb || 0);
-  let freeTag = '';
-  if (f > 0 && t > 0) {
-    freeTag = ' \u00b7 \u53ef\u7528 ' + (f / 1024).toFixed(2) + ' / ' + (t / 1024).toFixed(2) + ' GB';
-  } else if (f > 0) {
-    freeTag = ' \u00b7 \u53ef\u7528 ' + (f / 1024).toFixed(2) + ' GB';
-  }
-  where.textContent = backendLabel + vramTag + freeTag;
+  const loraTag = currentState.lora ? ' \u00b7 \u98ce\u683c ' + currentState.lora : '';
+  const statusTag = currentState.downloading ? '\u6b63\u5728\u51c6\u5907\u6a21\u578b' : (currentState.ready ? '\u672c\u5730\u5c31\u7eea' : '\u5f85\u51c6\u5907\u6a21\u578b');
+  where.textContent = statusTag + loraTag;
 }
 
 function renderProgressClock() {
@@ -1234,30 +1339,30 @@ async function pollTelemetry() {
       cpuCores.innerHTML = html;
       if (currentTab === 'perf') { drawSparkline(cpuChart, histCpu); }
     }
-    if (d.gpu) {
-      perfGpuTitle.textContent = 'GPU \u00b7 ' + (d.gpu.model || 'Adreno');
-      const phaseNames = {
-        'idle': '\u7a7a\u95f2',
-        'loading': '\u52a0\u8f7d\u5206\u7247',
-        'text_encode': '\u6587\u672c\u7f16\u7801 (CPU)',
-        'diffusion': 'Vulkan DiT \u6269\u6563',
-        'vae_decode': 'Vulkan VAE \u89e3\u7801'
-      };
-      const loadVal = Number(d.gpu.load_pct);
-      pushHist(histGpu, loadVal >= 0 ? loadVal : 0);
-      perfGpuTotal.textContent = loadVal >= 0 ? loadVal + '%' : '--';
-      perfGpuFreq.textContent = d.gpu.cur_mhz > 0
-        ? d.gpu.cur_mhz + (d.gpu.max_mhz > 0 ? ' / ' + d.gpu.max_mhz : '') + ' MHz'
-        : (phaseNames[d.gpu.phase] || '\u7a7a\u95f2');
-      perfGpuTemp.textContent = d.gpu.temp_c > 0 ? Number(d.gpu.temp_c).toFixed(1) + ' \u2103' : '--';
-      perfGpuBackend.textContent = d.gpu.backend || currentState.backend_label || '--';
-      perfGpuSegs.textContent = String(d.gpu.segments || 0);
-      perfGpuNote.textContent = d.gpu.source === 'kgsl'
-        ? 'Qualcomm KGSL \u5b9e\u65f6\u786c\u4ef6\u8ba1\u6570\u5668\u3002'
-        : (d.gpu.source === 'unavailable'
-          ? 'kgsl \u5bf9 app \u4e0d\u53ef\u8bfb\uff0c\u52a0\u8f7d\u7387\u663e\u793a --\u3002'
-          : 'Vulkan \u63a8\u7406\u6d3b\u8dc3\u5ea6\u8ffd\u8e2a\uff08\u5f53\u524d\u9636\u6bb5\uff1a' + (phaseNames[d.gpu.phase] || '\u7a7a\u95f2') + '\uff09\u3002');
-      if (currentTab === 'perf') { drawSparkline(gpuChart, histGpu); }
+    const phaseNames = {
+      'idle': '\u7a7a\u95f2\u5f85\u547d',
+      'loading': '\u52a0\u8f7d\u6a21\u578b',
+      'text_encode': '\u7406\u89e3\u63d0\u793a\u8bcd',
+      'diffusion': '\u753b\u9762\u751f\u6210\u4e2d',
+      'vae_decode': '\u56fe\u50cf\u89e3\u7801\u4e2d'
+    };
+    const activePhase = (d.gpu && d.gpu.phase) || 'idle';
+    if (simpleStateBadge) {
+      simpleStateBadge.textContent = d.running ? '\u8fd0\u884c\u4e2d' : '\u5f85\u547d';
+      simpleStateBadge.className = 'badge';
+      simplePhase.textContent = d.running ? (phaseNames[activePhase] || '\u751f\u6210\u4e2d') : '\u7a7a\u95f2\u5f85\u547d';
+      simplePower.textContent = d.battery && d.battery.power_mw > 0 ? (d.battery.power_mw / 1000).toFixed(1) + ' W' : '--';
+      if (d.battery && d.battery.temp_c > 0) {
+        const tc = Number(d.battery.temp_c);
+        const feel = tc < 35 ? '\u51c9\u723d' : (tc <= 40 ? '\u6e29\u70ed' : '\u504f\u70ed');
+        simpleTemp.textContent = tc.toFixed(1) + ' \u2103 \u00b7 ' + feel;
+      } else {
+        simpleTemp.textContent = '--';
+      }
+      simpleBattery.textContent = d.battery && d.battery.capacity_pct >= 0 ? d.battery.capacity_pct + '%' : '--';
+      if (d.cpu && d.cpu.total_pct >= 0) {
+        simpleCpu.textContent = d.cpu.total_pct + '%';
+      }
     }
     if (d.mem) {
       pushHist(histMem, d.mem.used_pct);
@@ -1268,7 +1373,14 @@ async function pollTelemetry() {
       perfMemRss.textContent = (d.mem.rss_mb / 1024).toFixed(2) + ' / ' + (d.mem.peak_rss_mb / 1024).toFixed(2) + ' GB';
       perfMemCache.textContent = (d.mem.cached_mb / 1024).toFixed(2) + ' / ' + (d.mem.swap_used_mb / 1024).toFixed(2) + ' GB';
       perfMemPsi.textContent = Number(d.mem.psi_some || 0).toFixed(2) + ' / ' + Number(d.mem.psi_full || 0).toFixed(2);
-      if (currentTab === 'perf') { drawSparkline(memChart, histMem); }
+      if (simpleMemBadge) {
+        const simpleP = p === 'normal' ? '\u5145\u88d5' : (p === 'moderate' ? '\u9002\u4e2d' : '\u7d27\u5f20');
+        simpleMemBadge.textContent = simpleP;
+        simpleMemBadge.className = 'badge' + (p === 'high' || p === 'danger' ? ' warn' : '');
+        simpleMemAvail.textContent = (d.mem.avail_mb / 1024).toFixed(1) + ' / ' + (d.mem.total_mb / 1024).toFixed(1) + ' GB';
+        if (currentTab === 'perf' && !perfSimple.hidden) { drawSparkline(simpleMemChart, histMem); }
+      }
+      if (currentTab === 'perf' && !perfDev.hidden) { drawSparkline(memChart, histMem); }
     }
     if (d.npu) {
       const npuLoad = Number(d.npu.load_pct);
@@ -1316,6 +1428,84 @@ function ensureDownloadPolling(active) {
   }
 }
 
+function renderLoras(data) {
+  if (!loraChips) { return; }
+  const list = Array.isArray(data.loras) ? data.loras : (Array.isArray(currentState.loras) ? currentState.loras : []);
+  const selected = typeof data.lora === 'string' ? data.lora : (currentState.lora || '');
+  const strength = Number(data.lora_strength || currentState.lora_strength || 1.0);
+  const steps = Number(data.steps || currentState.steps || 16);
+  const stepS = Number(data.lora_step_s || currentState.lora_step_s || 3.35);
+  const extraS = Number(data.lora_extra_s || currentState.lora_extra_s || Math.round(stepS * steps));
+  loraChips.innerHTML = '';
+  const noneBtn = document.createElement('button');
+  noneBtn.className = 'chip' + (!selected ? ' active' : '');
+  noneBtn.type = 'button';
+  noneBtn.setAttribute('data-lora', '');
+  noneBtn.textContent = '\u4e0d\u4f7f\u7528';
+  loraChips.appendChild(noneBtn);
+  let activeItem = null;
+  for (let i = 0; i < list.length; i++) {
+    const item = list[i];
+    const btn = document.createElement('button');
+    const isSel = selected === item.name;
+    btn.className = 'chip' + (isSel ? ' active' : '');
+    btn.type = 'button';
+    btn.setAttribute('data-lora', item.name);
+    btn.setAttribute('data-ok', item.ok ? '1' : '0');
+    btn.setAttribute('data-reason', item.reason || '');
+    btn.setAttribute('data-trigger', item.trigger || '');
+    btn.textContent = item.name + (item.ok ? '' : ' (\u4e0d\u517c\u5bb9)');
+    if (!item.ok) {
+      btn.style.opacity = '0.55';
+    }
+    if (isSel) { activeItem = item; }
+    loraChips.appendChild(btn);
+  }
+  loraStrengthRow.hidden = !selected;
+  loraStrength.value = strength.toFixed(2);
+  loraStrengthVal.textContent = strength.toFixed(2);
+  if (selected) {
+    const trig = activeItem && activeItem.trigger ? '\u89e6\u53d1\u8bcd\uff1a' + activeItem.trigger + '\uff08\u751f\u6210\u65f6\u81ea\u52a8\u6ce8\u5165\uff09\u00b7 ' : '';
+    loraHint.textContent = trig + '\u9884\u8ba1\u589e\u52a0\u7ea6 +' + stepS.toFixed(2) + ' \u79d2/\u6b65\uff08\u672c\u6b21\u7ea6 +' + extraS + ' \u79d2\uff09\uff1b\u518d\u70b9\u8be5\u6a21\u578b\u53ef\u6539\u89e6\u53d1\u8bcd\u6216\u79fb\u9664\u3002';
+  } else if (list.length === 0) {
+    loraHint.textContent = '\u8fd8\u6ca1\u6709\u5bfc\u5165\u98ce\u683c\u6a21\u578b\uff0c\u70b9\u53f3\u4e0a\u89d2\u300c+ \u5bfc\u5165 LoRA\u300d\u9009\u62e9\u672c\u5730 .safetensors \u6587\u4ef6\uff08\u7ea6 +' + stepS.toFixed(2) + ' \u79d2/\u6b65\uff09\u3002';
+  } else {
+    loraHint.textContent = '\u5df2\u5bfc\u5165 ' + list.length + ' \u4e2a\u98ce\u683c\u6a21\u578b\uff0c\u542f\u7528\u540e\u7ea6 +' + stepS.toFixed(2) + ' \u79d2/\u6b65\uff08' + steps + ' \u6b65\u7ea6 +' + extraS + ' \u79d2\uff09\u3002';
+  }
+}
+
+function renderCheckpoints(data) {
+  if (!checkpointChips) { return; }
+  const list = Array.isArray(data.checkpoints) ? data.checkpoints : [];
+  const selected = data.custom_model || '';
+  checkpointChips.innerHTML = '';
+  const defBtn = document.createElement('button');
+  defBtn.className = 'chip' + (!selected ? ' active' : '');
+  defBtn.type = 'button';
+  defBtn.setAttribute('data-checkpoint', '');
+  defBtn.textContent = '\u9ed8\u8ba4 MOSS-Image';
+  checkpointChips.appendChild(defBtn);
+  let activeItem = null;
+  for (let i = 0; i < list.length; i++) {
+    const item = list[i];
+    const btn = document.createElement('button');
+    const isSel = selected === item.name;
+    btn.className = 'chip' + (isSel ? ' active' : '');
+    btn.type = 'button';
+    btn.setAttribute('data-checkpoint', item.name);
+    btn.textContent = item.name + (item.w8a16 ? '' : ' (\u975e W8A16)');
+    if (isSel) { activeItem = item; }
+    checkpointChips.appendChild(btn);
+  }
+  checkpointActionRow.hidden = !selected;
+  if (activeItem) {
+    checkpointMeta.textContent = activeItem.quant + ' \u00b7 ' + (activeItem.size_mb / 1024).toFixed(2) + ' GB'
+      + (activeItem.w8a16 ? '' : ' \u00b7 \u5f53\u524d\u975e W8A16 \u91cf\u5316');
+  } else {
+    checkpointMeta.textContent = '';
+  }
+}
+
 function applySettings(data) {
   if (!data) { return; }
   currentState = Object.assign(currentState, data);
@@ -1325,8 +1515,7 @@ function applySettings(data) {
 
   if (data.backend) {
     setActive('backendChips', 'data-backend', data.backend);
-    vramGroup.hidden = data.backend !== 'Vulkan0-sharded';
-    backendHint.textContent = BACKEND_HINTS[data.backend] || '';
+    backendHint.textContent = BACKEND_HINTS[data.backend] || BACKEND_HINTS['htp'];
   }
   if (data.accel) {
     setActive('accelChips', 'data-accel', data.accel);
@@ -1335,20 +1524,18 @@ function applySettings(data) {
   if (data.aspect) { setActive('aspectChips', 'data-aspect', data.aspect); }
   if (data.tier) { setActive('tierChips', 'data-tier', data.tier); }
   if (data.steps) { setActive('stepChips', 'data-steps', data.steps); }
-  if (data.vram_mode || data.vram_gib) {
-    setActive('vramChips', 'data-vram', data.vram_mode || data.vram_gib);
-    if (data.vram_mode === 'max' && data.vram_gib) {
-      vramHint.textContent = '\u5f53\u524d\u6700\u5927\u5316\u9884\u7b97\uff1a' + data.vram_gib + ' GiB\uff08\u4fdd\u7559 1.0 GB \u5b89\u5168\u5185\u5b58\uff0c\u5176\u4f59\u5168\u90e8\u7528\u4e8e GPU \u5206\u7247\uff09\u3002';
-    } else {
-      vramHint.textContent = 'ARM \u82af\u7247\u4e3a\u7edf\u4e00\u5185\u5b58\u67b6\u6784\uff08CPU \u4e0e GPU \u5171\u4eab\u7269\u7406\u5185\u5b58\uff09\uff0c\u8fdb\u7a0b\u5e38\u9a7b RSS \u53cd\u6620\u5b9e\u9645\u5360\u7528\u3002';
-    }
+  if (Array.isArray(data.checkpoints) || typeof data.custom_model === 'string') {
+    renderCheckpoints(data);
+  }
+  if (Array.isArray(data.loras) || typeof data.lora === 'string') {
+    renderLoras(data);
   }
   showRatioPreview(false);
 
   if (data.ready === true && !data.downloading) {
     setupCard.hidden = true;
     ensureDownloadPolling(false);
-    const loraNote = data.turbo_lora ? ' \u00b7 Turbo LoRA: ' + data.turbo_lora : '';
+    const loraNote = data.lora ? ' \u00b7 LoRA: ' + data.lora : '';
     modelStatus.textContent = 'MOSS-Image \u5df2\u5c31\u7eea' + loraNote;
   } else if (data.downloading === true) {
     setupCard.hidden = false;
@@ -1572,9 +1759,10 @@ async function run() {
       return;
     }
     const data = await answer.json();
+    const imgUrl = (data.data && data.data[0] && data.data[0].url) || data.url || '';
     const encoded = data.data && data.data[0] && data.data[0].b64_json;
-    if (!encoded) { say('\u8bbe\u5907\u6ca1\u6709\u8fd4\u56de\u56fe\u7247', true); return; }
-    shot.src = 'data:image/png;base64,' + encoded;
+    if (!imgUrl && !encoded) { say('\u8bbe\u5907\u6ca1\u6709\u8fd4\u56de\u56fe\u7247', true); return; }
+    shot.src = imgUrl ? (imgUrl + '?t=' + Date.now()) : ('data:image/png;base64,' + encoded);
     shot.style.display = 'block';
     idle.hidden = true;
     shotActions.hidden = false;
@@ -1585,9 +1773,13 @@ async function run() {
     meterStep.textContent = '\u5df2\u5b8c\u6210';
     meterEta.textContent = '\u7528\u65f6 ' + fmtDuration((Date.now() - started) / 1000);
     const extra = (data.backend ? ' \u00b7 ' + data.backend : '')
-        + (data.segments > 1 ? ' \u00b7 ' + data.segments + ' \u5206\u7247' : '')
+        + (data.lora ? ' \u00b7 LoRA ' + data.lora : '')
         + (data.peak_rss_mb > 0 ? ' \u00b7 \u5cf0\u503c ' + (data.peak_rss_mb / 1024).toFixed(2) + ' GB' : '');
-    say('\u597d\u4e86\uff0c\u7528\u65f6 ' + fmtDuration((Date.now() - started) / 1000) + extra);
+    if (data.lora_dropped && data.lora_notice) {
+      say('\u597d\u4e86\uff0c\u7528\u65f6 ' + fmtDuration((Date.now() - started) / 1000) + extra + '\u3002' + data.lora_notice, true);
+    } else {
+      say('\u597d\u4e86\uff0c\u7528\u65f6 ' + fmtDuration((Date.now() - started) / 1000) + extra);
+    }
     refreshStrip();
     fetchSettings();
   } catch (error) {
@@ -1657,9 +1849,28 @@ document.getElementById('backendChips').addEventListener('click', function (even
   if (btn) { postSettings({ backend: btn.getAttribute('data-backend') }); }
 });
 
-document.getElementById('vramChips').addEventListener('click', function (event) {
+document.getElementById('loraChips').addEventListener('click', function (event) {
   const btn = event.target.closest('.chip');
-  if (btn) { postSettings({ vram_gib: btn.getAttribute('data-vram') }); }
+  if (!btn) { return; }
+  const name = btn.getAttribute('data-lora') || '';
+  if (name && btn.getAttribute('data-ok') === '0') {
+    const reason = btn.getAttribute('data-reason') || '\u8be5 LoRA \u4e0e\u5f53\u524d\u5e95\u5ea7\u4e0d\u5339\u914d';
+    say('\u5df2\u62d2\u7edd LoRA ' + name + '\uff1a' + reason, true);
+    return;
+  }
+  if (name && name === currentState.lora) {
+    openLoraTriggerModal(name, btn.getAttribute('data-trigger') || '', false);
+    return;
+  }
+  postSettings({ lora: name });
+});
+
+loraStrength.addEventListener('input', function () {
+  loraStrengthVal.textContent = Number(loraStrength.value).toFixed(2);
+});
+
+loraStrength.addEventListener('change', function () {
+  postSettings({ lora_strength: Number(loraStrength.value) });
 });
 
 document.getElementById('accelChips').addEventListener('click', function (event) {
@@ -1680,10 +1891,10 @@ prepareBtn.addEventListener('click', async function () {
 recoverSafeBtn.addEventListener('click', async function () {
   const job = currentState.last_job;
   if (job && job.prompt) { box.value = job.prompt; }
-  await postSettings({ backend: 'Vulkan0-sharded', vram_gib: '1.5', tier: 'hd', accel: 'turbo' });
+  await postSettings({ backend: 'htp', tier: 'hd', steps: 16, accel: 'guided', lora: '' });
   try { await fetch('/dismiss-job', { method: 'POST' }); } catch (e) { }
   recoveryCard.hidden = true;
-  say('\u5df2\u5207\u81f3 1.5 GiB \u5206\u7247 + 1K \u9ad8\u6e05 + \u6781\u901f\u5355\u8def\u5e76\u6062\u590d\u63d0\u793a\u8bcd');
+  say('\u5df2\u5207\u56de NPU 1K \u5f15\u5bfc\u533a\u95f4\uff08\u65e0 LoRA\uff09\u5e76\u6062\u590d\u63d0\u793a\u8bcd');
 });
 
 dismissRecoveryBtn.addEventListener('click', async function () {
@@ -1808,6 +2019,269 @@ window.currentImage = function () {
   return shot.src.split(',')[1];
 };
 
+window.at2iModelImported = async function (ok, detail) {
+  importModelBtn.disabled = false;
+  importModelBtn.textContent = '+ \u5bfc\u5165\u6a21\u578b';
+  if (!ok) {
+    if (detail) {
+      say('\u5bfc\u5165\u6a21\u578b\u5931\u8d25\uff1a' + detail, true);
+    }
+    return;
+  }
+  await fetchSettings();
+  if (detail) {
+    await postSettings({ custom_model: detail });
+    say('\u5df2\u5bfc\u5165\u5e76\u5207\u6362\u5e95\u5ea7\u6a21\u578b\uff1a' + detail);
+  }
+};
+
+window.at2iModelImportPending = function (fileName, quant, reason) {
+  importModelBtn.disabled = false;
+  importModelBtn.textContent = '+ \u5bfc\u5165\u6a21\u578b';
+  pendingModelFile = fileName || '';
+  modelWarnText.textContent = reason || ('\u68c0\u6d4b\u5230\u8be5\u6a21\u578b\u4e3a ' + quant + '\uff0c\u5e76\u975e W8A16 \u91cf\u5316\u7248\u672c\uff0c\u53ef\u80fd\u5b58\u5728\u517c\u5bb9\u6027\u6216\u753b\u8d28\u98ce\u9669\u3002\u662f\u5426\u4ecd\u8981\u575a\u6301\u4f7f\u7528\uff1f');
+  modelWarnModal.hidden = false;
+};
+
+if (checkpointChips) {
+  checkpointChips.addEventListener('click', function (ev) {
+    const btn = ev.target.closest('.chip');
+    if (!btn) { return; }
+    postSettings({ custom_model: btn.getAttribute('data-checkpoint') || '' });
+  });
+}
+
+if (importModelBtn) {
+  importModelBtn.addEventListener('click', function () {
+    if (window.android && window.android.pickModel) {
+      importModelBtn.disabled = true;
+      importModelBtn.textContent = '\u6b63\u5728\u5bfc\u5165\u2026';
+      window.android.pickModel();
+    } else {
+      say('\u8bf7\u5728\u5e73\u677f App \u5185\u70b9\u51fb\u5bfc\u5165\u672c\u5730 MOSS-Image .gguf \u6a21\u578b', true);
+    }
+  });
+}
+
+if (deleteModelBtn) {
+  deleteModelBtn.addEventListener('click', async function () {
+    const name = currentState.custom_model;
+    if (!name) { return; }
+    deleteModelBtn.disabled = true;
+    try {
+      const answer = await fetch('/models/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token() },
+        body: JSON.stringify({ name: name })
+      });
+      if (answer.ok) {
+        applySettings(await answer.json());
+        say('\u5df2\u79fb\u9664\u81ea\u5b9a\u4e49\u5e95\u5ea7\u5e76\u5207\u56de\u9ed8\u8ba4\u6a21\u578b');
+      } else {
+        say('\u79fb\u9664\u6a21\u578b\u5931\u8d25', true);
+      }
+    } catch (e) {
+      say('\u79fb\u9664\u6a21\u578b\u5931\u8d25', true);
+    } finally {
+      deleteModelBtn.disabled = false;
+    }
+  });
+}
+
+if (modelWarnCancelBtn) {
+  modelWarnCancelBtn.addEventListener('click', async function () {
+    modelWarnModal.hidden = true;
+    const f = pendingModelFile;
+    pendingModelFile = '';
+    if (f) {
+      try {
+        await fetch('/models/import/cancel', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token() },
+          body: JSON.stringify({ file: f })
+        });
+      } catch (e) { }
+    }
+    say('\u5df2\u53d6\u6d88\u5bfc\u5165\u975e W8A16 \u6a21\u578b');
+  });
+}
+
+if (modelWarnConfirmBtn) {
+  modelWarnConfirmBtn.addEventListener('click', async function () {
+    modelWarnModal.hidden = true;
+    const f = pendingModelFile;
+    pendingModelFile = '';
+    if (!f) { return; }
+    try {
+      const answer = await fetch('/models/import/confirm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token() },
+        body: JSON.stringify({ file: f })
+      });
+      if (answer.ok) {
+        applySettings(await answer.json());
+        say('\u5df2\u575a\u6301\u5bfc\u5165\u5e76\u5207\u6362\u81f3\u8be5\u6a21\u578b', true);
+      } else {
+        say('\u786e\u8ba4\u5bfc\u5165\u5931\u8d25', true);
+      }
+    } catch (e) {
+      say('\u786e\u8ba4\u5bfc\u5165\u5931\u8d25', true);
+    }
+  });
+}
+
+function findLoraTrigger(name) {
+  const list = Array.isArray(currentState.loras) ? currentState.loras : [];
+  for (let i = 0; i < list.length; i++) {
+    if (list[i].name === name) { return list[i].trigger || ''; }
+  }
+  return '';
+}
+
+function openLoraTriggerModal(name, currentTrigger, isFirstImport) {
+  editingTriggerLora = name || '';
+  loraTriggerTitle.textContent = isFirstImport
+    ? '\u8bbe\u7f6e\u89e6\u53d1\u8bcd\uff1a' + editingTriggerLora
+    : '\u7ba1\u7406\u98ce\u683c\u6a21\u578b\uff1a' + editingTriggerLora;
+  loraTriggerDesc.textContent = isFirstImport
+    ? '\u9996\u6b21\u5bfc\u5165\u53ef\u586b\u5199\u8be5 LoRA \u7684\u89e6\u53d1\u8bcd\uff08Trigger Word\uff09\uff0c\u542f\u7528\u65f6\u5c06\u81ea\u52a8\u6ce8\u5165\u6b63\u5411\u63d0\u793a\u8bcd\uff1b\u6ca1\u6709\u53ef\u7559\u7a7a\u8df3\u8fc7\u3002'
+    : '\u53ef\u4fee\u6539\u8be5 LoRA \u7684\u89e6\u53d1\u8bcd\uff08\u7559\u7a7a\u8868\u793a\u4e0d\u6ce8\u5165\uff09\uff0c\u6216\u76f4\u63a5\u79fb\u9664\u8be5\u98ce\u683c\u6a21\u578b\u3002';
+  loraTriggerInput.value = currentTrigger || '';
+  loraTriggerCancelBtn.textContent = isFirstImport ? '\u8df3\u8fc7' : '\u53d6\u6d88';
+  if (loraTriggerDisableBtn) { loraTriggerDisableBtn.hidden = !!isFirstImport; }
+  loraTriggerRemoveBtn.hidden = !!isFirstImport;
+  loraTriggerModal.hidden = false;
+}
+
+window.at2iLoraImported = async function (ok, detail) {
+  importLoraBtn.disabled = false;
+  importLoraBtn.textContent = '+ \u5bfc\u5165 LoRA';
+  if (!ok) {
+    if (detail) {
+      say('\u5bfc\u5165\u5931\u8d25\uff1a' + detail, true);
+    }
+    return;
+  }
+  await fetchSettings();
+  if (detail) {
+    await postSettings({ lora: detail });
+    openLoraTriggerModal(detail, findLoraTrigger(detail), true);
+  }
+};
+
+if (editLoraTriggerBtn) {
+  editLoraTriggerBtn.addEventListener('click', function () {
+    const name = currentState.lora;
+    if (!name) { return; }
+    openLoraTriggerModal(name, findLoraTrigger(name), false);
+  });
+}
+
+if (loraTriggerCancelBtn) {
+  loraTriggerCancelBtn.addEventListener('click', function () {
+    loraTriggerModal.hidden = true;
+    editingTriggerLora = '';
+  });
+}
+
+if (loraTriggerSaveBtn) {
+  loraTriggerSaveBtn.addEventListener('click', async function () {
+    const name = editingTriggerLora;
+    const trig = loraTriggerInput.value.trim();
+    loraTriggerModal.hidden = true;
+    editingTriggerLora = '';
+    if (!name) { return; }
+    try {
+      const answer = await fetch('/loras/trigger', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token() },
+        body: JSON.stringify({ name: name, trigger: trig })
+      });
+      if (answer.ok) {
+        applySettings(await answer.json());
+        say(trig ? '\u5df2\u4fdd\u5b58\u89e6\u53d1\u8bcd\uff1a' + trig : '\u5df2\u6e05\u7a7a\u89e6\u53d1\u8bcd');
+      } else {
+        say('\u4fdd\u5b58\u89e6\u53d1\u8bcd\u5931\u8d25', true);
+      }
+    } catch (e) {
+      say('\u4fdd\u5b58\u89e6\u53d1\u8bcd\u5931\u8d25', true);
+    }
+  });
+}
+
+if (disableLoraBtn) {
+  disableLoraBtn.addEventListener('click', async function () {
+    await postSettings({ lora: '' });
+    say('\u5df2\u4e34\u65f6\u505c\u7528\u98ce\u683c\u6a21\u578b\uff08\u6587\u4ef6\u4e0e\u8bbe\u7f6e\u5df2\u4fdd\u7559\uff09');
+  });
+}
+
+if (loraTriggerDisableBtn) {
+  loraTriggerDisableBtn.addEventListener('click', async function () {
+    loraTriggerModal.hidden = true;
+    editingTriggerLora = '';
+    await postSettings({ lora: '' });
+    say('\u5df2\u4e34\u65f6\u505c\u7528\u98ce\u683c\u6a21\u578b\uff08\u6587\u4ef6\u4e0e\u8bbe\u7f6e\u5df2\u4fdd\u7559\uff09');
+  });
+}
+
+if (loraTriggerRemoveBtn) {
+  loraTriggerRemoveBtn.addEventListener('click', async function () {
+    const name = editingTriggerLora;
+    loraTriggerModal.hidden = true;
+    editingTriggerLora = '';
+    if (!name) { return; }
+    try {
+      const answer = await fetch('/loras/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token() },
+        body: JSON.stringify({ name: name })
+      });
+      if (answer.ok) {
+        applySettings(await answer.json());
+        say('\u5df2\u79fb\u9664\u98ce\u683c\u6a21\u578b\uff1a' + name);
+      } else {
+        say('\u79fb\u9664\u5931\u8d25', true);
+      }
+    } catch (e) {
+      say('\u79fb\u9664\u5931\u8d25', true);
+    }
+  });
+}
+
+importLoraBtn.addEventListener('click', function () {
+  if (window.android && window.android.pickLora) {
+    importLoraBtn.disabled = true;
+    importLoraBtn.textContent = '\u6b63\u5728\u5bfc\u5165\u2026';
+    window.android.pickLora();
+  } else {
+    say('\u8bf7\u5728\u5e73\u677f App \u5185\u70b9\u51fb\u5bfc\u5165\u672c\u5730 .safetensors \u6587\u4ef6', true);
+  }
+});
+
+deleteLoraBtn.addEventListener('click', async function () {
+  const name = currentState.lora;
+  if (!name) { return; }
+  deleteLoraBtn.disabled = true;
+  try {
+    const answer = await fetch('/loras/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token() },
+      body: JSON.stringify({ name: name })
+    });
+    if (answer.ok) {
+      applySettings(await answer.json());
+      say('\u5df2\u79fb\u9664\u98ce\u683c\u6a21\u578b\uff1a' + name);
+    } else {
+      say('\u79fb\u9664\u5931\u8d25', true);
+    }
+  } catch (e) {
+    say('\u79fb\u9664\u5931\u8d25', true);
+  } finally {
+    deleteLoraBtn.disabled = false;
+  }
+});
+
 window.at2iFoundNode = function (addr) {
   if (addr) {
     nodeAddr.value = addr;
@@ -1816,6 +2290,17 @@ window.at2iFoundNode = function (addr) {
     nodeHint.textContent = '\u6ca1\u627e\u5230\u5c40\u57df\u7f51\u8282\u70b9\uff0c\u53ef\u7ee7\u7eed\u7528\u672c\u673a';
   }
 };
+
+if (perfModeChips) {
+  perfModeChips.addEventListener('click', function (ev) {
+    const btn = ev.target.closest('.chip');
+    if (!btn) { return; }
+    setPerfMode(btn.getAttribute('data-perf-mode'));
+  });
+  let savedPerfMode = 'simple';
+  try { savedPerfMode = localStorage.getItem('at2i_perf_mode') || 'simple'; } catch (e) { }
+  setPerfMode(savedPerfMode);
+}
 
 showRatioPreview(true);
 fetchSettings();
