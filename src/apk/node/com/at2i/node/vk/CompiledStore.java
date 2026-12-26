@@ -274,6 +274,12 @@ public final class CompiledStore {
         if ("1024".equals(tier)) {
             return "1024";
         }
+        if ("fhd".equals(tier)) {
+            return "fhd";
+        }
+        if ("2k".equals(tier)) {
+            return "2k";
+        }
         return "512";
     }
 
@@ -299,6 +305,12 @@ public final class CompiledStore {
         if ("1024".equals(t)) {
             return 4224;
         }
+        if ("fhd".equals(t)) {
+            return 8320;
+        }
+        if ("2k".equals(t)) {
+            return 12416;
+        }
         return 1152;
     }
 
@@ -309,6 +321,12 @@ public final class CompiledStore {
         }
         if ("1024".equals(t)) {
             return 4096;
+        }
+        if ("fhd".equals(t)) {
+            return 8192;
+        }
+        if ("2k".equals(t)) {
+            return 12288;
         }
         return 1024;
     }
@@ -1852,6 +1870,8 @@ public final class CompiledStore {
                         live.put("compiled_tiers", tiers);
                         live.put("compiled_quant", q);
                         live.put("compiled_tier", t);
+                        live.put("head_hw_cap", 16384);
+                        live.put("head_tpl_ver", templatesIndex != null ? templatesIndex.optString("version", "3.1.1") : "3.1.1");
                         live.put("compiled_error", "");
                         live.put("compiled_at", System.currentTimeMillis());
                         saveStateLocked();
@@ -2057,6 +2077,7 @@ public final class CompiledStore {
         String q = normalizeQuant(quant);
         String dstTier = normalizeTier(targetTier);
         String srcTier;
+        boolean needHeadUpgrade;
         synchronized (this) {
             JSONObject ckpt = findCheckpointLocked(ckptId);
             if (ckpt == null) {
@@ -2069,12 +2090,46 @@ public final class CompiledStore {
             if (srcTier.isEmpty()) {
                 throw new IOException("无法确认 " + q + " 内核已编译分片的分辨率档位，请重新预编译该内核");
             }
-            if (dstTier.equals(srcTier)) {
+            String curTplVer = templatesIndex != null ? templatesIndex.optString("version", "3.1.1") : "3.1.1";
+            needHeadUpgrade = ckpt.optInt("head_hw_cap", 4224) < 16384
+                    || !curTplVer.equals(ckpt.optString("head_tpl_ver", ""));
+            if (!needHeadUpgrade && dstTier.equals(srcTier)) {
                 return;
             }
         }
         NativeCompiler.nativeResetCancel();
         long startMs = System.currentTimeMillis();
+        if (needHeadUpgrade) {
+            checkCancel(cancel);
+            File headTpl = ensureTemplateExtracted("moss_head_dyn_fp32.at2t.gz");
+            File headPte = ditHeadFile(ckptId, q);
+            File headNext = new File(headPte.getParentFile(), headPte.getName() + ".repack");
+            String hErr = NativeCompiler.nativeRepackDit(
+                    headPte.getAbsolutePath(), headTpl.getAbsolutePath(), headTpl.getAbsolutePath(),
+                    headNext.getAbsolutePath(), null);
+            if (!hErr.isEmpty()) {
+                headNext.delete();
+                throw new IOException(hErr);
+            }
+            if (headPte.exists()) {
+                headPte.delete();
+            }
+            if (!headNext.renameTo(headPte)) {
+                headNext.delete();
+                throw new IOException("升级输出头模板重命名失败：" + headPte.getName());
+            }
+            synchronized (this) {
+                JSONObject live = findCheckpointLocked(ckptId);
+                if (live != null) {
+                    live.put("head_hw_cap", 16384);
+                    live.put("head_tpl_ver", templatesIndex != null ? templatesIndex.optString("version", "3.1.1") : "3.1.1");
+                    saveStateLocked();
+                }
+            }
+        }
+        if (dstTier.equals(srcTier)) {
+            return;
+        }
         for (int i = 0; i < 5; i++) {
             checkCancel(cancel);
             int cnt = DIT_CHUNK_COUNTS[i];

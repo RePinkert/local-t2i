@@ -1,6 +1,6 @@
 {
   "schema": "at2i-vk-templates/1",
-  "version": "0.5.0",
+  "version": "3.1.1",
   "text_len": 128,
   "tiers": [
     {
@@ -23,6 +23,18 @@
       "hw_cap": 4096,
       "s_cap": 4224,
       "q_chunk": 192
+    },
+    {
+      "id": "fhd",
+      "hw_cap": 8192,
+      "s_cap": 8320,
+      "q_chunk": 256
+    },
+    {
+      "id": "2k",
+      "hw_cap": 12288,
+      "s_cap": 12416,
+      "q_chunk": 256
     }
   ],
   "quants": [
@@ -367,6 +379,163 @@
       "height": 4224,
       "text_len": 128,
       "layer_count": 11
+    },
+    "moss_c1_tfhd_w4a8_g128": {
+      "file": "moss_c1_tfhd_w4a8_g128.at2t.gz",
+      "gz_bytes": 41227,
+      "expected_pte_bytes": 63890948,
+      "slot_count": 22,
+      "sha256": "39ff57caf0e4d95c381934bbcb6fae9d603684651b4fce3a2449e5653e6331c4",
+      "model_kind": "dit_chunk",
+      "quant": "w4a8_g128",
+      "width": 0,
+      "height": 0,
+      "text_len": 128,
+      "layer_count": 1
+    },
+    "moss_c8_tfhd_w4a8_g128": {
+      "file": "moss_c8_tfhd_w4a8_g128.at2t.gz",
+      "gz_bytes": 295240,
+      "expected_pte_bytes": 511096964,
+      "slot_count": 176,
+      "sha256": "eb288e0eff3eab861bd53b9df225afa7d837fbbe659208a7ff250d9ed91dc1ce",
+      "model_kind": "dit_chunk",
+      "quant": "w4a8_g128",
+      "width": 0,
+      "height": 0,
+      "text_len": 128,
+      "layer_count": 8
+    },
+    "moss_c11_tfhd_w4a8_g128": {
+      "file": "moss_c11_tfhd_w4a8_g128.at2t.gz",
+      "gz_bytes": 410301,
+      "expected_pte_bytes": 702756612,
+      "slot_count": 242,
+      "sha256": "8c83f5411be1c1814adf3aff046212767d22ad4bc93542d080bbf53591d7e15e",
+      "model_kind": "dit_chunk",
+      "quant": "w4a8_g128",
+      "width": 0,
+      "height": 0,
+      "text_len": 128,
+      "layer_count": 11
+    },
+    "moss_c1_tfhd_int4_wo_g128": {
+      "file": "moss_c1_tfhd_int4_wo_g128.at2t.gz",
+      "gz_bytes": 39549,
+      "expected_pte_bytes": 60347780,
+      "slot_count": 16,
+      "sha256": "7e6ad58a141aa5f4ccb5b74ad044831a4d13add6a70f52eaf20a8ae3eca31c87",
+      "model_kind": "dit_chunk",
+      "quant": "int4_wo_g128",
+      "width": 0,
+      "height": 0,
+      "text_len": 128,
+      "layer_count": 1
+    },
+    "moss_c8_tfhd_int4_wo_g128": {
+      "file": "moss_c8_tfhd_int4_wo_g128.at2t.gz",
+      "gz_bytes": 283403,
+      "expected_pte_bytes": 482751620,
+      "slot_count": 128,
+      "sha256": "a025f8c6a3ac6ec80ec5509babc66888ffd9d654f6bc22359b751fc9eefedfa7",
+      "model_kind": "dit_chunk",
+      "quant": "int4_wo_g128",
+      "width": 0,
+      "height": 0,
+      "text_len": 128,
+      "layer_count": 8
+    },
+    "moss_c11_tfhd_int4_wo_g128": {
+      "file": "moss_c11_tfhd_int4_wo_g128.at2t.gz",
+      "gz_bytes": 386252,
+      "expected_pte_bytes": 663781892,
+      "slot_count": 176,
+      "sha256": "3cb4dfb30e8cd4eea7afa8e35321cf018868a4e08f5d70e026d82506f92329a8",
+      "model_kind": "dit_chunk",
+      "quant": "int4_wo_g128",
+      "width": 0,
+      "height": 0,
+      "text_len": 128,
+      "layer_count": 11
+    },
+    "moss_c1_t2k_w4a8_g128": {
+      "file": "moss_c1_t2k_w4a8_g128.at2t.gz",
+      "gz_bytes": 56784,
+      "expected_pte_bytes": 63958788,
+      "slot_count": 22,
+      "sha256": "1a4997963512900cafe0accc7e53e15c3c9c10413363b7de52a4bd06064daeaa",
+      "model_kind": "dit_chunk",
+      "quant": "w4a8_g128",
+      "width": 0,
+      "height": 0,
+      "text_len": 128,
+      "layer_count": 1
+    },
+    "moss_c8_t2k_w4a8_g128": {
+      "file": "moss_c8_t2k_w4a8_g128.at2t.gz",
+      "gz_bytes": 409945,
+      "expected_pte_bytes": 511635076,
+      "slot_count": 176,
+      "sha256": "5abff25c37599f3f7d34d542d0fe0a42fc1c3391f9de4a98d1e1c9f8fbb30d5e",
+      "model_kind": "dit_chunk",
+      "quant": "w4a8_g128",
+      "width": 0,
+      "height": 0,
+      "text_len": 128,
+      "layer_count": 8
+    },
+    "moss_c11_t2k_w4a8_g128": {
+      "file": "moss_c11_t2k_w4a8_g128.at2t.gz",
+      "gz_bytes": 568228,
+      "expected_pte_bytes": 703496196,
+      "slot_count": 242,
+      "sha256": "1bde0d579cf4a8faf4b7e2aaaace53b21a71d2d11ad32ea698c35e83225446f4",
+      "model_kind": "dit_chunk",
+      "quant": "w4a8_g128",
+      "width": 0,
+      "height": 0,
+      "text_len": 128,
+      "layer_count": 11
+    },
+    "moss_c1_t2k_int4_wo_g128": {
+      "file": "moss_c1_t2k_int4_wo_g128.at2t.gz",
+      "gz_bytes": 55194,
+      "expected_pte_bytes": 60415620,
+      "slot_count": 16,
+      "sha256": "b464654145d585ccf88435b9918dab728087276a7a3b6c56003c2f9a77e5e9a6",
+      "model_kind": "dit_chunk",
+      "quant": "int4_wo_g128",
+      "width": 0,
+      "height": 0,
+      "text_len": 128,
+      "layer_count": 1
+    },
+    "moss_c8_t2k_int4_wo_g128": {
+      "file": "moss_c8_t2k_int4_wo_g128.at2t.gz",
+      "gz_bytes": 398766,
+      "expected_pte_bytes": 483289604,
+      "slot_count": 128,
+      "sha256": "97148a7f391a6e750b896bdf65b3f60ff533e9e28f45bcffd40fb3676d05c9b7",
+      "model_kind": "dit_chunk",
+      "quant": "int4_wo_g128",
+      "width": 0,
+      "height": 0,
+      "text_len": 128,
+      "layer_count": 8
+    },
+    "moss_c11_t2k_int4_wo_g128": {
+      "file": "moss_c11_t2k_int4_wo_g128.at2t.gz",
+      "gz_bytes": 544151,
+      "expected_pte_bytes": 664521476,
+      "slot_count": 176,
+      "sha256": "bfd4113e27223b5f618aacb084d5d80d64593a7acca1897c079440f4111d99e2",
+      "model_kind": "dit_chunk",
+      "quant": "int4_wo_g128",
+      "width": 0,
+      "height": 0,
+      "text_len": 128,
+      "layer_count": 11
     }
-  }
+  },
+  "template_version": "3.1.1"
 }

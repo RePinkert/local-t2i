@@ -722,6 +722,8 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
               <button class="chip" data-tier="512" data-engine="vulkan" type="button" hidden>512 快速</button>
               <button class="chip" data-tier="768" data-engine="vulkan" type="button" hidden>768 均衡</button>
               <button class="chip" data-tier="1024" data-engine="vulkan" type="button" hidden>1K 高清</button>
+              <button class="chip" data-tier="fhd" data-engine="vulkan" type="button" hidden>FHD 全高清</button>
+              <button class="chip" data-tier="2k" data-engine="vulkan" type="button" hidden>2K 超清</button>
               <button class="chip" data-tier="hd" data-engine="htp" type="button">1K 高清</button>
               <button class="chip" data-tier="fhd" data-engine="htp" type="button">FHD 全高清</button>
             </div>
@@ -1235,7 +1237,8 @@ const TIER_PIXELS = {
   '768': 589824,
   '1024': 1048576,
   'hd': 1048576,
-  'fhd': 2073600
+  'fhd': 2097152,
+  '2k': 3145728
 };
 
 const TIER_LABELS = {
@@ -1243,7 +1246,8 @@ const TIER_LABELS = {
   '768': '768 \u5747\u8861 \u00b7 0.59 MP',
   '1024': '1K \u9ad8\u6e05 \u00b7 1.05 MP',
   'hd': '1K \u9ad8\u6e05 \u00b7 1.05 MP',
-  'fhd': 'FHD \u5168\u9ad8\u6e05 \u00b7 2.07 MP'
+  'fhd': 'FHD \u5168\u9ad8\u6e05 \u00b7 2.10 MP',
+  '2k': '2K \u8d85\u6e05 \u00b7 3.15 MP'
 };
 
 function computeDims(aspect, tier) {

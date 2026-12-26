@@ -864,7 +864,11 @@ public class NodeServer {
                 if (patch.has("quant")) vkPatch.put("quant", patch.optString("quant"));
                 if (patch.has("auto_quant")) vkPatch.put("auto_quant", patch.optBoolean("auto_quant"));
                 if (patch.has("vk_tier")) vkPatch.put("tier", patch.optString("vk_tier"));
-                else if (patch.has("tier") && ("512".equals(patch.optString("tier")) || "768".equals(patch.optString("tier")) || "1024".equals(patch.optString("tier")))) {
+                else if (patch.has("tier") && ("512".equals(patch.optString("tier"))
+                        || "768".equals(patch.optString("tier"))
+                        || "1024".equals(patch.optString("tier"))
+                        || "fhd".equals(patch.optString("tier"))
+                        || "2k".equals(patch.optString("tier")))) {
                     vkPatch.put("tier", patch.optString("tier"));
                 }
                 if (patch.has("active_checkpoint")) vkPatch.put("active_checkpoint", patch.optString("active_checkpoint"));

@@ -13,7 +13,7 @@ def test_unified_vk_assets_present():
     assert len(entries) == 4
     idx = json.loads((ASSETS / "templates" / "templates_index.json").read_text(encoding="utf-8"))
     templates = idx.get("templates") or {}
-    assert len(templates) == 26
+    assert len(templates) == 38
     for meta in templates.values():
         p = ASSETS / "templates" / meta["file"]
         assert p.is_file() and p.stat().st_size > 0
@@ -43,6 +43,9 @@ def test_compiled_store_slimming_and_multi_lora_overlay():
     store = (VK_JAVA / "CompiledStore.java").read_text(encoding="utf-8")
     assert "teQuantFor" in store
     assert "String keepTe = teQuantFor(keep);" in store
+    assert "head_hw_cap" in store
+    assert "\"fhd\".equals(tier)" in store
+    assert "\"2k\".equals(tier)" in store
     assert "ensureDitLoraOverlay" in store
     assert "tryRepackDitQuant" in store
     assert "dst.delete()" in store

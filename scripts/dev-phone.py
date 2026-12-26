@@ -153,6 +153,7 @@ def main():
     p_run.add_argument("--cfg", type=float, default=3.0)
     p_run.add_argument("--seed", type=int, default=42)
     p_run.add_argument("--resident", choices=["true", "false"], default="true")
+    p_run.add_argument("--timeout", type=int, default=3600)
     p_run.add_argument("--out", default="")
 
     args = parser.parse_args()
@@ -214,7 +215,7 @@ def main():
             payload["engine"] = args.engine
         if args.quant:
             payload["quant"] = args.quant
-        raw, _ = http_req(base, "/v1/images/generations", token, "POST", payload, timeout=1800)
+        raw, _ = http_req(base, "/v1/images/generations", token, "POST", payload, timeout=args.timeout)
         resp = json.loads(raw.decode("utf-8"))
         run_id = resp.get("job_id") or f"run-{int(time.time())}"
         out_dir = Path(args.out) if args.out else (ROOT / "artifacts" / "experiments" / run_id)
