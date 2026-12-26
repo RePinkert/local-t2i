@@ -1877,13 +1877,16 @@ public class NodeServer {
         builder.redirectErrorStream(true);
         builder.directory(store.root());
         builder.environment().put("LD_LIBRARY_PATH", context.getApplicationInfo().nativeLibraryDir + ":/system/lib64");
-        for (int i = 0; i < extraEnv.size(); i++) {
-            builder.environment().put(extraEnv.get(i)[0], extraEnv.get(i)[1]);
-        }
         builder.environment().put("GGML_HEXAGON_ARCH", "v79");
         builder.environment().put("GGML_HEXAGON_LIBHTP_DIR", context.getApplicationInfo().nativeLibraryDir);
         builder.environment().put("GGML_HEXAGON_MBUF", "1G,1G");
         builder.environment().put("SD_RAM_HEADROOM_MB", "640");
+        if ("htp".equals(backend)) {
+            builder.environment().put("GGML_HEXAGON_RT_REPACK", "0");
+        }
+        for (int i = 0; i < extraEnv.size(); i++) {
+            builder.environment().put(extraEnv.get(i)[0], extraEnv.get(i)[1]);
+        }
         activePhase = "loading";
         Log.i(TAG, "starting the runtime: " + command);
         Process process = builder.start();

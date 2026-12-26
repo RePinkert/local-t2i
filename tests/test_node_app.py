@@ -332,6 +332,15 @@ def test_the_node_memory_maps_the_model_weights():
     assert '"--mmap"' in server
 
 
+def test_the_runtime_environment_defaults_are_pinned_before_overrides():
+    server = read("NodeServer.java")
+    start = server.index("private String run(")
+    arch = server.index('builder.environment().put("GGML_HEXAGON_ARCH"', start)
+    loop = server.index("for (int i = 0; i < extraEnv.size(); i++)", start)
+    assert arch < loop
+    assert '"GGML_HEXAGON_RT_REPACK"' in server
+
+
 def test_the_node_runs_text_encoder_on_npu_without_disk_sharding():
     server = read("NodeServer.java")
     assert "diffusion=HTP0,te=HTP0,vae=cpu" in server
