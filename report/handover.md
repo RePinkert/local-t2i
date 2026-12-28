@@ -9,7 +9,7 @@
 - 真机 REDMI K80 Ultra（MT6991，序列号 `HYWGSOFQDU9HBY8T`）上，`C:\Users\28174\Downloads\prompt.txt` 的 3 条 prompt 直出 `1088×1920` FHD，`steps=8`、`cfg=1.0`、`seed=42`、`moss_accel_default` ON，`trace.json` 的 `total_ms ≤ 300000`，目检无显著美学损失。
 - 本轮用户补充：开启加速 LoRA 且无显著美学损失的前提下允许减计算量手段（4-of-8 步缓存、块稀疏 attention、末段 attention 复用）；预算 2 小时；连续 2 轮进展 <5% 或任何画质回退立即停下汇报；允许本地 commit（不 tag、不 push）；范围为速度 + 3 prompt 验收。
 - 红线：零注释、`vk/*.java` 禁 Lambda、`CPU_ALLOWED=false`、禁超分、保留步数预设、不 root/不重启/不卸载/不清数据、不 push。
-- 用户 2026-12-28 追加：测试出图出现显著画质劣化的手段一律否决；当前只接受与 Phase 1 出图一致的结果。
+- 用户 2026-12-28 追加：出现显著画质劣化的手段一律否决（用户指出的劣化样例是 K/V 池化的 640 出图）；当前只接受与 Phase 1 出图一致的结果。
 
 ## 2. 已验证状态
 
@@ -53,11 +53,11 @@ FHD 每 pass：76.2 / 83.9 / 81.0 / 81.7 / 84.4 s；linear 22.5–23.9 s；atten
 | 实验（640×1280，8 步） | total_ms | 结论 |
 |---|---|---|
 | 5-of-8 基线 | 203,298 | 对照 |
-| 4-of-8（复用 si=1,3,5,7） | 172,624 | 快 15%；与基线 MAE 14.07 / PSNR 19.35 dB，**用户判定为显著画质劣化，已否决** |
+| 4-of-8（复用 si=1,3,5,7） | 172,624（640）/ 364,351（FHD） | 640 快 15%，FHD 比 5-of-8 的 485,588 快 25%；与 5-of-8 出图 MAE 15.1 / PSNR 20.6 dB，目检干净、眼睛略软，待用户判定 |
 | 4-of-8 + K/V 2× 池化 | 150,347 | attention 11.4 → 6.7 s/pass，但**面部糊化，判为显著美学损失，已回退** |
 | softmax 线程 6 → 4 | 191,871 | 640 快 5.6%、出图逐像素一致；FHD 494,861 ms 对 485,588 ms 无收益，已回退（`8f2ece7` / `53066e7`） |
 
-- 4-of-8 只需改 `VkPipeline.java` 一行（`(si == 1 || si == 3 || si == 5 || si == 7)`）；FHD 外推约 404 s。用户判定其 640 出图为显著画质劣化，不得作为提速手段。
+- 4-of-8 只需改 `VkPipeline.java` 一行（`(si == 1 || si == 3 || si == 5 || si == 7)`）；FHD 实测 364,351 ms（4 个 pass 各 71–74 s）。用户 2026-12-28 确认其指出的「显著劣化」是池化那张；FHD 样张在 `artifacts\experiments\dsh_a_fhd_p2\output.png`，待用户判定。
 - 池化代码已从工作树移除。思路是 K/V 相邻图像 token 两两平均（键数 `hw/2 + text`），`n_tiles` / `kt` 按池化后长度重算。
 - softmax 线程数实验：`kCpuAttnThreads` 6 → 4（commit `8f2ece7`），FHD 复测无收益后由 `53066e7` 回退。证据：`artifacts\experiments\dsh_c_640_s8`、`dsh_c_fhd_p2`。
 - 证据：`artifacts\experiments\dsh_*`。
@@ -66,7 +66,7 @@ FHD 每 pass：76.2 / 83.9 / 81.0 / 81.7 / 84.4 s；linear 22.5–23.9 s；atten
 
 1. softmax 提速是唯一零损的 attention 杠杆：改 FP16 NEON exp、合并三遍遍历，目标线程累计 125 s → 60 s 以内；线程数保持 6。
 2. TE 两个 chunk 并行（预计 −10 s）；VAE worker 3–4（预计 −5–10 s）。
-3. 1–2 落地后估算：5 × (23 + 35 + 4) + 14 + 20 ≈ 324 s。步缓存保持 5-of-8，4-of-8 已被用户否决。
+3. 1–2 落地后估算：5 × (23 + 35 + 4) + 14 + 20 ≈ 324 s；若 4-of-8 获用户接受，实测已是 364 s，再加 1–2 可到约 310 s。
 4. 若必须 ≤300 s，只能换计算路径（例如把部分 attention 卸载到 Vulkan compute），或重新讨论画质边界。
 5. 仍未实测：LoRA 主动自编译（`scheduleW8CompileIfNeeded`）、LoRA OFF 与 384 回归。
 
@@ -77,3 +77,11 @@ FHD 每 pass：76.2 / 83.9 / 81.0 / 81.7 / 84.4 s；linear 22.5–23.9 s；atten
 - 手机缓存保留：`dit_w8.bin`（4.76 GB）+ sig、LoRA、VAE pte、各 tier 块。
 - 本轮收尾（2026-12-28）：已删除 `/data/local/tmp/goal_bench`、`stay_on_while_plugged_in=0`、`adb forward --remove-all`、`adb kill-server`；手机编译缓存保留，App 保持安装（`8f2ab58` 构建）。
 - 测试脚本：`artifacts\tmp\final_accept.ps1`（三 prompt 串行 + 降温）、`artifacts\tmp\collect_latest.py`、`artifacts\tmp\app_query.py`；上一线程的 `phone_job.py` 在 `C:\Users\28174\.gemini\antigravity\brain\5bbfed20-f695-48df-8df3-44fe57b477aa\scratch\goal_fhd_v2`。
+
+## 7. 框架调研（2026-12-28）
+
+- **同款模型在骁龙 NPU 上已有现成引擎**：[nightmare-mobile](https://github.com/AbrahamPaulJ/nightmare-mobile)（CC BY-NC 4.0）在 Galaxy S25 Ultra 上跑 MOSS-Image 8 步 1024×1024 约 46 s、4 步约 29 s；DiT 引擎是 [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) 加 ggml 的 Hexagon（QNN）后端，权重常驻 NPU、算子融合、INT8 矩阵乘。MediaTek 没有 QNN，但对等的是 Neuron Adapter：ailia SDK 的 [Neuron Adapter 后端](https://github.com/ailia-ai/ailia-sdk/blob/bf06f5c56bdde7550e751b293fbe69da69217dce/en/sdk/neuron_adapter.html) 声明支持 MT6991；MediaTek 2026-10 开源了 [ONNX Runtime NeuroPilot EP](https://github.com/onnxruntime/onnxruntime-ep-neuropilot)，已有 [NPU-Image-Studio](https://github.com/kumarsaransh55/NPU-Image-Studio) 在天玑 9400 上跑通 SD1.5 UNet。
+- **GPU 侧最有空间**：ggml-vulkan 在 Mali-G925（本机同款 GPU）上关闭 coopmat 后 pp512 从 53.3 提到 125.8 t/s（[llama.cpp #30006](https://github.com/ggml-org/llama.cpp/issues/30006)），约合 2 TFLOPS 批量矩阵乘，是本机 NPU attention 吞吐（约 0.4 T MAC/s）的数倍；[ncnn](https://github.com/Tencent/ncnn/releases) 的 Vulkan 后端已加入 int8 GEMM（integer dot product + cooperative matrix）。stable-diffusion.cpp 可直接导入 MOSS-Image GGUF。
+- **GPU int8 在旗舰芯上普遍快过 NPU**：[LiteRT 的 FLUX.2 klein 4B](https://raw.githubusercontent.com/google-ai-edge/LiteRT-LM/main/omni/docs/FLUX.2-klein-4B-LiteRT.README.md) 在骁龙 8 Elite Gen 5 上 18 个图全部 GPU 快于 NPU（2–10 倍）；但 LiteRT GPU 走 OpenCL，本机 app 沙箱被 linker namespace 挡住，只能用 Vulkan 路线。
+- **算法侧**：TeaCache / Cache-DiT 的自适应步缓存、SageAttention 的 INT8 attention、SpargeAttn / MInference 的块稀疏 attention，论文均称近似无损，可按需移植进现有 fast DiT。
+- **结论**：优先做 GPU/NPU 异构（attention 上 GPU、linear 留 NPU），其次把 DiT 换成 Neuron Adapter 静态图；继续调 NNAPI 动态权重路径的空间已经很小。
