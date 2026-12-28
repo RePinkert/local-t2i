@@ -427,15 +427,10 @@ public final class VkPipeline {
             emit(listener, "tokenize", 4, "正在分词处理提示词", 0L);
             int[] posIds;
             int[] negIds = null;
-            try {
-                ByteLevelBpe bpe = getTokenizer(store.tokenizerFile());
-                posIds = bpe.encodeMossPrompt(req.prompt, TEXT_LEN);
-                if (needNeg) {
-                    negIds = bpe.encodeMossPrompt(req.negativePrompt, TEXT_LEN);
-                }
-            } finally {
-                releaseTokenizer();
-                System.gc();
+            ByteLevelBpe bpe = getTokenizer(store.tokenizerFile());
+            posIds = bpe.encodeMossPrompt(req.prompt, TEXT_LEN);
+            if (needNeg) {
+                negIds = bpe.encodeMossPrompt(req.negativePrompt, TEXT_LEN);
             }
             tokMs = Math.round((System.nanoTime() - tok0) / 1e6);
             posValid = Math.min(posIds.length, TEXT_LEN);

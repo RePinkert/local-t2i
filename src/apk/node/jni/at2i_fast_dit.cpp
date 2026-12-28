@@ -12,9 +12,12 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -371,23 +374,96 @@ static inline float32x4_t fast_exp_neg_neon(float32x4_t x) {
     return vmulq_f32(p, vreinterpretq_f32_s32(e));
 }
 
-template <typename Fn>
-static void parallel_for(int count, int num_threads, Fn&& fn) {
-    if (count <= 0) return;
-    int nt = std::min(num_threads, count);
-    if (nt <= 1) {
-        fn(0, count);
-        return;
+struct ThreadPool {
+    std::vector<std::thread> workers;
+    std::mutex mu;
+    std::condition_variable cv_work;
+    std::condition_variable cv_done;
+    std::function<void(int)> cur_fn;
+    int cur_n = 0;
+    int next_idx = 0;
+    int active_rem = 0;
+    uint64_t gen = 0;
+    bool stop = false;
+
+    void init(int num_threads) {
+        if (!workers.empty()) return;
+        workers.reserve(static_cast<size_t>(num_threads));
+        for (int i = 0; i < num_threads; ++i) {
+            workers.emplace_back([this]() {
+                uint64_t my_gen = 0;
+                while (true) {
+                    int tid = -1;
+                    std::function<void(int)> fn;
+                    {
+                        std::unique_lock<std::mutex> lk(mu);
+                        cv_work.wait(lk, [&]() { return stop || (gen != my_gen && next_idx < cur_n); });
+                        if (stop) return;
+                        my_gen = gen;
+                        tid = next_idx++;
+                        fn = cur_fn;
+                    }
+                    fn(tid);
+                    {
+                        std::lock_guard<std::mutex> lk(mu);
+                        if (--active_rem == 0) {
+                            cv_done.notify_one();
+                        }
+                    }
+                }
+            });
+        }
     }
-    std::vector<std::thread> ths;
-    ths.reserve(nt);
-    for (int t = 0; t < nt; ++t) {
-        int s = (count * t) / nt;
-        int e = (count * (t + 1)) / nt;
-        ths.emplace_back([s, e, &fn]() { fn(s, e); });
+
+    template <typename Fn>
+    void run_n(int n, Fn&& fn) {
+        if (n <= 0) return;
+        if (n == 1) {
+            fn(0);
+            return;
+        }
+        if (workers.empty()) init(10);
+        int run_cnt = std::min(n, static_cast<int>(workers.size()));
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            cur_fn = [&](int tid) { fn(tid); };
+            cur_n = run_cnt;
+            next_idx = 0;
+            active_rem = run_cnt;
+            ++gen;
+        }
+        cv_work.notify_all();
+        std::unique_lock<std::mutex> lk(mu);
+        cv_done.wait(lk, [&]() { return active_rem == 0; });
+        cur_fn = nullptr;
     }
-    for (auto& th : ths) th.join();
-}
+
+    template <typename Fn>
+    void parallel_for(int count, int num_threads, Fn&& fn) {
+        if (count <= 0) return;
+        int nt = std::min(num_threads, count);
+        if (nt <= 1) {
+            fn(0, count);
+            return;
+        }
+        run_n(nt, [&](int t) {
+            int s = (count * t) / nt;
+            int e = (count * (t + 1)) / nt;
+            fn(s, e);
+        });
+    }
+
+    ~ThreadPool() {
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            stop = true;
+        }
+        cv_work.notify_all();
+        for (auto& w : workers) {
+            if (w.joinable()) w.join();
+        }
+    }
+};
 
 static void quant_fp16_rows_to_i8_neon(const __fp16* src, int8_t* dst, float* row_sx, int rows, int pad_rows, int cols) {
     for (int r = 0; r < rows; ++r) {
@@ -745,13 +821,16 @@ struct FastDitCtx {
     uint64_t layer_stride = 0;
     ANeuralNetworksDevice* dev = nullptr;
 
-    static constexpr int kThreads = 4;
+    static constexpr int kThreads = 8;
+    static constexpr int kNpuAttnThreads = 4;
+    static constexpr int kCpuAttnThreads = 6;
     static constexpr int kLinThreads = 4;
     uint32_t cur_m_img = 0;
     uint32_t cur_mq = 0;
     uint32_t cur_kt = 0;
     int cur_tiles = 0;
     bool evict_layers = false;
+    ThreadPool pool;
 
     FcDynOp fc_3k[kLinThreads];
     FcDynOp fc_up4k[kLinThreads];
@@ -932,7 +1011,7 @@ bool fast_dit_run_pass(
     const int H = static_cast<int>(ctx->heads);
     const int HD = static_cast<int>(ctx->head_dim);
     const int FFN = static_cast<int>(ctx->ffn_dim);
-    const uint32_t m_img = 512u;
+    const uint32_t m_img = (hw >= 4096) ? 1024u : 512u;
     const int n_tiles = (S + 2879) / 2880;
     if (n_tiles > 3) {
         err = "sequence length exceeds 3 NPU attention tiles";
@@ -949,6 +1028,7 @@ bool fast_dit_run_pass(
     if (!ctx->ensure_pools(m_img, mq, kt, n_tiles, err)) {
         return false;
     }
+    ctx->pool.init(FastDitCtx::kNpuAttnThreads + FastDitCtx::kCpuAttnThreads);
     __android_log_print(
         ANDROID_LOG_INFO, "at2i_fast_dit",
         "pass start hw=%d txt=%d m_img=%u mq=%u kt=%u tiles=%d",
@@ -1001,9 +1081,33 @@ bool fast_dit_run_pass(
     int64_t clip_cnt = 0;
     int64_t tot_cnt = 0;
 
+    struct AttnSlotState {
+        int h = 0;
+        int q0 = 0;
+        int q_valid = 0;
+        int kti = 0;
+        std::vector<float> rmax;
+        std::vector<float> rsum;
+        std::vector<float> alpha;
+        std::vector<float> beta;
+        std::vector<float> tile_tmp;
+        std::vector<float> o_acc;
+    };
+    AttnSlotState attn_slots[FastDitCtx::kThreads];
+    for (int s = 0; s < FastDitCtx::kThreads; ++s) {
+        attn_slots[s].rmax.resize(mq);
+        attn_slots[s].rsum.resize(mq);
+        attn_slots[s].alpha.resize(mq);
+        attn_slots[s].beta.resize(mq);
+        attn_slots[s].tile_tmp.resize(static_cast<size_t>(kt));
+        attn_slots[s].o_acc.resize(static_cast<size_t>(mq) * HD);
+    }
+
+    const int n_lin_workers = FastDitCtx::kLinThreads + (valid_text > 0 ? 1 : 0);
+
     auto prequant_y_buf = [&]() {
         const int total_c = n_img_chunks + (valid_text > 0 ? 1 : 0);
-        parallel_for(total_c, 6, [&](int c0, int c1) {
+        ctx->pool.parallel_for(total_c, 6, [&](int c0, int c1) {
             for (int c = c0; c < c1; ++c) {
                 if (c < n_img_chunks) {
                     int r0 = c * static_cast<int>(m_img);
@@ -1024,109 +1128,74 @@ bool fast_dit_run_pass(
         });
     };
 
-    auto log_lin_range = [&](const char* tag, uint32_t li, const int8_t* ptr, int rows, int cols) {
-        int amax = 0;
-        long long sat = 0;
-        const size_t n = static_cast<size_t>(rows) * cols;
-        for (size_t i = 0; i < n; ++i) {
-            int v = ptr[i];
-            int a = v < 0 ? -v : v;
-            if (a > amax) amax = a;
-            if (a >= 126) ++sat;
-        }
-        __android_log_print(ANDROID_LOG_INFO, "at2i_fast_dit", "lin_%s_range li=%u absmax=%d sat=%lld n=%zu", tag, li, amax, sat, n);
-    };
-
-    auto run_linear_3k_preq_to_fp16 = [&](const int8_t* w, const float* wsc, __fp16* dst, bool track_clip, const char* dbg_tag, uint32_t dbg_li) {
+    auto run_linear_3k_preq_to_fp16 = [&](const int8_t* w, const float* wsc, __fp16* dst, bool track_clip) {
         const size_t w_bytes = static_cast<size_t>(3072) * 3072;
         std::atomic<int> job{0};
         std::atomic<int64_t> c_sum{0}, t_sum{0};
         const float out_mul = 32.0f * 127.0f;
         const size_t img_in_bytes = static_cast<size_t>(m_img) * D;
         const size_t txt_in_bytes = static_cast<size_t>(384) * D;
-        std::thread ths[FastDitCtx::kLinThreads];
-        for (int t = 0; t < FastDitCtx::kLinThreads; ++t) {
-            ths[t] = std::thread([&, t]() {
-                int64_t lc = 0, lt = 0;
+        ctx->pool.run_n(n_lin_workers, [&](int t) {
+            int64_t lc = 0, lt = 0;
+            if (t == FastDitCtx::kLinThreads) {
+                std::memcpy(ctx->fc_txt_3k.sw.ptr, w, w_bytes);
+                std::memcpy(ctx->fc_txt_3k.si.ptr, y_q_txt.data(), txt_in_bytes);
+                ctx->fc_txt_3k.run();
+                dequant_i8_to_fp16_neon(static_cast<const int8_t*>(ctx->fc_txt_3k.so.ptr), wsc, y_sx_txt.data(), dst + static_cast<size_t>(hw) * D, valid_text, D, D, 0, out_mul, track_clip ? &lc : nullptr, track_clip ? &lt : nullptr);
+            } else {
                 bool copied_w = false;
                 while (true) {
                     int j = job.fetch_add(1);
-                    if (j > n_img_chunks) break;
-                    if (j < n_img_chunks) {
-                        if (!copied_w) {
-                            std::memcpy(ctx->fc_3k[t].sw.ptr, w, w_bytes);
-                            copied_w = true;
-                        }
-                        int r0 = j * static_cast<int>(m_img);
-                        int rows = std::min(static_cast<int>(m_img), hw - r0);
-                        std::memcpy(ctx->fc_3k[t].si.ptr, y_q_img.data() + static_cast<size_t>(j) * img_in_bytes, img_in_bytes);
-                        ctx->fc_3k[t].run();
-                        if (dbg_tag && j == 0) {
-                            log_lin_range(dbg_tag, dbg_li, static_cast<const int8_t*>(ctx->fc_3k[t].so.ptr), rows, D);
-                        }
-                        dequant_i8_to_fp16_neon(static_cast<const int8_t*>(ctx->fc_3k[t].so.ptr), wsc, y_sx_img.data() + r0, dst + static_cast<size_t>(r0) * D, rows, D, D, 0, out_mul, track_clip ? &lc : nullptr, track_clip ? &lt : nullptr);
-                    } else if (valid_text > 0) {
-                        std::memcpy(ctx->fc_txt_3k.sw.ptr, w, w_bytes);
-                        std::memcpy(ctx->fc_txt_3k.si.ptr, y_q_txt.data(), txt_in_bytes);
-                        ctx->fc_txt_3k.run();
-                        if (dbg_tag) {
-                            std::string ttag = std::string("txt_") + dbg_tag;
-                            log_lin_range(ttag.c_str(), dbg_li, static_cast<const int8_t*>(ctx->fc_txt_3k.so.ptr), valid_text, D);
-                        }
-                        dequant_i8_to_fp16_neon(static_cast<const int8_t*>(ctx->fc_txt_3k.so.ptr), wsc, y_sx_txt.data(), dst + static_cast<size_t>(hw) * D, valid_text, D, D, 0, out_mul, track_clip ? &lc : nullptr, track_clip ? &lt : nullptr);
+                    if (j >= n_img_chunks) break;
+                    if (!copied_w) {
+                        std::memcpy(ctx->fc_3k[t].sw.ptr, w, w_bytes);
+                        copied_w = true;
                     }
+                    int r0 = j * static_cast<int>(m_img);
+                    int rows = std::min(static_cast<int>(m_img), hw - r0);
+                    std::memcpy(ctx->fc_3k[t].si.ptr, y_q_img.data() + static_cast<size_t>(j) * img_in_bytes, img_in_bytes);
+                    ctx->fc_3k[t].run();
+                    dequant_i8_to_fp16_neon(static_cast<const int8_t*>(ctx->fc_3k[t].so.ptr), wsc, y_sx_img.data() + r0, dst + static_cast<size_t>(r0) * D, rows, D, D, 0, out_mul, track_clip ? &lc : nullptr, track_clip ? &lt : nullptr);
                 }
-                c_sum.fetch_add(lc);
-                t_sum.fetch_add(lt);
-            });
-        }
-        for (int t = 0; t < FastDitCtx::kLinThreads; ++t) ths[t].join();
+            }
+            c_sum.fetch_add(lc);
+            t_sum.fetch_add(lt);
+        });
         clip_cnt += c_sum.load();
         tot_cnt += t_sum.load();
     };
 
-    auto run_linear_3k_add_gated = [&](const __fp16* src, const int8_t* w, const float* wsc, const float* gate, float* dst, const char* dbg_tag, uint32_t dbg_li) {
+    auto run_linear_3k_add_gated = [&](const __fp16* src, const int8_t* w, const float* wsc, const float* gate, float* dst) {
         const size_t w_bytes = static_cast<size_t>(3072) * 3072;
         std::atomic<int> job{0};
         const float out_mul = 32.0f * 127.0f;
-        std::thread ths[FastDitCtx::kLinThreads];
-        for (int t = 0; t < FastDitCtx::kLinThreads; ++t) {
-            ths[t] = std::thread([&, t]() {
+        ctx->pool.run_n(n_lin_workers, [&](int t) {
+            std::vector<float> sx_buf(static_cast<size_t>(std::max<uint32_t>(m_img, 384u)));
+            if (t == FastDitCtx::kLinThreads) {
+                std::memcpy(ctx->fc_txt_3k.sw.ptr, w, w_bytes);
+                quant_fp16_rows_to_i8_neon(src + static_cast<size_t>(hw) * D, static_cast<int8_t*>(ctx->fc_txt_3k.si.ptr), sx_buf.data(), valid_text, 384, D);
+                ctx->fc_txt_3k.run();
+                dequant_i8_add_gated_f32_neon(static_cast<const int8_t*>(ctx->fc_txt_3k.so.ptr), wsc, sx_buf.data(), gate, dst + static_cast<size_t>(hw) * D, valid_text, D, out_mul);
+            } else {
                 bool copied_w = false;
-                std::vector<float> sx_buf(static_cast<size_t>(std::max<uint32_t>(m_img, 384u)));
                 while (true) {
                     int j = job.fetch_add(1);
-                    if (j > n_img_chunks) break;
-                    if (j < n_img_chunks) {
-                        if (!copied_w) {
-                            std::memcpy(ctx->fc_3k[t].sw.ptr, w, w_bytes);
-                            copied_w = true;
-                        }
-                        int r0 = j * static_cast<int>(m_img);
-                        int rows = std::min(static_cast<int>(m_img), hw - r0);
-                        quant_fp16_rows_to_i8_neon(src + static_cast<size_t>(r0) * D, static_cast<int8_t*>(ctx->fc_3k[t].si.ptr), sx_buf.data(), rows, static_cast<int>(m_img), D);
-                        ctx->fc_3k[t].run();
-                        if (dbg_tag && j == 0) {
-                            log_lin_range(dbg_tag, dbg_li, static_cast<const int8_t*>(ctx->fc_3k[t].so.ptr), rows, D);
-                        }
-                        dequant_i8_add_gated_f32_neon(static_cast<const int8_t*>(ctx->fc_3k[t].so.ptr), wsc, sx_buf.data(), gate, dst + static_cast<size_t>(r0) * D, rows, D, out_mul);
-                    } else if (valid_text > 0) {
-                        std::memcpy(ctx->fc_txt_3k.sw.ptr, w, w_bytes);
-                        quant_fp16_rows_to_i8_neon(src + static_cast<size_t>(hw) * D, static_cast<int8_t*>(ctx->fc_txt_3k.si.ptr), sx_buf.data(), valid_text, 384, D);
-                        ctx->fc_txt_3k.run();
-                        if (dbg_tag) {
-                            std::string ttag = std::string("txt_") + dbg_tag;
-                            log_lin_range(ttag.c_str(), dbg_li, static_cast<const int8_t*>(ctx->fc_txt_3k.so.ptr), valid_text, D);
-                        }
-                        dequant_i8_add_gated_f32_neon(static_cast<const int8_t*>(ctx->fc_txt_3k.so.ptr), wsc, sx_buf.data(), gate, dst + static_cast<size_t>(hw) * D, valid_text, D, out_mul);
+                    if (j >= n_img_chunks) break;
+                    if (!copied_w) {
+                        std::memcpy(ctx->fc_3k[t].sw.ptr, w, w_bytes);
+                        copied_w = true;
                     }
+                    int r0 = j * static_cast<int>(m_img);
+                    int rows = std::min(static_cast<int>(m_img), hw - r0);
+                    quant_fp16_rows_to_i8_neon(src + static_cast<size_t>(r0) * D, static_cast<int8_t*>(ctx->fc_3k[t].si.ptr), sx_buf.data(), rows, static_cast<int>(m_img), D);
+                    ctx->fc_3k[t].run();
+                    dequant_i8_add_gated_f32_neon(static_cast<const int8_t*>(ctx->fc_3k[t].so.ptr), wsc, sx_buf.data(), gate, dst + static_cast<size_t>(r0) * D, rows, D, out_mul);
                 }
-            });
-        }
-        for (int t = 0; t < FastDitCtx::kLinThreads; ++t) ths[t].join();
+            }
+        });
     };
 
-    auto run_ffn_up_gate_preq = [&](const int8_t* up_w, const float* up_sc, bool dbg, uint32_t dbg_li) {
+    auto run_ffn_up_gate_preq = [&](const int8_t* up_w, const float* up_sc) {
         const size_t slice_w_bytes = static_cast<size_t>(4096) * 3072;
         const float out_mul = 20.0f * 127.0f;
         const size_t img_in_bytes = static_cast<size_t>(m_img) * D;
@@ -1137,82 +1206,62 @@ bool fast_dit_run_pass(
             __fp16* dst_base = (sl < 2) ? up_hidden.data() : up_gate.data();
             int col_off = (sl % 2) * 4096;
             std::atomic<int> job{0};
-            std::thread ths[FastDitCtx::kLinThreads];
-            for (int t = 0; t < FastDitCtx::kLinThreads; ++t) {
-                ths[t] = std::thread([&, t]() {
+            ctx->pool.run_n(n_lin_workers, [&](int t) {
+                if (t == FastDitCtx::kLinThreads) {
+                    std::memcpy(ctx->fc_txt_up4k.sw.ptr, wp, slice_w_bytes);
+                    std::memcpy(ctx->fc_txt_up4k.si.ptr, y_q_txt.data(), txt_in_bytes);
+                    ctx->fc_txt_up4k.run();
+                    dequant_i8_to_fp16_neon(static_cast<const int8_t*>(ctx->fc_txt_up4k.so.ptr), wsp, y_sx_txt.data(), dst_base + static_cast<size_t>(hw) * FFN, valid_text, 4096, FFN, col_off, out_mul, nullptr, nullptr);
+                } else {
                     bool copied_w = false;
                     while (true) {
                         int j = job.fetch_add(1);
-                        if (j > n_img_chunks) break;
-                        if (j < n_img_chunks) {
-                            if (!copied_w) {
-                                std::memcpy(ctx->fc_up4k[t].sw.ptr, wp, slice_w_bytes);
-                                copied_w = true;
-                            }
-                            int r0 = j * static_cast<int>(m_img);
-                            int rows = std::min(static_cast<int>(m_img), hw - r0);
-                            std::memcpy(ctx->fc_up4k[t].si.ptr, y_q_img.data() + static_cast<size_t>(j) * img_in_bytes, img_in_bytes);
-                            ctx->fc_up4k[t].run();
-                            if (dbg && sl == 0 && j == 0) {
-                                log_lin_range("up", dbg_li, static_cast<const int8_t*>(ctx->fc_up4k[t].so.ptr), rows, 4096);
-                            }
-                            dequant_i8_to_fp16_neon(static_cast<const int8_t*>(ctx->fc_up4k[t].so.ptr), wsp, y_sx_img.data() + r0, dst_base + static_cast<size_t>(r0) * FFN, rows, 4096, FFN, col_off, out_mul, nullptr, nullptr);
-                        } else if (valid_text > 0) {
-                            std::memcpy(ctx->fc_txt_up4k.sw.ptr, wp, slice_w_bytes);
-                            std::memcpy(ctx->fc_txt_up4k.si.ptr, y_q_txt.data(), txt_in_bytes);
-                            ctx->fc_txt_up4k.run();
-                            if (dbg && sl == 0) {
-                                log_lin_range("txt_up", dbg_li, static_cast<const int8_t*>(ctx->fc_txt_up4k.so.ptr), valid_text, 4096);
-                            }
-                            dequant_i8_to_fp16_neon(static_cast<const int8_t*>(ctx->fc_txt_up4k.so.ptr), wsp, y_sx_txt.data(), dst_base + static_cast<size_t>(hw) * FFN, valid_text, 4096, FFN, col_off, out_mul, nullptr, nullptr);
+                        if (j >= n_img_chunks) break;
+                        if (!copied_w) {
+                            std::memcpy(ctx->fc_up4k[t].sw.ptr, wp, slice_w_bytes);
+                            copied_w = true;
                         }
+                        int r0 = j * static_cast<int>(m_img);
+                        int rows = std::min(static_cast<int>(m_img), hw - r0);
+                        std::memcpy(ctx->fc_up4k[t].si.ptr, y_q_img.data() + static_cast<size_t>(j) * img_in_bytes, img_in_bytes);
+                        ctx->fc_up4k[t].run();
+                        dequant_i8_to_fp16_neon(static_cast<const int8_t*>(ctx->fc_up4k[t].so.ptr), wsp, y_sx_img.data() + r0, dst_base + static_cast<size_t>(r0) * FFN, rows, 4096, FFN, col_off, out_mul, nullptr, nullptr);
                     }
-                });
-            }
-            for (int t = 0; t < FastDitCtx::kLinThreads; ++t) ths[t].join();
+                }
+            });
         }
     };
 
-    auto run_ffn_down_add = [&](const __fp16* situ_in, const int8_t* dn_w0, const int8_t* dn_w1, const float* dn_sc, const float* gate, float* dst, bool dbg, uint32_t dbg_li) {
+    auto run_ffn_down_add = [&](const __fp16* situ_in, const int8_t* dn_w0, const int8_t* dn_w1, const float* dn_sc, const float* gate, float* dst) {
         const size_t half_w_bytes = static_cast<size_t>(3072) * 4096;
         const float out_mul = 12.0f * 127.0f;
         const int8_t* w_halves[2] = {dn_w0, dn_w1};
         for (int hk = 0; hk < 2; ++hk) {
             std::atomic<int> job{0};
-            std::thread ths[FastDitCtx::kLinThreads];
-            for (int t = 0; t < FastDitCtx::kLinThreads; ++t) {
-                ths[t] = std::thread([&, t]() {
+            ctx->pool.run_n(n_lin_workers, [&](int t) {
+                std::vector<float> sx_buf(static_cast<size_t>(std::max<uint32_t>(m_img, 384u)));
+                if (t == FastDitCtx::kLinThreads) {
+                    std::memcpy(ctx->fc_txt_dn4k.sw.ptr, w_halves[hk], half_w_bytes);
+                    quant_fp16_strided_to_i8_neon(situ_in + static_cast<size_t>(hw) * FFN, FFN, hk * 4096, static_cast<int8_t*>(ctx->fc_txt_dn4k.si.ptr), sx_buf.data(), valid_text, 384, 4096);
+                    ctx->fc_txt_dn4k.run();
+                    dequant_i8_add_gated_f32_neon(static_cast<const int8_t*>(ctx->fc_txt_dn4k.so.ptr), dn_sc, sx_buf.data(), gate, dst + static_cast<size_t>(hw) * D, valid_text, D, out_mul);
+                } else {
                     bool copied_w = false;
-                    std::vector<float> sx_buf(static_cast<size_t>(std::max<uint32_t>(m_img, 384u)));
                     while (true) {
                         int j = job.fetch_add(1);
-                        if (j > n_img_chunks) break;
-                        if (j < n_img_chunks) {
-                            if (!copied_w) {
-                                std::memcpy(ctx->fc_dn4k[t].sw.ptr, w_halves[hk], half_w_bytes);
-                                copied_w = true;
-                            }
-                            int r0 = j * static_cast<int>(m_img);
-                            int rows = std::min(static_cast<int>(m_img), hw - r0);
-                            quant_fp16_strided_to_i8_neon(situ_in + static_cast<size_t>(r0) * FFN, FFN, hk * 4096, static_cast<int8_t*>(ctx->fc_dn4k[t].si.ptr), sx_buf.data(), rows, static_cast<int>(m_img), 4096);
-                            ctx->fc_dn4k[t].run();
-                            if (dbg && hk == 0 && j == 0) {
-                                log_lin_range("down", dbg_li, static_cast<const int8_t*>(ctx->fc_dn4k[t].so.ptr), rows, D);
-                            }
-                            dequant_i8_add_gated_f32_neon(static_cast<const int8_t*>(ctx->fc_dn4k[t].so.ptr), dn_sc, sx_buf.data(), gate, dst + static_cast<size_t>(r0) * D, rows, D, out_mul);
-                        } else if (valid_text > 0) {
-                            std::memcpy(ctx->fc_txt_dn4k.sw.ptr, w_halves[hk], half_w_bytes);
-                            quant_fp16_strided_to_i8_neon(situ_in + static_cast<size_t>(hw) * FFN, FFN, hk * 4096, static_cast<int8_t*>(ctx->fc_txt_dn4k.si.ptr), sx_buf.data(), valid_text, 384, 4096);
-                            ctx->fc_txt_dn4k.run();
-                            if (dbg && hk == 0) {
-                                log_lin_range("txt_down", dbg_li, static_cast<const int8_t*>(ctx->fc_txt_dn4k.so.ptr), valid_text, D);
-                            }
-                            dequant_i8_add_gated_f32_neon(static_cast<const int8_t*>(ctx->fc_txt_dn4k.so.ptr), dn_sc, sx_buf.data(), gate, dst + static_cast<size_t>(hw) * D, valid_text, D, out_mul);
+                        if (j >= n_img_chunks) break;
+                        if (!copied_w) {
+                            std::memcpy(ctx->fc_dn4k[t].sw.ptr, w_halves[hk], half_w_bytes);
+                            copied_w = true;
                         }
+                        int r0 = j * static_cast<int>(m_img);
+                        int rows = std::min(static_cast<int>(m_img), hw - r0);
+                        quant_fp16_strided_to_i8_neon(situ_in + static_cast<size_t>(r0) * FFN, FFN, hk * 4096, static_cast<int8_t*>(ctx->fc_dn4k[t].si.ptr), sx_buf.data(), rows, static_cast<int>(m_img), 4096);
+                        ctx->fc_dn4k[t].run();
+                        dequant_i8_add_gated_f32_neon(static_cast<const int8_t*>(ctx->fc_dn4k[t].so.ptr), dn_sc, sx_buf.data(), gate, dst + static_cast<size_t>(r0) * D, rows, D, out_mul);
                     }
-                });
-            }
-            for (int t = 0; t < FastDitCtx::kLinThreads; ++t) ths[t].join();
+                }
+            });
         }
     };
 
@@ -1229,175 +1278,222 @@ bool fast_dit_run_pass(
         bool track = (li == 0 || li + 1 == ctx->num_layers);
 
         double te0 = now_ms();
-        parallel_for(S, 6, [&](int s0, int s1) {
+        ctx->pool.parallel_for(S, 6, [&](int s0, int s1) {
             rmsnorm_mod_f32_to_fp16(x_inout, lv.norm1, shift_a, scale_a, y_buf.data(), s0, s1, D);
         });
         elem_ms += now_ms() - te0;
 
-        bool dbg_l = ((li % 8u) == 0u);
         double tl0 = now_ms();
         prequant_y_buf();
-        run_linear_3k_preq_to_fp16(lv.q_w, lv.q_sc, q_fp16.data(), track, dbg_l ? "q" : nullptr, li);
-        run_linear_3k_preq_to_fp16(lv.k_w, lv.k_sc, k_fp16.data(), false, nullptr, li);
-        run_linear_3k_preq_to_fp16(lv.v_w, lv.v_sc, v_fp16.data(), false, nullptr, li);
+        run_linear_3k_preq_to_fp16(lv.q_w, lv.q_sc, q_fp16.data(), track);
+        run_linear_3k_preq_to_fp16(lv.k_w, lv.k_sc, k_fp16.data(), false);
+        run_linear_3k_preq_to_fp16(lv.v_w, lv.v_sc, v_fp16.data(), false);
         lin_qkv_ms += now_ms() - tl0;
         lin_ms += now_ms() - tl0;
 
         double ta0 = now_ms();
         double tpq0 = now_ms();
-        parallel_for(S, 6, [&](int s0, int s1) {
+        ctx->pool.parallel_for(S, 6, [&](int s0, int s1) {
             prepare_qk_head_i8(q_fp16.data(), lv.q_norm, rope, q_i8.data(), q_sc.data(), S, H, HD, s0, s1);
             prepare_qk_head_i8(k_fp16.data(), lv.k_norm, rope, k_i8.data(), k_sc.data(), S, H, HD, s0, s1);
         });
         attn_prep_qk_ms += now_ms() - tpq0;
         double tpv0 = now_ms();
-        parallel_for(H, 6, [&](int h0, int h1) {
+        ctx->pool.parallel_for(H, 6, [&](int h0, int h1) {
             prepare_v_tiled_u8(v_fp16.data(), v_u8.data(), v_sc.data(), S, H, HD, static_cast<int>(kt), n_tiles, h0, h1);
         });
         attn_prep_v_ms += now_ms() - tpv0;
 
         {
             double tcore0 = now_ms();
-            double a_qkt[FastDitCtx::kThreads] = {};
-            double a_copy[FastDitCtx::kThreads] = {};
-            double a_sm[FastDitCtx::kThreads] = {};
-            double a_pv[FastDitCtx::kThreads] = {};
-            double a_acc[FastDitCtx::kThreads] = {};
+            double a_qkt[FastDitCtx::kNpuAttnThreads] = {};
+            double a_pv[FastDitCtx::kNpuAttnThreads] = {};
+            double a_copy[FastDitCtx::kCpuAttnThreads] = {};
+            double a_sm[FastDitCtx::kCpuAttnThreads] = {};
+            double a_acc[FastDitCtx::kCpuAttnThreads] = {};
             const float score_mul = (16.0f * 127.0f) * (1.0f / std::sqrt(static_cast<float>(HD)));
             const float pv_out_mul = 3.0f;
-            std::atomic<int> job{0};
             const int total_jobs = H * n_qchunks;
-            std::thread ths[FastDitCtx::kThreads];
-            for (int t = 0; t < FastDitCtx::kThreads; ++t) {
-                ths[t] = std::thread([&, t]() {
-                    AttnWorker& w = ctx->attn_w[t];
-                    std::vector<float> rmax(mq), rsum(mq), alpha(mq), beta(mq);
-                    std::vector<float> tile_tmp(static_cast<size_t>(kt));
-                    std::vector<float> o_acc(static_cast<size_t>(mq) * HD);
-                    const int16x8_t v128 = vdupq_n_s16(128);
+
+            struct NpuTask { int slot; bool is_pv; };
+            struct CpuTask { int slot; int kind; };
+            std::mutex npu_mu, cpu_mu;
+            std::condition_variable npu_cv, cpu_cv;
+            std::deque<NpuTask> npu_q;
+            std::deque<CpuTask> cpu_q;
+            bool npu_done = false;
+            bool cpu_done = false;
+            std::atomic<int> next_job{0};
+            std::atomic<int> jobs_done{0};
+
+            const int init_slots = std::min(FastDitCtx::kThreads, total_jobs);
+            for (int s = 0; s < init_slots; ++s) {
+                cpu_q.push_back(CpuTask{s, 0});
+            }
+
+            auto push_npu = [&](int slot, bool is_pv) {
+                {
+                    std::lock_guard<std::mutex> lk(npu_mu);
+                    npu_q.push_back(NpuTask{slot, is_pv});
+                }
+                npu_cv.notify_one();
+            };
+
+            auto push_cpu = [&](int slot, int kind) {
+                {
+                    std::lock_guard<std::mutex> lk(cpu_mu);
+                    cpu_q.push_back(CpuTask{slot, kind});
+                }
+                cpu_cv.notify_one();
+            };
+
+            auto finish_all = [&]() {
+                {
+                    std::lock_guard<std::mutex> lk(npu_mu);
+                    npu_done = true;
+                }
+                npu_cv.notify_all();
+                {
+                    std::lock_guard<std::mutex> lk(cpu_mu);
+                    cpu_done = true;
+                }
+                cpu_cv.notify_all();
+            };
+
+            ctx->pool.run_n(FastDitCtx::kNpuAttnThreads + FastDitCtx::kCpuAttnThreads, [&](int tid) {
+                if (tid < FastDitCtx::kNpuAttnThreads) {
                     double l_qkt = 0.0;
-                    double l_copy = 0.0;
-                    double l_sm = 0.0;
                     double l_pv = 0.0;
-                    double l_acc = 0.0;
                     while (true) {
-                        int j = job.fetch_add(1);
-                        if (j >= total_jobs) break;
-                        int h = j / n_qchunks;
-                        int qc_idx = j % n_qchunks;
-                        int q0 = qc_idx * static_cast<int>(mq);
-                        int q_valid = std::min(static_cast<int>(mq), S - q0);
-
-                        double tc0 = now_ms();
-                        std::memcpy(w.q_shm.ptr, q_i8.data() + (static_cast<size_t>(h) * S + q0) * HD, static_cast<size_t>(q_valid) * HD);
-                        if (q_valid < static_cast<int>(mq)) {
-                            std::memset(static_cast<uint8_t*>(w.q_shm.ptr) + static_cast<size_t>(q_valid) * HD, 0, static_cast<size_t>(mq - q_valid) * HD);
+                        NpuTask task{};
+                        {
+                            std::unique_lock<std::mutex> lk(npu_mu);
+                            npu_cv.wait(lk, [&]() { return !npu_q.empty() || npu_done; });
+                            if (npu_q.empty()) break;
+                            task = npu_q.front();
+                            npu_q.pop_front();
                         }
-                        l_copy += now_ms() - tc0;
-
-                        for (int m = 0; m < q_valid; ++m) {
-                            rmax[m] = -1e30f;
-                            rsum[m] = 0.0f;
-                        }
-                        double tacc0 = now_ms();
-                        std::memset(o_acc.data(), 0, static_cast<size_t>(q_valid) * HD * sizeof(float));
-                        l_acc += now_ms() - tacc0;
-                        const float* qsc_row = q_sc.data() + static_cast<size_t>(h) * S + q0;
-                        const float* ksc_h = k_sc.data() + static_cast<size_t>(h) * S;
-                        const float* vsh = v_sc.data() + h * HD;
-                        const int8_t* s_base = static_cast<const int8_t*>(w.s_shm.ptr);
-                        uint8_t* p_base = static_cast<uint8_t*>(w.p_shm.ptr);
-                        for (int kti = 0; kti < n_tiles; ++kti) {
-                            int k0 = kti * static_cast<int>(kt);
-                            int k_valid = std::min(static_cast<int>(kt), S - k0);
-                            double tkc0 = now_ms();
-                            std::memcpy(w.k_shm.ptr, k_i8.data() + (static_cast<size_t>(h) * S + k0) * HD, static_cast<size_t>(k_valid) * HD);
-                            if (k_valid < static_cast<int>(kt)) {
-                                std::memset(static_cast<uint8_t*>(w.k_shm.ptr) + static_cast<size_t>(k_valid) * HD, 0, static_cast<size_t>(kt - k_valid) * HD);
-                            }
-                            l_copy += now_ms() - tkc0;
+                        AttnWorker& w = ctx->attn_w[task.slot];
+                        if (!task.is_pv) {
                             double tq0 = now_ms();
                             int rc = g_nn.execCompute(w.qkt_exec);
                             l_qkt += now_ms() - tq0;
                             if (rc != kNnNoError) {
-                                __android_log_print(ANDROID_LOG_ERROR, "at2i_fast_dit", "qkt exec rc=%d mq=%u kt=%u tile=%d", rc, mq, kt, kti);
+                                __android_log_print(ANDROID_LOG_ERROR, "at2i_fast_dit", "qkt exec rc=%d mq=%u kt=%u", rc, mq, kt);
                             }
-                            if ((li % 8u) == 0u && j == 0 && kti == 0) {
-                                int s_absmax = 0;
-                                long long s_sat = 0;
-                                float logit_absmax = 0.0f;
-                                const float* kp_dbg = ksc_h + k0;
-                                for (int m = 0; m < q_valid; ++m) {
-                                    const int8_t* srow = s_base + static_cast<size_t>(m) * kt;
-                                    float qs_dbg = qsc_row[m] * score_mul;
-                                    for (int k = 0; k < k_valid; ++k) {
-                                        int sv = srow[k];
-                                        int av = sv < 0 ? -sv : sv;
-                                        if (av > s_absmax) s_absmax = av;
-                                        if (sv == 127 || sv == -128) ++s_sat;
-                                        float lg = static_cast<float>(sv) * qs_dbg * kp_dbg[k];
-                                        float al = lg < 0.0f ? -lg : lg;
-                                        if (al > logit_absmax) logit_absmax = al;
-                                    }
-                                }
-                                __android_log_print(ANDROID_LOG_INFO, "at2i_fast_dit", "attn_qkt_range li=%u j=%d s_absmax=%d s_sat=%lld logit_absmax=%.3f", li, j, s_absmax, s_sat, logit_absmax);
+                            push_cpu(task.slot, 1);
+                        } else {
+                            double tp0 = now_ms();
+                            int rc = g_nn.execCompute(w.pv_exec);
+                            l_pv += now_ms() - tp0;
+                            if (rc != kNnNoError) {
+                                __android_log_print(ANDROID_LOG_ERROR, "at2i_fast_dit", "pv exec rc=%d mq=%u kt=%u", rc, mq, kt);
                             }
+                            push_cpu(task.slot, 2);
+                        }
+                    }
+                    a_qkt[tid] = l_qkt;
+                    a_pv[tid] = l_pv;
+                } else {
+                    const int cid = tid - FastDitCtx::kNpuAttnThreads;
+                    const int16x8_t v128 = vdupq_n_s16(128);
+                    double l_copy = 0.0;
+                    double l_sm = 0.0;
+                    double l_acc = 0.0;
+                    auto start_new_job = [&](int slot) {
+                        int j = next_job.fetch_add(1);
+                        if (j >= total_jobs) return;
+                        AttnSlotState& st = attn_slots[slot];
+                        AttnWorker& w = ctx->attn_w[slot];
+                        st.h = j / n_qchunks;
+                        st.q0 = (j % n_qchunks) * static_cast<int>(mq);
+                        st.q_valid = std::min(static_cast<int>(mq), S - st.q0);
+                        st.kti = 0;
+
+                        double tc0 = now_ms();
+                        std::memcpy(w.q_shm.ptr, q_i8.data() + (static_cast<size_t>(st.h) * S + st.q0) * HD, static_cast<size_t>(st.q_valid) * HD);
+                        if (st.q_valid < static_cast<int>(mq)) {
+                            std::memset(static_cast<uint8_t*>(w.q_shm.ptr) + static_cast<size_t>(st.q_valid) * HD, 0, static_cast<size_t>(mq - st.q_valid) * HD);
+                        }
+                        int k_valid = std::min(static_cast<int>(kt), S);
+                        std::memcpy(w.k_shm.ptr, k_i8.data() + static_cast<size_t>(st.h) * S * HD, static_cast<size_t>(k_valid) * HD);
+                        if (k_valid < static_cast<int>(kt)) {
+                            std::memset(static_cast<uint8_t*>(w.k_shm.ptr) + static_cast<size_t>(k_valid) * HD, 0, static_cast<size_t>(kt - k_valid) * HD);
+                        }
+                        l_copy += now_ms() - tc0;
+
+                        double ta1 = now_ms();
+                        for (int m = 0; m < st.q_valid; ++m) {
+                            st.rmax[m] = -1e30f;
+                            st.rsum[m] = 0.0f;
+                        }
+                        std::memset(st.o_acc.data(), 0, static_cast<size_t>(st.q_valid) * HD * sizeof(float));
+                        l_acc += now_ms() - ta1;
+
+                        push_npu(slot, false);
+                    };
+
+                    while (true) {
+                        CpuTask task{};
+                        {
+                            std::unique_lock<std::mutex> lk(cpu_mu);
+                            cpu_cv.wait(lk, [&]() { return !cpu_q.empty() || cpu_done; });
+                            if (cpu_q.empty()) break;
+                            task = cpu_q.front();
+                            cpu_q.pop_front();
+                        }
+                        if (task.kind == 0) {
+                            start_new_job(task.slot);
+                        } else if (task.kind == 1) {
+                            AttnSlotState& st = attn_slots[task.slot];
+                            AttnWorker& w = ctx->attn_w[task.slot];
+                            int k0 = st.kti * static_cast<int>(kt);
+                            int k_valid = std::min(static_cast<int>(kt), S - k0);
+                            const float* qsc_row = q_sc.data() + static_cast<size_t>(st.h) * S + st.q0;
+                            const float* kp = k_sc.data() + static_cast<size_t>(st.h) * S + k0;
+                            const int8_t* s_base = static_cast<const int8_t*>(w.s_shm.ptr);
+                            uint8_t* p_base = static_cast<uint8_t*>(w.p_shm.ptr);
+
                             double tsm0 = now_ms();
-                            const float* kp = ksc_h + k0;
-                            for (int m = 0; m < q_valid; ++m) {
+                            for (int m = 0; m < st.q_valid; ++m) {
                                 float lm = 0.0f;
                                 float lt = 0.0f;
                                 float rsc = 1.0f;
                                 softmax_tile_to_u8(
                                     s_base + static_cast<size_t>(m) * kt,
                                     kp, qsc_row[m] * score_mul,
-                                    tile_tmp.data(),
+                                    st.tile_tmp.data(),
                                     p_base + static_cast<size_t>(m) * kt,
                                     k_valid, static_cast<int>(kt), lm, lt, rsc);
-                                float old = rmax[m];
+                                float old = st.rmax[m];
                                 float nm = old > lm ? old : lm;
                                 float a = old <= -1e29f ? 0.0f : std::exp(old - nm);
                                 float b = std::exp(lm - nm);
-                                alpha[m] = a;
-                                beta[m] = b * rsc;
-                                rsum[m] = rsum[m] * a + lt * b;
-                                rmax[m] = nm;
+                                st.alpha[m] = a;
+                                st.beta[m] = b * rsc;
+                                st.rsum[m] = st.rsum[m] * a + lt * b;
+                                st.rmax[m] = nm;
                             }
                             l_sm += now_ms() - tsm0;
 
-                            const uint8_t* vsrc = v_u8.data() + (static_cast<size_t>(h) * n_tiles + kti) * HD * kt;
                             double tvc0 = now_ms();
+                            const uint8_t* vsrc = v_u8.data() + (static_cast<size_t>(st.h) * n_tiles + st.kti) * HD * kt;
                             std::memcpy(w.v_shm.ptr, vsrc, static_cast<size_t>(HD) * kt);
                             l_copy += now_ms() - tvc0;
-                            double tpv1 = now_ms();
-                            rc = g_nn.execCompute(w.pv_exec);
-                            l_pv += now_ms() - tpv1;
-                            if (rc != kNnNoError) {
-                                __android_log_print(ANDROID_LOG_ERROR, "at2i_fast_dit", "pv exec rc=%d mq=%u kt=%u tile=%d", rc, mq, kt, kti);
-                            }
-                            if ((li % 8u) == 0u && j == 0 && kti == 0) {
-                                const uint8_t* op_dbg = static_cast<const uint8_t*>(w.o_shm.ptr);
-                                int pv_absmax = 0;
-                                long long pv_sat = 0;
-                                for (int m = 0; m < q_valid; ++m) {
-                                    const uint8_t* orow_dbg = op_dbg + static_cast<size_t>(m) * HD;
-                                    for (int d = 0; d < HD; ++d) {
-                                        int v = orow_dbg[d];
-                                        int av = v < 128 ? 128 - v : v - 128;
-                                        if (av > pv_absmax) pv_absmax = av;
-                                        if (v == 0 || v == 255) ++pv_sat;
-                                    }
-                                }
-                                float pv_real_max = static_cast<float>(pv_absmax) * (pv_out_mul / 127.0f);
-                                __android_log_print(ANDROID_LOG_INFO, "at2i_fast_dit", "attn_pv_range li=%u j=%d pv_absmax=%d pv_real_max=%.3f pv_sat=%lld", li, j, pv_absmax, pv_real_max, pv_sat);
-                            }
-                            double tac0 = now_ms();
+
+                            push_npu(task.slot, true);
+                        } else {
+                            AttnSlotState& st = attn_slots[task.slot];
+                            AttnWorker& w = ctx->attn_w[task.slot];
+                            const float* vsh = v_sc.data() + st.h * HD;
                             const uint8_t* op = static_cast<const uint8_t*>(w.o_shm.ptr);
-                            for (int m = 0; m < q_valid; ++m) {
-                                float a = alpha[m];
-                                float b = beta[m] * pv_out_mul;
+
+                            double tac0 = now_ms();
+                            for (int m = 0; m < st.q_valid; ++m) {
+                                float a = st.alpha[m];
+                                float b = st.beta[m] * pv_out_mul;
                                 const uint8_t* orow = op + static_cast<size_t>(m) * HD;
-                                float* arow = o_acc.data() + static_cast<size_t>(m) * HD;
+                                float* arow = st.o_acc.data() + static_cast<size_t>(m) * HD;
                                 for (int d = 0; d < HD; d += 8) {
                                     int16x8_t o16 = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vld1_u8(orow + d))), v128);
                                     float32x4_t f0 = vcvtq_f32_s32(vmovl_s16(vget_low_s16(o16)));
@@ -1409,60 +1505,79 @@ bool fast_dit_run_pass(
                                 }
                             }
                             l_acc += now_ms() - tac0;
-                        }
 
-                        double tst0 = now_ms();
-                        for (int m = 0; m < q_valid; ++m) {
-                            float inv = 1.0f / std::max(rsum[m], 1e-12f);
-                            const float* arow = o_acc.data() + static_cast<size_t>(m) * HD;
-                            __fp16* dst_p = attn_fp16.data() + static_cast<size_t>(q0 + m) * D + h * HD;
-                            for (int d = 0; d < HD; d += 8) {
-                                float32x4_t r0 = vmulq_n_f32(vld1q_f32(arow + d), inv);
-                                float32x4_t r1 = vmulq_n_f32(vld1q_f32(arow + d + 4), inv);
-                                float16x8_t fv = vcombine_f16(vcvt_f16_f32(r0), vcvt_f16_f32(r1));
-                                vst1q_f16(dst_p + d, fv);
+                            ++st.kti;
+                            if (st.kti < n_tiles) {
+                                int k0 = st.kti * static_cast<int>(kt);
+                                int k_valid = std::min(static_cast<int>(kt), S - k0);
+                                double tkc0 = now_ms();
+                                std::memcpy(w.k_shm.ptr, k_i8.data() + (static_cast<size_t>(st.h) * S + k0) * HD, static_cast<size_t>(k_valid) * HD);
+                                if (k_valid < static_cast<int>(kt)) {
+                                    std::memset(static_cast<uint8_t*>(w.k_shm.ptr) + static_cast<size_t>(k_valid) * HD, 0, static_cast<size_t>(kt - k_valid) * HD);
+                                }
+                                l_copy += now_ms() - tkc0;
+                                push_npu(task.slot, false);
+                            } else {
+                                double tst0 = now_ms();
+                                for (int m = 0; m < st.q_valid; ++m) {
+                                    float inv = 1.0f / std::max(st.rsum[m], 1e-12f);
+                                    const float* arow = st.o_acc.data() + static_cast<size_t>(m) * HD;
+                                    __fp16* dst_p = attn_fp16.data() + static_cast<size_t>(st.q0 + m) * D + st.h * HD;
+                                    for (int d = 0; d < HD; d += 8) {
+                                        float32x4_t r0 = vmulq_n_f32(vld1q_f32(arow + d), inv);
+                                        float32x4_t r1 = vmulq_n_f32(vld1q_f32(arow + d + 4), inv);
+                                        float16x8_t fv = vcombine_f16(vcvt_f16_f32(r0), vcvt_f16_f32(r1));
+                                        vst1q_f16(dst_p + d, fv);
+                                    }
+                                }
+                                l_acc += now_ms() - tst0;
+
+                                int done_now = jobs_done.fetch_add(1) + 1;
+                                if (done_now == total_jobs) {
+                                    finish_all();
+                                } else {
+                                    start_new_job(task.slot);
+                                }
                             }
                         }
-                        l_acc += now_ms() - tst0;
                     }
-                    a_qkt[t] = l_qkt;
-                    a_copy[t] = l_copy;
-                    a_sm[t] = l_sm;
-                    a_pv[t] = l_pv;
-                    a_acc[t] = l_acc;
-                });
-            }
-            for (int t = 0; t < FastDitCtx::kThreads; ++t) ths[t].join();
+                    a_copy[cid] = l_copy;
+                    a_sm[cid] = l_sm;
+                    a_acc[cid] = l_acc;
+                }
+            });
             attn_core_ms += now_ms() - tcore0;
-            for (int t = 0; t < FastDitCtx::kThreads; ++t) {
+            for (int t = 0; t < FastDitCtx::kNpuAttnThreads; ++t) {
                 attn_qkt_ms += a_qkt[t];
+                attn_pv_ms += a_pv[t];
+            }
+            for (int t = 0; t < FastDitCtx::kCpuAttnThreads; ++t) {
                 attn_copy_ms += a_copy[t];
                 attn_softmax_ms += a_sm[t];
-                attn_pv_ms += a_pv[t];
                 attn_acc_ms += a_acc[t];
             }
         }
         attn_ms += now_ms() - ta0;
 
         double tl1 = now_ms();
-        run_linear_3k_add_gated(attn_fp16.data(), lv.o_w, lv.o_sc, gate_a, x_inout, dbg_l ? "o" : nullptr, li);
+        run_linear_3k_add_gated(attn_fp16.data(), lv.o_w, lv.o_sc, gate_a, x_inout);
         lin_o_ms += now_ms() - tl1;
         lin_ms += now_ms() - tl1;
 
         double te1 = now_ms();
-        parallel_for(S, 6, [&](int s0, int s1) {
+        ctx->pool.parallel_for(S, 6, [&](int s0, int s1) {
             rmsnorm_mod_f32_to_fp16(x_inout, lv.norm2, shift_f, scale_f, y_buf.data(), s0, s1, D);
         });
         elem_ms += now_ms() - te1;
 
         double tl2 = now_ms();
         prequant_y_buf();
-        run_ffn_up_gate_preq(lv.up_w, lv.up_sc, dbg_l, li);
+        run_ffn_up_gate_preq(lv.up_w, lv.up_sc);
         lin_up_ms += now_ms() - tl2;
         lin_ms += now_ms() - tl2;
 
         double te2 = now_ms();
-        parallel_for(S, 6, [&](int s0, int s1) {
+        ctx->pool.parallel_for(S, 6, [&](int s0, int s1) {
             for (int s = s0; s < s1; ++s) {
                 moss_situ_neon(
                     up_hidden.data() + static_cast<size_t>(s) * FFN,
@@ -1473,7 +1588,7 @@ bool fast_dit_run_pass(
         elem_ms += now_ms() - te2;
 
         double tl3 = now_ms();
-        run_ffn_down_add(up_hidden.data(), lv.dn_w0, lv.dn_w1, lv.dn_sc, gate_f, x_inout, dbg_l, li);
+        run_ffn_down_add(up_hidden.data(), lv.dn_w0, lv.dn_w1, lv.dn_sc, gate_f, x_inout);
         lin_down_ms += now_ms() - tl3;
         lin_ms += now_ms() - tl3;
 
