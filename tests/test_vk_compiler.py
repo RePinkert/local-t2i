@@ -14,7 +14,8 @@ def test_unified_vk_assets_present():
     assert len(entries) == 4
     idx = json.loads((ASSETS / "templates" / "templates_index.json").read_text(encoding="utf-8"))
     templates = idx.get("templates") or {}
-    assert len(templates) == 38
+    assert len(templates) == 68
+    assert idx.get("lora_bypass_rank") == 16
     for meta in templates.values():
         p = ASSETS / "templates" / meta["file"]
         assert p.is_file() and p.stat().st_size > 0
@@ -79,3 +80,65 @@ def test_the_vulkan_trace_serializes_telemetry_under_its_lock():
     assert block
     assert "res.traceJson = traceJson;" in pipeline
     assert "res.traceJson = traceObj.toString();" not in pipeline
+
+
+def test_aesthetic_alignment_prompt_rope_and_full_layers():
+    bpe = (VK_JAVA / "ByteLevelBpe.java").read_text(encoding="utf-8")
+    assert "public int[] encodeMossPrompt(String prompt, int maxTokens)" in bpe
+    pipeline = (VK_JAVA / "VkPipeline.java").read_text(encoding="utf-8")
+    assert "encodeMossPrompt(req.prompt, TEXT_LEN)" in pipeline
+    assert "encodeMossPrompt(req.negativePrompt, TEXT_LEN)" in pipeline
+    assert "i != 2" not in pipeline
+    assert "posRopeEval" in pipeline and "negRopeEval" in pipeline
+    store = (VK_JAVA / "CompiledStore.java").read_text(encoding="utf-8")
+    assert "TEXT_LEN = 384;" in store
+    idx = json.loads((ASSETS / "templates" / "templates_index.json").read_text(encoding="utf-8"))
+    assert idx.get("text_len") == 384
+    for tier in idx.get("tiers") or []:
+        assert tier["s_cap"] == tier["hw_cap"] + 384
+
+
+def test_runtime_lora_bypass_and_default_accel_wiring():
+    core = (JNI / "at2i_compiler_core.cpp").read_text(encoding="utf-8")
+    hpp = (JNI / "at2i_compiler_core.hpp").read_text(encoding="utf-8")
+    jni = (JNI / "at2i_compiler_jni.cpp").read_text(encoding="utf-8")
+    assert "compile_dit_lora_bypass_from_pte" in core
+    assert "lora_down_f16" in core and "lora_up_f16" in core
+    assert "BYPASS_RANK_EXCEEDED" in core
+    assert "compile_dit_lora_bypass_from_pte" in hpp
+    assert "Java_com_at2i_node_vk_NativeCompiler_nativeCompileDitLoraBypassFromPte" in jni
+    nc = (VK_JAVA / "NativeCompiler.java").read_text(encoding="utf-8")
+    assert "nativeCompileDitLoraBypassFromPte" in nc
+    cs = (VK_JAVA / "CompiledStore.java").read_text(encoding="utf-8")
+    assert "loraBypassRank()" in cs
+    assert "hasLoraBypassTemplate(" in cs
+    assert "nativeCompileDitLoraBypassFromPte" in cs
+    ms = (ROOT / "src" / "apk" / "node" / "com" / "at2i" / "node" / "ModelStore.java").read_text(encoding="utf-8")
+    assert "DEFAULT_ACCEL_LORA = \"moss_accel_default\"" in ms
+    assert "isAccelLoraName(" in ms
+    idx = json.loads((ASSETS / "templates" / "templates_index.json").read_text(encoding="utf-8"))
+    templates = idx.get("templates") or {}
+    for tier in ("512", "768", "1024", "fhd", "2k"):
+        for quant in ("w4a8_g128", "int4_wo_g128"):
+            for cnt in (1, 8, 11):
+                key = f"moss_c{cnt}_t{tier}_{quant}_lora_r16"
+                assert key in templates, key
+                assert templates[key].get("lora_rank") == 16
+
+
+def test_apk_build_does_not_duplicate_assets_sd():
+    build_ps1 = (ROOT / "scripts" / "build-apk.ps1").read_text(encoding="utf-8")
+    assert "Join-Path $assets 'sd'" not in build_ps1
+    assert "Add-StoredLib $zip $runtimePath 'libat2isd.so'" in build_ps1
+
+
+def test_fast_dit_jni_contract():
+    java_p = ROOT / "src" / "apk" / "node" / "com" / "at2i" / "node" / "vk" / "NativeFastDit.java"
+    cpp_p = ROOT / "src" / "apk" / "node" / "jni" / "at2i_fast_dit.cpp"
+    build_ps1 = (ROOT / "scripts" / "build-apk.ps1").read_text(encoding="utf-8")
+    java_txt = java_p.read_text(encoding="utf-8")
+    cpp_txt = cpp_p.read_text(encoding="utf-8")
+    assert "->" not in java_txt
+    assert 'System.loadLibrary("at2i_fast_dit")' in java_txt
+    assert 'dlopen("libneuralnetworks.so"' in cpp_txt
+    assert "libat2i_fast_dit.so" in build_ps1

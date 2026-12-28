@@ -809,11 +809,11 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
           <div class="group">
             <span class="group-label">画质与速度</span>
             <div class="chips" id="accelChips">
-              <button class="chip" data-accel="guided" type="button">均衡（推荐）</button>
-              <button class="chip" data-accel="full" type="button">精细画质</button>
+              <button class="chip" data-accel="full" type="button">精细画质（推荐）</button>
+              <button class="chip" data-accel="guided" type="button">均衡</button>
               <button class="chip" data-accel="turbo" type="button">极速预览</button>
             </div>
-            <span class="hint" id="accelHint">兼顾画面细节与生成速度，适合日常创作。</span>
+            <span class="hint" id="accelHint">全程 CFG 引导，优先保证构图、光影与细节美学对齐。</span>
           </div>
 
           <div class="group" id="loraGroup">
@@ -1196,7 +1196,7 @@ const lbShareBtn = document.getElementById('lbShareBtn');
 const lbSaveLink = document.getElementById('lbSaveLink');
 const lbCloseBtn = document.getElementById('lbCloseBtn');
 
-let currentState = { aspect: '1:1', tier: 'hd', stepCount: 16, width: 1024, height: 1024, backend: 'htp', engine_mode: 'auto', effective_engine: 'htp', npu_available: true, accel: 'guided', lora: '', active_loras: [], lora_strength: 1.0, lora_step_s: 3.35, lora_extra_s: 54, loras: [], eta_seconds: 0, last_job: null, vk: null };
+let currentState = { aspect: '1:1', tier: 'hd', stepCount: 25, width: 1024, height: 1024, backend: 'htp', engine_mode: 'auto', effective_engine: 'htp', npu_available: true, accel: 'full', lora: '', active_loras: [], lora_strength: 1.0, lora_step_s: 3.35, lora_extra_s: 54, loras: [], eta_seconds: 0, last_job: null, vk: null };
 let activeLightboxUrl = '';
 
 const CHOICE_KEYS = ['aspect', 'tier', 'steps', 'accel', 'lora', 'lora_strength', 'custom_model', 'backend', 'engine_mode', 'effective_engine', 'active_loras', 'vk', 'lan_enabled'];
@@ -1651,6 +1651,13 @@ function ensureDownloadPolling(active) {
   }
 }
 
+function loraDisplayName(name) {
+  if (name === 'moss_accel_default') {
+    return 'MOSS \u52a0\u901f LoRA\uff08\u9ed8\u8ba4\uff09';
+  }
+  return name;
+}
+
 function renderLoras(data) {
   if (!loraChips) { return; }
   const list = Array.isArray(data.loras) ? data.loras : (Array.isArray(currentState.loras) ? currentState.loras : []);
@@ -1681,7 +1688,7 @@ function renderLoras(data) {
     btn.setAttribute('data-ok', item.ok ? '1' : '0');
     btn.setAttribute('data-reason', item.reason || '');
     btn.setAttribute('data-trigger', item.trigger || '');
-    btn.textContent = item.name + (item.ok ? '' : ' (\u4e0d\u517c\u5bb9)');
+    btn.textContent = loraDisplayName(item.name) + (item.ok ? '' : ' (\u4e0d\u517c\u5bb9)');
     if (!item.ok) {
       btn.style.opacity = '0.55';
     }
@@ -1695,7 +1702,7 @@ function renderLoras(data) {
       row.className = 'row';
       const lbl = document.createElement('span');
       lbl.className = 'hint';
-      lbl.textContent = a.name;
+      lbl.textContent = loraDisplayName(a.name);
       const slider = document.createElement('input');
       slider.type = 'range';
       slider.min = '0.1';
@@ -2093,7 +2100,7 @@ async function run() {
     steps: steps,
     tier: currentState.tier,
     aspect: currentState.aspect,
-    accel: currentState.accel || 'guided',
+    accel: currentState.accel || 'full',
     lora: typeof currentState.lora === 'string' ? currentState.lora : undefined,
     seed: Math.floor(Math.random() * 100000),
     prompt: prompt
@@ -2373,7 +2380,7 @@ window.at2iConvrotConfirm = function (info) {
 recoverSafeBtn.addEventListener('click', async function () {
   const job = currentState.last_job;
   if (job && job.prompt) { box.value = job.prompt; }
-  await postSettings({ backend: 'htp', tier: 'hd', steps: 16, accel: 'guided', lora: '' });
+  await postSettings({ backend: 'htp', tier: 'hd', steps: 25, accel: 'full', lora: '' });
   try { await fetch('/dismiss-job', { method: 'POST' }); } catch (e) { }
   recoveryCard.hidden = true;
   say('\u5df2\u5207\u56de NPU 1K \u5f15\u5bfc\u533a\u95f4\uff08\u65e0 LoRA\uff09\u5e76\u6062\u590d\u63d0\u793a\u8bcd');

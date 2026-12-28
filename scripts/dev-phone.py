@@ -154,6 +154,8 @@ def main():
     p_run.add_argument("--seed", type=int, default=42)
     p_run.add_argument("--resident", choices=["true", "false"], default="true")
     p_run.add_argument("--no-save-gallery", action="store_true")
+    p_run.add_argument("--no-lora", action="store_true")
+    p_run.add_argument("--async-poll", action="store_true")
     p_run.add_argument("--timeout", type=int, default=3600)
     p_run.add_argument("--out", default="")
 
@@ -212,10 +214,11 @@ def main():
             "cfg": args.cfg,
             "seed": args.seed,
             "keep_dit_resident": args.resident == "true",
-            "save_gallery": not args.no_save_gallery,
+            "save_gallery": (not args.no_save_gallery) or args.async_poll,
+            "use_loras": not args.no_lora,
             "trace": True,
-            "async": False,
-            "include_b64": True,
+            "async": bool(args.async_poll),
+            "include_b64": not args.async_poll,
         }
         if args.engine:
             payload["engine"] = args.engine
@@ -226,10 +229,29 @@ def main():
         run_id = resp.get("job_id") or f"run-{int(time.time())}"
         out_dir = Path(args.out) if args.out else (ROOT / "artifacts" / "experiments" / run_id)
         out_dir.mkdir(parents=True, exist_ok=True)
-        items = resp.get("data") or []
-        if items and items[0].get("b64_json"):
-            import base64
-            (out_dir / "output.png").write_bytes(base64.b64decode(items[0]["b64_json"]))
+        if args.async_poll:
+            t_dead = time.time() + args.timeout
+            while time.time() < t_dead:
+                time.sleep(5)
+                h = json.loads(http_req(base, "/health", token, timeout=30)[0].decode("utf-8"))
+                if not h.get("running", False):
+                    break
+            try:
+                gl = json.loads(http_req(base, "/gallery", token, timeout=30)[0].decode("utf-8"))
+                gitems = gl.get("items") or gl.get("images") or []
+                if gitems:
+                    fn = gitems[0].get("name") if isinstance(gitems[0], dict) else str(gitems[0])
+                    if fn:
+                        img_raw, _ = http_req(base, f"/gallery/{fn}", token, timeout=60)
+                        (out_dir / "output.png").write_bytes(img_raw)
+                        resp["filename"] = fn
+            except Exception as exc:
+                print(f"WARN: could not fetch gallery image: {exc}", file=sys.stderr)
+        else:
+            items = resp.get("data") or []
+            if items and items[0].get("b64_json"):
+                import base64
+                (out_dir / "output.png").write_bytes(base64.b64decode(items[0]["b64_json"]))
         if resp.get("job_id"):
             try:
                 tr_raw, _ = http_req(base, f"/dev/runs/{resp['job_id']}", token)

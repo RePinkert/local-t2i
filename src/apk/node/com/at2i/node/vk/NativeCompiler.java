@@ -73,6 +73,23 @@ public final class NativeCompiler {
             float[] loraStrengths,
             ProgressListener listener);
 
+    public static native String nativeCompileDitLoraBypassFromPte(
+            String basePtePath,
+            String baseAt2tGzPath,
+            String loraAt2tGzPath,
+            String outPtePath,
+            int layerBase,
+            int[] loraFds,
+            float[] loraStrengths,
+            ProgressListener listener);
+
+    public static native String nativeCompileDitW8CacheFd(
+            int srcFd,
+            String outW8Path,
+            int[] loraFds,
+            float[] loraStrengths,
+            ProgressListener listener);
+
     public static native String nativeRepackQuant(
             String srcPtePath,
             String srcAt2tGz,

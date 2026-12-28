@@ -2818,6 +2818,182 @@ bool compile_dit_lora_from_pte(
     return true;
 }
 
+bool compile_dit_lora_bypass_from_pte(
+    const std::string& base_pte_path,
+    const std::string& base_at2t_gz_path,
+    const std::string& lora_at2t_gz_path,
+    const std::string& out_pte_path,
+    int layer_base,
+    const std::vector<LoraSpec>& loras,
+    ProgressFn cb,
+    std::atomic<bool>* cancel,
+    std::string& err) {
+    TemplateBundle base_tpl;
+    TemplateBundle lora_tpl;
+    if (!load_template(base_at2t_gz_path, base_tpl, err) || !load_template(lora_at2t_gz_path, lora_tpl, err)) {
+        return false;
+    }
+    std::vector<LoadedLora> loaded_loras;
+    if (!load_lora_list(loras, loaded_loras, err)) {
+        return false;
+    }
+    std::unordered_map<std::string, SlotMeta> base_map;
+    for (const auto& s : base_tpl.slots) {
+        base_map[slot_match_id(s)] = s;
+    }
+    int in_fd = ::open(base_pte_path.c_str(), O_RDONLY);
+    if (in_fd < 0) {
+        err = "无法打开底座分片：" + base_pte_path;
+        return false;
+    }
+    std::string tmp_path = out_pte_path + ".part";
+    int out_fd = ::open(tmp_path.c_str(), O_CREAT | O_TRUNC | O_RDWR, 0644);
+    if (out_fd < 0) {
+        ::close(in_fd);
+        err = "无法创建 LoRA 旁路分片：" + tmp_path;
+        return false;
+    }
+    auto fail = [&](const std::string& msg) {
+        ::close(in_fd);
+        ::close(out_fd);
+        ::unlink(tmp_path.c_str());
+        err = msg;
+        return false;
+    };
+    if (::ftruncate(out_fd, static_cast<off_t>(lora_tpl.total_pte_size)) != 0) {
+        return fail("存储空间不足，无法生成 LoRA 旁路分片");
+    }
+    for (const auto& sp : lora_tpl.spans) {
+        if (cancel && cancel->load()) return fail("已取消 LoRA 旁路编译");
+        if (!sp.data.empty() && !pwrite_exact(out_fd, sp.data.data(), sp.data.size(), sp.offset, err)) {
+            return fail(err);
+        }
+    }
+
+    std::vector<uint8_t> copy_buf(1024 * 1024);
+    const int64_t total = static_cast<int64_t>(lora_tpl.slots.size());
+    for (int64_t i = 0; i < total; ++i) {
+        if (cancel && cancel->load()) return fail("已取消 LoRA 旁路编译");
+        const SlotMeta& ds = lora_tpl.slots[static_cast<size_t>(i)];
+        if (ds.transform == "lora_down_f16" || ds.transform == "lora_up_f16") {
+            const bool is_down = (ds.transform == "lora_down_f16");
+            int li = layer_base + ds.layer_offset;
+            std::string k = replace_layer_token(ds.src_key, li);
+            std::string suffix = is_down ? ".lora_down.weight" : ".lora_up.weight";
+            std::string target = ends_with(k, suffix) ? k.substr(0, k.size() - suffix.size()) : k;
+            std::string fused_target;
+            int qkv_slice_start = ds.slice_start;
+            int qkv_slice_len = ds.slice_len;
+            if (ends_with(target, ".proj.q") || ends_with(target, ".proj.k") || ends_with(target, ".proj.v")) {
+                fused_target = target.substr(0, target.size() - 1) + "qkv";
+            }
+            const int slot_rank = is_down ? ds.out_dim : ds.in_dim;
+            const int other_dim = is_down ? ds.in_dim : ds.out_dim;
+            const size_t expected_elems = static_cast<size_t>(slot_rank) * static_cast<size_t>(other_dim);
+            if (expected_elems * 2 != ds.size) {
+                return fail("LoRA 旁路槽位大小不匹配：" + ds.src_key);
+            }
+            std::vector<uint16_t> out_f16(expected_elems, 0);
+            int r_off = 0;
+            for (const auto& ll : loaded_loras) {
+                const LoraModuleRef* ref = nullptr;
+                int row_off = 0;
+                int row_cnt = 0;
+                auto it = ll.modules.find(target);
+                if (it != ll.modules.end() && !it->second.down_key.empty() && !it->second.up_key.empty()) {
+                    ref = &it->second;
+                } else if (!fused_target.empty()) {
+                    auto fit = ll.modules.find(fused_target);
+                    if (fit != ll.modules.end() && !fit->second.down_key.empty() && !fit->second.up_key.empty()) {
+                        ref = &fit->second;
+                        if (!is_down && qkv_slice_len > 0) {
+                            row_off = qkv_slice_start;
+                            row_cnt = qkv_slice_len;
+                        }
+                    }
+                }
+                if (ref == nullptr) continue;
+                std::vector<float> tw;
+                std::vector<int64_t> tsh;
+                const std::string& tkey = is_down ? ref->down_key : ref->up_key;
+                if (!read_tensor_f32_slice(ll.fd, ll.doc, tkey, row_off, row_cnt, tw, tsh, err)) {
+                    return fail(err);
+                }
+                if (tsh.size() != 2) {
+                    return fail("LoRA 权重必须为 2D：" + target);
+                }
+                int r = is_down ? static_cast<int>(tsh[0]) : static_cast<int>(tsh[1]);
+                int od = is_down ? static_cast<int>(tsh[1]) : static_cast<int>(tsh[0]);
+                if (r <= 0 || od != other_dim) {
+                    return fail("LoRA 维度与旁路槽位不匹配：" + target);
+                }
+                if (r_off + r > slot_rank) {
+                    return fail("BYPASS_RANK_EXCEEDED");
+                }
+                if (is_down) {
+                    for (int ri = 0; ri < r; ++ri) {
+                        const float* src_row = tw.data() + static_cast<size_t>(ri) * other_dim;
+                        uint16_t* dst_row = out_f16.data() + static_cast<size_t>(r_off + ri) * other_dim;
+                        for (int j = 0; j < other_dim; ++j) {
+                            dst_row[j] = fp32_to_fp16(src_row[j]);
+                        }
+                    }
+                } else {
+                    float alpha = static_cast<float>(r);
+                    if (!ref->alpha_key.empty()) {
+                        std::vector<float> av;
+                        std::vector<int64_t> ash;
+                        if (read_tensor_f32_slice(ll.fd, ll.doc, ref->alpha_key, 0, 0, av, ash, err) && !av.empty()) {
+                            alpha = av[0];
+                        }
+                    }
+                    const float scale = ll.strength * (alpha / static_cast<float>(r));
+                    for (int o = 0; o < other_dim; ++o) {
+                        const float* src_row = tw.data() + static_cast<size_t>(o) * r;
+                        uint16_t* dst_row = out_f16.data() + static_cast<size_t>(o) * slot_rank + r_off;
+                        for (int ri = 0; ri < r; ++ri) {
+                            dst_row[ri] = fp32_to_fp16(src_row[ri] * scale);
+                        }
+                    }
+                }
+                r_off += r;
+            }
+            if (!pwrite_exact(out_fd, out_f16.data(), ds.size, ds.offset, err)) {
+                return fail(err);
+            }
+            if (cb) cb(i + 1, total, ds.src_key);
+            continue;
+        }
+        auto it = base_map.find(slot_match_id(ds));
+        if (it == base_map.end()) {
+            return fail("底座与 LoRA 旁路模板槽位不兼容：" + ds.src_key);
+        }
+        const SlotMeta& ss = it->second;
+        uint64_t rem = ds.size;
+        uint64_t soff = ss.offset;
+        uint64_t doff = ds.offset;
+        while (rem > 0) {
+            size_t chunk = static_cast<size_t>(std::min<uint64_t>(rem, copy_buf.size()));
+            if (!pread_exact(in_fd, copy_buf.data(), chunk, soff, err)) return fail(err);
+            if (!pwrite_exact(out_fd, copy_buf.data(), chunk, doff, err)) return fail(err);
+            rem -= chunk;
+            soff += chunk;
+            doff += chunk;
+        }
+        if (cb) cb(i + 1, total, ds.src_key);
+    }
+    ::fsync(out_fd);
+    ::close(in_fd);
+    ::close(out_fd);
+    ::unlink(out_pte_path.c_str());
+    if (::rename(tmp_path.c_str(), out_pte_path.c_str()) != 0) {
+        ::unlink(tmp_path.c_str());
+        err = "无法完成 LoRA 旁路分片重命名";
+        return false;
+    }
+    return true;
+}
+
 bool repack_quant(
     const std::string& src_pte_path,
     const std::string& src_at2t_gz,
@@ -3061,6 +3237,275 @@ std::string sha256_fd(int fd, ProgressFn cb, std::atomic<bool>* cancel, std::str
         }
     }
     return ctx.final_hex();
+}
+
+bool compile_dit_w8_cache_from_fd(
+    int src_fd,
+    const std::string& out_w8_path,
+    const std::vector<LoraSpec>& loras,
+    ProgressFn cb,
+    std::atomic<bool>* cancel,
+    std::string& err) {
+    std::fesetround(FE_TONEAREST);
+    SafetensorsDoc doc;
+    if (!load_safetensors_doc(src_fd, out_w8_path, -1, doc, err)) {
+        return false;
+    }
+    std::vector<LoadedLora> loaded_loras;
+    if (!loras.empty() && !load_lora_list(loras, loaded_loras, err)) {
+        return false;
+    }
+    const uint32_t num_layers = 42;
+    const uint32_t dim = 3072;
+    const uint32_t ffn_dim = 8192;
+    const uint32_t heads = 24;
+    const uint32_t head_dim = 128;
+    const size_t raw_layer_bytes =
+        sizeof(float) * (dim + dim + head_dim + head_dim)
+        + 4 * (sizeof(float) * dim + static_cast<size_t>(dim) * dim)
+        + (sizeof(float) * (2 * ffn_dim) + static_cast<size_t>(2 * ffn_dim) * dim)
+        + (sizeof(float) * dim + static_cast<size_t>(dim) * ffn_dim);
+    const uint64_t layer_stride = ((raw_layer_bytes + 4095ULL) & ~4095ULL);
+    const uint64_t total_size = 4096ULL + static_cast<uint64_t>(num_layers) * layer_stride;
+
+    std::string tmp_path = out_w8_path + ".part";
+    int out_fd = ::open(tmp_path.c_str(), O_CREAT | O_TRUNC | O_RDWR, 0644);
+    if (out_fd < 0) {
+        err = "无法创建 W8 缓存文件：" + tmp_path;
+        return false;
+    }
+    auto fail = [&](const std::string& msg) {
+        ::close(out_fd);
+        ::unlink(tmp_path.c_str());
+        err = msg;
+        return false;
+    };
+    if (::ftruncate(out_fd, static_cast<off_t>(total_size)) != 0) {
+        return fail("无法分配 W8 缓存空间");
+    }
+
+    std::vector<uint8_t> hdr(4096, 0);
+    std::memcpy(hdr.data(), "AT2W8V01", 8);
+    uint32_t meta[6] = {num_layers, dim, ffn_dim, heads, head_dim, 0};
+    std::memcpy(hdr.data() + 8, meta, sizeof(meta));
+    std::memcpy(hdr.data() + 32, &layer_stride, sizeof(layer_stride));
+    if (!pwrite_exact(out_fd, hdr.data(), hdr.size(), 0, err)) {
+        return fail(err);
+    }
+
+    const std::string pfx = doc.prefix;
+    const bool has_fused_qkv = doc.tensors.count(pfx + "layers.0.proj.qkv.weight") > 0
+        || doc.tensors.count(pfx + "layers.0.proj.qkv._weight_qdata") > 0;
+
+    auto apply_lora_direct = [&](const std::string& target, int qs, int ql, int out_d, int in_d, std::vector<float>& w) -> bool {
+        if (loaded_loras.empty()) return true;
+        std::string fused_target;
+        if (ql > 0) {
+            fused_target = target.substr(0, target.size() - 1) + "qkv";
+        }
+        for (const auto& ll : loaded_loras) {
+            const LoraModuleRef* ref = nullptr;
+            int row_off = 0;
+            int row_cnt = 0;
+            auto it = ll.modules.find(target);
+            if (it != ll.modules.end() && !it->second.down_key.empty() && !it->second.up_key.empty()) {
+                ref = &it->second;
+            } else if (!fused_target.empty()) {
+                auto fit = ll.modules.find(fused_target);
+                if (fit != ll.modules.end() && !fit->second.down_key.empty() && !fit->second.up_key.empty()) {
+                    ref = &fit->second;
+                    row_off = qs;
+                    row_cnt = out_d;
+                }
+            }
+            if (ref == nullptr) continue;
+            std::vector<float> down_w, up_w;
+            std::vector<int64_t> down_sh, up_sh;
+            if (!read_tensor_f32_slice(ll.fd, ll.doc, ref->down_key, 0, 0, down_w, down_sh, err)) return false;
+            if (!read_tensor_f32_slice(ll.fd, ll.doc, ref->up_key, row_off, row_cnt, up_w, up_sh, err)) return false;
+            if (down_sh.size() != 2 || up_sh.size() != 2) {
+                err = "LoRA 权重必须为 2D：" + target;
+                return false;
+            }
+            int rank = static_cast<int>(down_sh[0]);
+            if (rank <= 0 || rank != static_cast<int>(up_sh[1]) || static_cast<int>(down_sh[1]) != in_d || static_cast<int>(up_sh[0]) != out_d) {
+                err = "LoRA 维度与底座不匹配：" + target;
+                return false;
+            }
+            float alpha = static_cast<float>(rank);
+            if (!ref->alpha_key.empty()) {
+                std::vector<float> av;
+                std::vector<int64_t> ash;
+                if (read_tensor_f32_slice(ll.fd, ll.doc, ref->alpha_key, 0, 0, av, ash, err) && !av.empty()) {
+                    alpha = av[0];
+                }
+            }
+            const float scale = ll.strength * (alpha / static_cast<float>(rank));
+            parallel_rows(out_d, [&](int r0, int r1) {
+                for (int o = r0; o < r1; ++o) {
+                    float* wrow = w.data() + static_cast<size_t>(o) * in_d;
+                    const float* urow = up_w.data() + static_cast<size_t>(o) * rank;
+                    for (int k = 0; k < rank; ++k) {
+                        float uk = urow[k] * scale;
+                        const float* drow = down_w.data() + static_cast<size_t>(k) * in_d;
+                        for (int i = 0; i < in_d; ++i) {
+                            wrow[i] += uk * drow[i];
+                        }
+                    }
+                }
+            });
+        }
+        return true;
+    };
+
+    auto quant_per_channel = [](const std::vector<float>& w, int out_d, int in_d, float* sc_out, int8_t* q_out) {
+        parallel_rows(out_d, [&](int r0, int r1) {
+            for (int o = r0; o < r1; ++o) {
+                const float* row = w.data() + static_cast<size_t>(o) * in_d;
+                float mx = 1e-8f;
+                for (int i = 0; i < in_d; ++i) {
+                    float a = std::fabs(row[i]);
+                    if (a > mx) mx = a;
+                }
+                float sc = mx / 127.0f;
+                sc_out[o] = sc;
+                float inv = 127.0f / mx;
+                int8_t* qrow = q_out + static_cast<size_t>(o) * in_d;
+                for (int i = 0; i < in_d; ++i) {
+                    int v = static_cast<int>(std::lrintf(row[i] * inv));
+                    if (v > 127) v = 127;
+                    if (v < -127) v = -127;
+                    qrow[i] = static_cast<int8_t>(v);
+                }
+            }
+        });
+    };
+
+    std::vector<uint8_t> layer_buf(static_cast<size_t>(layer_stride), 0);
+    for (uint32_t li = 0; li < num_layers; ++li) {
+        if (cancel && cancel->load()) {
+            return fail("已取消编译");
+        }
+        std::memset(layer_buf.data(), 0, layer_buf.size());
+        size_t pos = 0;
+        std::string lp = pfx + "layers." + std::to_string(li) + ".";
+        std::string lcanon = "layers." + std::to_string(li) + ".";
+
+        const char* norm_names[4] = {"norm1.weight", "norm2.weight", "q_norm.weight", "k_norm.weight"};
+        const uint32_t norm_lens[4] = {dim, dim, head_dim, head_dim};
+        for (int ni = 0; ni < 4; ++ni) {
+            std::vector<float> nv;
+            std::vector<int64_t> nsh;
+            if (!read_tensor_f32_slice(src_fd, doc, lp + norm_names[ni], 0, 0, nv, nsh, err)) {
+                return fail(err);
+            }
+            if (nv.size() != norm_lens[ni]) {
+                return fail("Norm 维度不匹配：" + lp + norm_names[ni]);
+            }
+            std::memcpy(layer_buf.data() + pos, nv.data(), sizeof(float) * norm_lens[ni]);
+            pos += sizeof(float) * norm_lens[ni];
+        }
+
+        const char* qkvo_names[4] = {"q", "k", "v", "o"};
+        for (int qi = 0; qi < 4; ++qi) {
+            std::vector<float> wf;
+            std::vector<int64_t> wsh;
+            int slice_s = 0;
+            int slice_l = 0;
+            std::string key;
+            if (qi < 3 && has_fused_qkv) {
+                key = lp + "proj.qkv.weight";
+                slice_s = qi * static_cast<int>(dim);
+                slice_l = static_cast<int>(dim);
+            } else {
+                key = lp + "proj." + qkvo_names[qi] + ".weight";
+            }
+            if (!load_dequant_weight(src_fd, doc, key, slice_s, slice_l, false, false, 0, wf, wsh, err)) {
+                return fail(err);
+            }
+            int lora_qs = (qi < 3) ? (qi * static_cast<int>(dim)) : 0;
+            int lora_ql = (qi < 3) ? static_cast<int>(dim) : 0;
+            if (!apply_lora_direct(lcanon + "proj." + qkvo_names[qi], lora_qs, lora_ql, static_cast<int>(dim), static_cast<int>(dim), wf)) {
+                return fail(err);
+            }
+            float* sc_ptr = reinterpret_cast<float*>(layer_buf.data() + pos);
+            pos += sizeof(float) * dim;
+            int8_t* qw_ptr = reinterpret_cast<int8_t*>(layer_buf.data() + pos);
+            pos += static_cast<size_t>(dim) * dim;
+            quant_per_channel(wf, static_cast<int>(dim), static_cast<int>(dim), sc_ptr, qw_ptr);
+        }
+
+        {
+            std::vector<float> wf;
+            std::vector<int64_t> wsh;
+            if (!load_dequant_weight(src_fd, doc, lp + "proj.ffn_up_gate.weight", 0, 0, false, false, 0, wf, wsh, err)) {
+                return fail(err);
+            }
+            if (!apply_lora_direct(lcanon + "proj.ffn_up_gate", 0, 0, static_cast<int>(2 * ffn_dim), static_cast<int>(dim), wf)) {
+                return fail(err);
+            }
+            float* sc_ptr = reinterpret_cast<float*>(layer_buf.data() + pos);
+            pos += sizeof(float) * (2 * ffn_dim);
+            int8_t* qw_ptr = reinterpret_cast<int8_t*>(layer_buf.data() + pos);
+            pos += static_cast<size_t>(2 * ffn_dim) * dim;
+            quant_per_channel(wf, static_cast<int>(2 * ffn_dim), static_cast<int>(dim), sc_ptr, qw_ptr);
+        }
+
+        {
+            std::vector<float> wf;
+            std::vector<int64_t> wsh;
+            if (!load_dequant_weight(src_fd, doc, lp + "proj.ffn_down.weight", 0, 0, false, false, 0, wf, wsh, err)) {
+                return fail(err);
+            }
+            if (!apply_lora_direct(lcanon + "proj.ffn_down", 0, 0, static_cast<int>(dim), static_cast<int>(ffn_dim), wf)) {
+                return fail(err);
+            }
+            float* sc_ptr = reinterpret_cast<float*>(layer_buf.data() + pos);
+            pos += sizeof(float) * dim;
+            int8_t* qw0 = reinterpret_cast<int8_t*>(layer_buf.data() + pos);
+            pos += static_cast<size_t>(dim) * (ffn_dim / 2);
+            int8_t* qw1 = reinterpret_cast<int8_t*>(layer_buf.data() + pos);
+            pos += static_cast<size_t>(dim) * (ffn_dim / 2);
+            const uint32_t half_k = ffn_dim / 2;
+            parallel_rows(static_cast<int>(dim), [&](int r0, int r1) {
+                for (int o = r0; o < r1; ++o) {
+                    const float* row = wf.data() + static_cast<size_t>(o) * ffn_dim;
+                    float mx = 1e-8f;
+                    for (uint32_t i = 0; i < ffn_dim; ++i) {
+                        float a = std::fabs(row[i]);
+                        if (a > mx) mx = a;
+                    }
+                    sc_ptr[o] = mx / 127.0f;
+                    float inv = 127.0f / mx;
+                    int8_t* d0 = qw0 + static_cast<size_t>(o) * half_k;
+                    int8_t* d1 = qw1 + static_cast<size_t>(o) * half_k;
+                    for (uint32_t i = 0; i < half_k; ++i) {
+                        int v0 = static_cast<int>(std::lrintf(row[i] * inv));
+                        int v1 = static_cast<int>(std::lrintf(row[i + half_k] * inv));
+                        d0[i] = static_cast<int8_t>(v0 > 127 ? 127 : (v0 < -127 ? -127 : v0));
+                        d1[i] = static_cast<int8_t>(v1 > 127 ? 127 : (v1 < -127 ? -127 : v1));
+                    }
+                }
+            });
+        }
+
+        uint64_t off = 4096ULL + static_cast<uint64_t>(li) * layer_stride;
+        if (!pwrite_exact(out_fd, layer_buf.data(), layer_buf.size(), off, err)) {
+            return fail(err);
+        }
+        if (cb) {
+            cb(static_cast<int64_t>(li + 1), static_cast<int64_t>(num_layers), "W8 层 " + std::to_string(li + 1) + "/42");
+        }
+    }
+
+    ::fsync(out_fd);
+    ::close(out_fd);
+    if (::rename(tmp_path.c_str(), out_w8_path.c_str()) != 0) {
+        ::unlink(tmp_path.c_str());
+        err = "重命名 W8 缓存失败";
+        return false;
+    }
+    return true;
 }
 
 }

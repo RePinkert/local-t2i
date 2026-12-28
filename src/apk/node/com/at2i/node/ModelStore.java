@@ -240,13 +240,13 @@ public class ModelStore {
     }
 
     public String accel() {
-        String value = getPreferences().getString("accel", "guided");
+        String value = getPreferences().getString("accel", "full");
         for (int i = 0; i < ACCELS.length; i++) {
             if (ACCELS[i].equals(value)) {
                 return value;
             }
         }
-        return "guided";
+        return "full";
     }
 
     public void setAccel(String value) {
@@ -317,6 +317,8 @@ public class ModelStore {
         getPreferences().edit().putBoolean("lan_enabled", enabled).apply();
     }
 
+    public static final String DEFAULT_ACCEL_LORA = "moss_accel_default";
+
     public java.util.List<String> activeLoras() {
         java.util.List<String> out = new java.util.ArrayList<String>();
         String raw = getPreferences().getString("active_loras_csv", "");
@@ -339,7 +341,31 @@ public class ModelStore {
                 out.add(legacy);
             }
         }
+        if (out.isEmpty() && !getPreferences().getBoolean("lora_user_configured", false)) {
+            File def = loraFile(DEFAULT_ACCEL_LORA);
+            if (def != null && def.isFile()) {
+                out.add(DEFAULT_ACCEL_LORA);
+            }
+        }
         return out;
+    }
+
+    public static boolean isAccelLoraName(String name) {
+        if (name == null) {
+            return false;
+        }
+        String low = stripSafetensors(name.trim()).toLowerCase(java.util.Locale.US);
+        return DEFAULT_ACCEL_LORA.equals(low) || low.contains("accel") || low.contains("turbo") || low.contains("dmd");
+    }
+
+    public boolean hasAccelLoraActive() {
+        java.util.List<String> cur = activeLoras();
+        for (int i = 0; i < cur.size(); i++) {
+            if (isAccelLoraName(cur.get(i))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public void setActiveLoras(java.util.List<String> names) {
@@ -366,6 +392,7 @@ public class ModelStore {
         getPreferences().edit()
                 .putString("active_loras_csv", sb.toString())
                 .putString("lora", first)
+                .putBoolean("lora_user_configured", true)
                 .apply();
     }
 
@@ -439,13 +466,19 @@ public class ModelStore {
 
     public void setLora(String name) {
         if (name == null || name.trim().isEmpty()) {
-            getPreferences().edit().putString("lora", "").apply();
+            getPreferences().edit()
+                    .putString("lora", "")
+                    .putBoolean("lora_user_configured", true)
+                    .apply();
             return;
         }
         String clean = stripSafetensors(name.trim());
         File file = loraFile(clean);
         if (file != null && file.isFile()) {
-            getPreferences().edit().putString("lora", clean).apply();
+            getPreferences().edit()
+                    .putString("lora", clean)
+                    .putBoolean("lora_user_configured", true)
+                    .apply();
         }
     }
 
@@ -895,16 +928,11 @@ public class ModelStore {
             return;
         }
         File target = new File(root(), "sd");
-        InputStream input = context.getAssets().open("sd");
-        OutputStream output = new FileOutputStream(target);
-        byte[] buffer = new byte[65536];
-        int read;
-        while ((read = input.read(buffer)) > 0) {
-            output.write(buffer, 0, read);
+        if (target.isFile()) {
+            makeBinaryRunnable();
+            return;
         }
-        output.close();
-        input.close();
-        makeBinaryRunnable();
+        throw new IllegalStateException("the runtime libat2isd.so is not installed");
     }
 
     public void download(String url, File target, String sha256, Progress progress) throws Exception {

@@ -8,6 +8,7 @@ import android.util.Base64;
 import android.util.Log;
 
 import com.at2i.node.vk.CompiledStore;
+import com.at2i.node.vk.NativeFastDit;
 import com.at2i.node.vk.NativeCompiler;
 import com.at2i.node.vk.VkPipeline;
 
@@ -52,6 +53,8 @@ public class NodeServer {
     private final AtomicBoolean vkGenerating = new AtomicBoolean(false);
     private final AtomicBoolean vkCancelFlag = new AtomicBoolean(false);
     private final AtomicBoolean vkCompileCancel = new AtomicBoolean(false);
+    private final AtomicBoolean w8WorkerRunning = new AtomicBoolean(false);
+    private volatile boolean w8CacheDirty = false;
     private volatile String vkMode = "idle";
     private volatile String vkPhase = "idle";
     private volatile int vkPercent = 0;
@@ -124,6 +127,7 @@ public class NodeServer {
             startDiscovery();
         }
         Log.i(TAG, "node server on " + (bindAll ? "0.0.0.0:" : "127.0.0.1:") + port);
+        scheduleW8CompileIfNeeded();
     }
 
     private void writeDevSessionFile() {
@@ -387,11 +391,110 @@ public class NodeServer {
         }
     }
 
+    private List<CompiledStore.LoraItem> activeLoraItemsForCache() {
+        List<CompiledStore.LoraItem> items = new ArrayList<CompiledStore.LoraItem>();
+        List<String> enabled = store.activeLoras();
+        for (int i = 0; i < enabled.size(); i++) {
+            String nm = enabled.get(i);
+            File lf = store.loraFile(nm);
+            if (lf != null && lf.isFile()) {
+                items.add(new CompiledStore.LoraItem(lf, nm, (float) store.loraStrength(nm)));
+            }
+        }
+        return items;
+    }
+
+    private void scheduleW8CompileIfNeeded() {
+        w8CacheDirty = true;
+        if (!w8WorkerRunning.compareAndSet(false, true)) {
+            return;
+        }
+        Thread worker = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    while (w8CacheDirty) {
+                        w8CacheDirty = false;
+                        if (!NativeFastDit.isAvailable()) {
+                            break;
+                        }
+                        String ckpt = vkStore.activeCheckpointId();
+                        if (ckpt == null || ckpt.isEmpty()) {
+                            continue;
+                        }
+                        if (vkStore.rawDitFile(ckpt) == null) {
+                            continue;
+                        }
+                        final List<CompiledStore.LoraItem> loras = activeLoraItemsForCache();
+                        if (vkStore.isDitW8CacheCurrent(ckpt, loras)) {
+                            continue;
+                        }
+                        if (!vkJobActive.compareAndSet(false, true)) {
+                            w8CacheDirty = true;
+                            Thread.sleep(500L);
+                            continue;
+                        }
+                        PowerManager.WakeLock wl = acquireWakeLock("at2i:w8lora", 40L * 60L * 1000L);
+                        try {
+                            vkCompileCancel.set(false);
+                            vkLastError = "";
+                            vkMode = "lora_w8";
+                            vkPhase = "lora_merge";
+                            vkPercent = 0;
+                            vkDetail = "正在后台合并 LoRA 并构建 NPU W8 缓存";
+                            vkEtaSec = 0L;
+                            vkStore.ensureDitW8Cache(ckpt, loras, new CompiledStore.ProgressCb() {
+                                @Override
+                                public void onProgress(String m, String ph, int pct, String dt, long eta) {
+                                    vkMode = m;
+                                    vkPhase = ph;
+                                    vkPercent = pct;
+                                    vkDetail = dt;
+                                    vkEtaSec = eta;
+                                }
+                            }, vkCompileCancel);
+                            vkMode = "idle";
+                            vkPhase = "done";
+                            vkPercent = 100;
+                            vkDetail = "NPU W8 加速缓存就绪";
+                        } catch (InterruptedException ie) {
+                            vkLastError = "已取消加速缓存构建";
+                            vkMode = "idle";
+                            vkPhase = "cancelled";
+                            vkDetail = vkLastError;
+                            w8CacheDirty = false;
+                        } catch (Throwable ex) {
+                            vkLastError = String.valueOf(ex.getMessage());
+                            vkMode = "idle";
+                            vkPhase = "error";
+                            vkDetail = "加速缓存构建失败：" + vkLastError;
+                            w8CacheDirty = false;
+                            Log.e(TAG, "proactive w8 cache build failed", ex);
+                        } finally {
+                            releaseWakeLock(wl);
+                            vkJobActive.set(false);
+                        }
+                    }
+                } catch (Throwable ex) {
+                    Log.e(TAG, "proactive w8 worker failed", ex);
+                } finally {
+                    w8WorkerRunning.set(false);
+                    if (w8CacheDirty) {
+                        scheduleW8CompileIfNeeded();
+                    }
+                }
+            }
+        });
+        worker.setDaemon(true);
+        worker.start();
+    }
+
     private TinyHttp.Answer toggleLora(TinyHttp.Request incoming) {
         String text = new String(incoming.body, StandardCharsets.UTF_8);
         String name = ModelStore.stripSafetensors(field(text, "name").trim());
         boolean enabled = !text.contains("\"enabled\":false") && !text.contains("\"enabled\": false");
         store.toggleLora(name, enabled);
+        scheduleW8CompileIfNeeded();
         return TinyHttp.Answer.json(settingsJson());
     }
 
@@ -401,6 +504,7 @@ public class NodeServer {
         double strength = decimal(text, "strength", -1.0);
         if (!name.isEmpty() && strength > 0.0) {
             store.setLoraStrength(name, strength);
+            scheduleW8CompileIfNeeded();
         }
         return TinyHttp.Answer.json(settingsJson());
     }
@@ -711,6 +815,7 @@ public class NodeServer {
         store.removeLoraTrigger(name);
         store.removeLoraStrength(name);
         file.delete();
+        scheduleW8CompileIfNeeded();
         return TinyHttp.Answer.json(settingsJson());
     }
 
@@ -764,6 +869,7 @@ public class NodeServer {
             return err;
         }
         store.setCustomModel(ModelStore.stripGguf(fileName));
+        scheduleW8CompileIfNeeded();
         return TinyHttp.Answer.json(settingsJson());
     }
 
@@ -803,6 +909,7 @@ public class NodeServer {
             store.setCustomModel("");
         }
         file.delete();
+        scheduleW8CompileIfNeeded();
         return TinyHttp.Answer.json(settingsJson());
     }
 
@@ -893,6 +1000,7 @@ public class NodeServer {
             }
         } catch (Exception ignored) {
         }
+        scheduleW8CompileIfNeeded();
         return TinyHttp.Answer.json(settingsJson());
     }
 
@@ -1462,9 +1570,30 @@ public class NodeServer {
             int[] dims = computeVkTierDims(aspect, job.tier);
             job.width = body.optInt("width", dims[0]);
             job.height = body.optInt("height", dims[1]);
-            job.steps = body.optInt("steps", snap.optInt("steps", 12));
-            job.accel = body.optString("accel", store.accel());
-            job.cfg = (float) body.optDouble("cfg", 3.0);
+            final boolean useLoras = body.optBoolean("use_loras", true);
+            boolean hasAccelLora = false;
+            if (useLoras) {
+                List<String> enabledLoras = store.activeLoras();
+                for (int i = 0; i < enabledLoras.size(); i++) {
+                    String nm = enabledLoras.get(i);
+                    File lf = store.loraFile(nm);
+                    if (lf != null && lf.isFile()) {
+                        float st = (float) store.loraStrength(nm);
+                        job.loras.add(new CompiledStore.LoraItem(lf, nm, st));
+                        if (ModelStore.isAccelLoraName(nm)) {
+                            hasAccelLora = true;
+                        }
+                        String trig = store.loraTrigger(nm);
+                        if (!trig.isEmpty() && !job.prompt.toLowerCase(Locale.US).contains(trig.toLowerCase(Locale.US))) {
+                            job.prompt = trig + ", " + job.prompt;
+                        }
+                    }
+                }
+            }
+            int defaultSteps = hasAccelLora ? 8 : snap.optInt("steps", 25);
+            job.steps = body.has("steps") ? body.optInt("steps", defaultSteps) : defaultSteps;
+            job.accel = body.has("accel") ? body.optString("accel", store.accel()) : (hasAccelLora ? "turbo" : store.accel());
+            job.cfg = body.has("cfg") ? (float) body.optDouble("cfg", 3.0) : (hasAccelLora ? 1.0f : 3.0f);
             long reqSeed = body.optLong("seed", snap.optLong("seed", -1L));
             job.seed = reqSeed >= 0 ? reqSeed : Math.abs(new SecureRandom().nextLong() % 1000000000L);
             job.quant = reqQuant;
@@ -1474,20 +1603,6 @@ public class NodeServer {
             final boolean saveGallery = body.optBoolean("save_gallery", true);
             final boolean async = body.optBoolean("async", false);
             final boolean wantB64 = body.optBoolean("include_b64", false) || text.contains("\"b64_json\"");
-
-            List<String> enabledLoras = store.activeLoras();
-            for (int i = 0; i < enabledLoras.size(); i++) {
-                String nm = enabledLoras.get(i);
-                File lf = store.loraFile(nm);
-                if (lf != null && lf.isFile()) {
-                    float st = (float) store.loraStrength(nm);
-                    job.loras.add(new CompiledStore.LoraItem(lf, nm, st));
-                    String trig = store.loraTrigger(nm);
-                    if (!trig.isEmpty() && !job.prompt.toLowerCase(Locale.US).contains(trig.toLowerCase(Locale.US))) {
-                        job.prompt = trig + ", " + job.prompt;
-                    }
-                }
-            }
 
             vkLastJobId = job.jobId;
             vkMode = "generate";
@@ -1571,7 +1686,7 @@ public class NodeServer {
     }
 
     private VkPipeline.Result runVkJob(VkPipeline.Request job, String aspect, boolean saveGallery) {
-        PowerManager.WakeLock wakeLock = acquireWakeLock("at2i:vkgen", 20L * 60L * 1000L);
+        PowerManager.WakeLock wakeLock = acquireWakeLock("at2i:vkgen", 120L * 60L * 1000L);
         try {
             final StringBuilder logAcc = new StringBuilder();
             VkPipeline.Result res = vkPipeline.generate(job, vkCancelFlag, new VkPipeline.Listener() {

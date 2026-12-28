@@ -364,7 +364,34 @@ public final class ByteLevelBpe {
     }
 
     public static String formatMossPrompt(String prompt) {
-        return "<|im_start|>user\n" + prompt.trim() + "<|im_end|>\n<|im_start|>assistant\n<think>\n";
+        return "<|im_start|>user\n" + (prompt == null ? "" : prompt.trim()) + "<|im_end|>\n<|im_start|>assistant\n<think>\n";
+    }
+
+    public int[] encodeMossPrompt(String prompt, int maxTokens) {
+        int[] prefix = encode("<|im_start|>user\n");
+        int[] suffix = encode("<|im_end|>\n<|im_start|>assistant\n<think>\n");
+        int[] body = encode(prompt == null ? "" : prompt.trim());
+        int total = prefix.length + body.length + suffix.length;
+        int bodyKeep = body.length;
+        if (maxTokens > 0 && total > maxTokens) {
+            bodyKeep = Math.max(0, maxTokens - prefix.length - suffix.length);
+        }
+        int outLen = prefix.length + bodyKeep + suffix.length;
+        if (maxTokens > 0 && outLen > maxTokens) {
+            outLen = maxTokens;
+        }
+        int[] out = new int[outLen];
+        int p = 0;
+        for (int i = 0; i < prefix.length && p < outLen; i++) {
+            out[p++] = prefix[i];
+        }
+        for (int i = 0; i < bodyKeep && p < outLen; i++) {
+            out[p++] = body[i];
+        }
+        for (int i = 0; i < suffix.length && p < outLen; i++) {
+            out[p++] = suffix[i];
+        }
+        return out;
     }
 
     private static final class JsonStream {

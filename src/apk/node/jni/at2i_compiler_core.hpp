@@ -54,6 +54,25 @@ bool compile_dit_lora_from_pte(
     std::atomic<bool>* cancel,
     std::string& err);
 
+bool compile_dit_lora_bypass_from_pte(
+    const std::string& base_pte_path,
+    const std::string& base_at2t_gz_path,
+    const std::string& lora_at2t_gz_path,
+    const std::string& out_pte_path,
+    int layer_base,
+    const std::vector<LoraSpec>& loras,
+    ProgressFn cb,
+    std::atomic<bool>* cancel,
+    std::string& err);
+
+bool compile_dit_w8_cache_from_fd(
+    int src_fd,
+    const std::string& out_w8_path,
+    const std::vector<LoraSpec>& loras,
+    ProgressFn cb,
+    std::atomic<bool>* cancel,
+    std::string& err);
+
 bool repack_quant(
     const std::string& src_pte_path,
     const std::string& src_at2t_gz,

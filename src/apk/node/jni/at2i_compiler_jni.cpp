@@ -251,6 +251,88 @@ Java_com_at2i_node_vk_NativeCompiler_nativeCompileDitLoraFromPte(
 }
 
 JNIEXPORT jstring JNICALL
+Java_com_at2i_node_vk_NativeCompiler_nativeCompileDitLoraBypassFromPte(
+    JNIEnv* env,
+    jclass,
+    jstring basePtePath,
+    jstring baseAt2tGzPath,
+    jstring loraAt2tGzPath,
+    jstring outPtePath,
+    jint layerBase,
+    jintArray loraFds,
+    jfloatArray loraStrengths,
+    jobject listener) {
+    std::vector<at2i::LoraSpec> loras;
+    if (loraFds != nullptr && loraStrengths != nullptr) {
+        jsize nf = env->GetArrayLength(loraFds);
+        jsize ns = env->GetArrayLength(loraStrengths);
+        jsize n = nf < ns ? nf : ns;
+        if (n > 0) {
+            jint* fds = env->GetIntArrayElements(loraFds, nullptr);
+            jfloat* strs = env->GetFloatArrayElements(loraStrengths, nullptr);
+            for (jsize i = 0; i < n; ++i) {
+                at2i::LoraSpec sp;
+                sp.fd = static_cast<int>(fds[i]);
+                sp.strength = static_cast<float>(strs[i]);
+                loras.push_back(sp);
+            }
+            env->ReleaseIntArrayElements(loraFds, fds, JNI_ABORT);
+            env->ReleaseFloatArrayElements(loraStrengths, strs, JNI_ABORT);
+        }
+    }
+    std::string err;
+    bool ok = at2i::compile_dit_lora_bypass_from_pte(
+        jstr_to_utf8(env, basePtePath),
+        jstr_to_utf8(env, baseAt2tGzPath),
+        jstr_to_utf8(env, loraAt2tGzPath),
+        jstr_to_utf8(env, outPtePath),
+        static_cast<int>(layerBase),
+        loras,
+        make_cb(env, listener),
+        &g_cancel,
+        err);
+    return env->NewStringUTF(ok ? "" : (err.empty() ? "lora bypass compile failed" : err.c_str()));
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_at2i_node_vk_NativeCompiler_nativeCompileDitW8CacheFd(
+    JNIEnv* env,
+    jclass,
+    jint srcFd,
+    jstring outW8Path,
+    jintArray loraFds,
+    jfloatArray loraStrengths,
+    jobject listener) {
+    std::vector<at2i::LoraSpec> loras;
+    if (loraFds != nullptr && loraStrengths != nullptr) {
+        jsize nf = env->GetArrayLength(loraFds);
+        jsize ns = env->GetArrayLength(loraStrengths);
+        jsize n = nf < ns ? nf : ns;
+        if (n > 0) {
+            jint* fds = env->GetIntArrayElements(loraFds, nullptr);
+            jfloat* strs = env->GetFloatArrayElements(loraStrengths, nullptr);
+            for (jsize i = 0; i < n; ++i) {
+                at2i::LoraSpec sp;
+                sp.fd = static_cast<int>(fds[i]);
+                sp.strength = static_cast<float>(strs[i]);
+                loras.push_back(sp);
+            }
+            env->ReleaseIntArrayElements(loraFds, fds, JNI_ABORT);
+            env->ReleaseFloatArrayElements(loraStrengths, strs, JNI_ABORT);
+        }
+    }
+    std::string err;
+    bool ok = at2i::compile_dit_w8_cache_from_fd(
+        static_cast<int>(srcFd),
+        jstr_to_utf8(env, outW8Path),
+        loras,
+        make_cb(env, listener),
+        &g_cancel,
+        err);
+    return env->NewStringUTF(ok ? "" : (err.empty() ? "w8 cache compile failed" : err.c_str()));
+}
+
+JNIEXPORT jstring JNICALL
 Java_com_at2i_node_vk_NativeCompiler_nativeRepackQuant(
     JNIEnv* env,
     jclass,

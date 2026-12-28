@@ -71,6 +71,10 @@ public final class MossScheduler {
     }
 
     public static float[] buildMossRope(int height, int width, int textLen, int headDim, double base) {
+        return buildMossRope(height, width, textLen, textLen, headDim, base);
+    }
+
+    public static float[] buildMossRope(int height, int width, int textLen, int validTextLen, int headDim, double base) {
         int numBands = headDim / 8;
         float[] bands = new float[numBands];
         for (int i = 0; i < numBands; i++) {
@@ -82,10 +86,11 @@ public final class MossScheduler {
         float[] out = new float[totalSeq * headDim];
         float hMid = (height - 1) / 2.0f;
         float wMid = (width - 1) / 2.0f;
+        float imgF = (float) Math.max(0, Math.min(validTextLen, textLen));
         int idx = 0;
         for (int h = 0; h < height; h++) {
             for (int w = 0; w < width; w++) {
-                float[] pos = new float[]{0.0f, (float) textLen, h - hMid, w - wMid};
+                float[] pos = new float[]{0.0f, imgF, h - hMid, w - wMid};
                 writeRopeRow(out, idx * headDim, pos, bands, half);
                 idx++;
             }

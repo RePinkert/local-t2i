@@ -72,8 +72,7 @@ if (-not (Test-Path $runtimePath)) {
 if (-not (Test-Path $runtimePath)) {
     throw 'the android runtime is missing, run scripts\build-android-runtime.ps1 first'
 }
-Copy-Item $runtimePath (Join-Path $assets 'sd') -Force
-Write-Output "the runtime in the apk: $([math]::Round((Get-Item (Join-Path $assets 'sd')).Length/1MB,1)) MB"
+Write-Output "the runtime for libat2isd.so: $([math]::Round((Get-Item $runtimePath).Length/1MB,1)) MB"
 
 & $aapt2 compile --dir (Join-Path $source 'res') -o (Join-Path $build 'res.zip')
 if ($LASTEXITCODE -ne 0) { throw 'aapt2 compile failed' }
@@ -110,6 +109,11 @@ $compilerSo = Join-Path $soDir 'libat2i_compiler.so'
 & $clangxx -O3 -std=c++17 -shared -fPIC "-Wl,-z,max-page-size=16384" (Join-Path $source 'jni\at2i_compiler_core.cpp') (Join-Path $source 'jni\at2i_compiler_jni.cpp') -lz -llog -o $compilerSo
 if ($LASTEXITCODE -ne 0) { throw 'libat2i_compiler.so build failed' }
 Write-Output "built libat2i_compiler.so ($([math]::Round((Get-Item $compilerSo).Length/1KB,1)) KB)"
+
+$fastDitSo = Join-Path $soDir 'libat2i_fast_dit.so'
+& $clangxx -O3 -std=c++17 "-march=armv8.2-a+fp16" -shared -fPIC "-Wl,-z,max-page-size=16384" (Join-Path $source 'jni\at2i_fast_dit.cpp') (Join-Path $source 'jni\at2i_fast_dit_jni.cpp') -ldl -llog -o $fastDitSo
+if ($LASTEXITCODE -ne 0) { throw 'libat2i_fast_dit.so build failed' }
+Write-Output "built libat2i_fast_dit.so ($([math]::Round((Get-Item $fastDitSo).Length/1KB,1)) KB)"
 
 $sources = Get-ChildItem (Join-Path $source 'com') -Recurse -Filter '*.java' | ForEach-Object { $_.FullName }
 $cp = ($androidJar, $etJar, $fbjniJar, $kotlinJar, $nlJar) -join ';'
