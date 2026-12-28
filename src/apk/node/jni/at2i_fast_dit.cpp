@@ -823,7 +823,7 @@ struct FastDitCtx {
 
     static constexpr int kThreads = 8;
     static constexpr int kNpuAttnThreads = 4;
-    static constexpr int kCpuAttnThreads = 6;
+    static constexpr int kCpuAttnThreads = 4;
     static constexpr int kLinThreads = 4;
     uint32_t cur_m_img = 0;
     uint32_t cur_mq = 0;
