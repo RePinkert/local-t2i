@@ -1,7 +1,7 @@
 # `local-t2i` 交接文档（2026-12-28，DSH 接手轮）
 
 > 状态：**FHD 画质已验证；≤300 s 未达成**。3 条 prompt 的 FHD 验收 `total_ms` 为 441–518 s，画质均合格。本轮因 K/V 池化实验画质回退触发用户设定的停止规则，已停在可回退状态。
-> 本地 commit：`b32387e`（Phase 1 画质修复）、`8f2ab58`（Step 2.1 线程池 + 8 slot attention）。未 tag、未 push。
+> 本地 commit：`b32387e`（Phase 1 画质修复）、`8f2ab58`（Step 2.1 线程池 + 8 slot attention）、`188b1ce`（本文件）、`8f2ece7` 与回退 `53066e7`（softmax 线程数实验）。未 tag、未 push。
 > 手机安装的 APK = `8f2ab58` 构建，出图与 Phase 1 逐像素一致。
 
 ## 1. 目标与约束（沿用上一轮，用户已确认）
@@ -44,7 +44,7 @@ FHD 每 pass：76.2 / 83.9 / 81.0 / 81.7 / 84.4 s；linear 22.5–23.9 s；atten
 
 - Phase 1 锁步：4 个 worker 同步做 QKT → softmax → PV，NPU 满速约 25 s、CPU softmax 约 23 s，墙钟约 49 s；后两个 pass 因发热降频到 63–74 s。
 - Step 2.1 解耦后：NPU 持续满载，但每次调用时间涨到约 1.75 倍（QKT 线程累计 48.5 s → 81.8–96.4 s），墙钟 46–54 s，没有变快；只是消除了后两个 pass 的降频。
-- 结论：CPU 满载时 NPU 拿不到满功耗/带宽，**继续重叠没有收益**。要再快只能减少 NPU 计算量，或改成「NPU 突发（CPU 空闲）→ 8 线程 softmax（NPU 空闲）」的分相调度并把 softmax 提速。
+- 结论：CPU 满载时 NPU 拿不到满功耗/带宽，**继续重叠没有收益**；FHD 下 attention 是 NPU 瓶颈，softmax 线程 6 → 4 也没有收益（494.9 s 对 485.6 s）。分相调度只是把 softmax 时间（8 线程约 16 s/pass）加到 NPU 满速时间（约 25 s）上，attention 约 40 s，与现在 42–48 s 接近。**零画质损失的现实下限约 330–350 s**；≤300 s 需要减 NPU 计算量（已被否决）或换计算路径。
 - 预算：attention NPU 满速约 25–28 s/pass、linear 约 23 s、elem 约 4 s，理想 pass 52–55 s；5 pass 约 260–275 s，加 TE 24 s、VAE 28–33 s 后约 312–330 s。要 ≤300 s 必须再减一个 pass 或减 attention 计算量。
 - 三 prompt 的 NPU 单次调用时间相差约 25%（Prompt #3 的 QKT 线程累计 68–80 s，Prompt #1/#2 为 91–104 s），形状完全相同；同期 softmax 线程累计 Prompt #3 反而最长（130–135 s）。推测 softmax 线程落在大核时挤占了 NPU 的功耗预算，下一轮先测把 softmax 线程绑到小核的效果（零画质损失）。
 
@@ -55,17 +55,19 @@ FHD 每 pass：76.2 / 83.9 / 81.0 / 81.7 / 84.4 s；linear 22.5–23.9 s；atten
 | 5-of-8 基线 | 203,298 | 对照 |
 | 4-of-8（复用 si=1,3,5,7） | 172,624 | 快 15%；与基线 MAE 14.07 / PSNR 19.35 dB，**用户判定为显著画质劣化，已否决** |
 | 4-of-8 + K/V 2× 池化 | 150,347 | attention 11.4 → 6.7 s/pass，但**面部糊化，判为显著美学损失，已回退** |
+| softmax 线程 6 → 4 | 191,871 | 640 快 5.6%、出图逐像素一致；FHD 494,861 ms 对 485,588 ms 无收益，已回退（`8f2ece7` / `53066e7`） |
 
 - 4-of-8 只需改 `VkPipeline.java` 一行（`(si == 1 || si == 3 || si == 5 || si == 7)`）；FHD 外推约 404 s。用户判定其 640 出图为显著画质劣化，不得作为提速手段。
 - 池化代码已从工作树移除。思路是 K/V 相邻图像 token 两两平均（键数 `hw/2 + text`），`n_tiles` / `kt` 按池化后长度重算。
+- softmax 线程数实验：`kCpuAttnThreads` 6 → 4（commit `8f2ece7`），FHD 复测无收益后由 `53066e7` 回退。证据：`artifacts\experiments\dsh_c_640_s8`、`dsh_c_fhd_p2`。
 - 证据：`artifacts\experiments\dsh_*`。
 
 ## 5. 下一轮建议（按优先级）
 
-1. 把 6 个 softmax 线程绑到小核（`sched_setaffinity`），看 NPU 单次调用时间是否回到满速（QKT 线程累计约 50 s）。若成立，attention 可从 55–60 s 降到 30 s 左右，零画质损失。
-2. 分相 attention + softmax 提速：4 个 NPU 线程成批做 QKT/PV；softmax 按行分给独立线程池的 8 个线程；softmax 改 FP16 NEON exp 并合并三遍遍历。
-3. TE 两个 chunk 并行（预计 −10 s）；VAE worker 3–4（预计 −5–10 s）。
-4. 1–3 全部落地后估算：5 × (23 + 30 + 4) + 14 + 20 ≈ 321 s；即使 attention 压到 NPU 下界 25 s 也只有约 294 s。步缓存保持 5-of-8，4-of-8 已被用户否决。
+1. softmax 提速是唯一零损的 attention 杠杆：改 FP16 NEON exp、合并三遍遍历，目标线程累计 125 s → 60 s 以内；线程数保持 6。
+2. TE 两个 chunk 并行（预计 −10 s）；VAE worker 3–4（预计 −5–10 s）。
+3. 1–2 落地后估算：5 × (23 + 35 + 4) + 14 + 20 ≈ 324 s。步缓存保持 5-of-8，4-of-8 已被用户否决。
+4. 若必须 ≤300 s，只能换计算路径（例如把部分 attention 卸载到 Vulkan compute），或重新讨论画质边界。
 5. 仍未实测：LoRA 主动自编译（`scheduleW8CompileIfNeeded`）、LoRA OFF 与 384 回归。
 
 ## 6. 设备与环境
