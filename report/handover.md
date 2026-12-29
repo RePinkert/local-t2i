@@ -165,3 +165,18 @@ FHD 每 pass：76.2 / 83.9 / 81.0 / 81.7 / 84.4 s；linear 22.5–23.9 s；atten
 - 画质明显退化：相对 5-of-8 的 MAE 16.01、PSNR 18.65 dB；目检面部与发丝整体糊化、眼部结构丢失，严重于此前 4-of-8 的退化。该分支按“可见退化立即停止”规则终止，未进入 FHD，源码已回退。
 - 证据：`artifacts\experiments\dsh_v_attnreuse16_640_p2`。
 - 至此，4-of-8 缓存、末段 attention 复用、GPU/sd.cpp、包内 ExecuTorch Vulkan、以及全部零退化线程/分块/亲和调度都已给出实测边界。当前约束下最佳仍是 FHD Prompt #2 440,755 ms，距 300 秒差约 140.8 秒；任何进一步达标都需要新后端实现或放宽画质/步数约束。
+
+### 8.8 ORT NeuroPilot EP 设备端验证（2026-12-29）
+
+- 目标：不依赖 Linux 主机，验证 ONNX Runtime 的 MediaTek NeuroPilot 插件 EP 能否作为 MOSS 的替代子图后端。使用官方 `onnxruntime-ep-neuropilot v0.4.0` Android arm64 发布件和 `onnxruntime-android 1.24.3`，在 Windows 用 NDK r29 编译独立探针。
+- 设备成功加载系统 `libneuronusdk_adapter.mtk.so`（Neuron API `8.2.31`），识别 `mtk-gpu`、`mtk-dsp`、`mtk-mdla`，注册出 `NeuroPilotExecutionProvider`。探针只选择 NeuroPilot 设备，并设置 `session.disable_cpu_ep_fallback=1`、`NEURON_FLAG_CPU_DISABLED=1`；`NEURON_FLAG_MDLA_ONLY=1` 时仍可执行。
+- **已验证 FP16 MatMul 在 NPU 上正确执行**：
+  - `[1024,3072] × [3072,3072]` 常量权重：`1,024×3,072` 个输出的有限值为 `3,145,728/3,145,728`，单会话 `Run` 平均 **19.72 ms**（约 0.98 TFLOPS）；
+  - 运行时 B 的 `[1,1024] × [1024,64]` 与常量 B 的 `[1,1024] × [1024,1024]` 均与 CPU 参考输出和 checksum 一致；
+  - `QKT`（`[1,2112,128]×[1,128,2752]`）单会话 **3.43 ms**，`PV`（`[1,2112,2752]×[1,2752,128]`）**3.85 ms**；
+  - Q→K→Softmax→V 融合的 3 节点 attention tile 全部被 NPU 认领（`partitions=1`、`supported_nodes=3/3`），单会话 **5.68 ms**，输出 `270,336/270,336` 有限。
+- 多会话并发：1 会话约 6.10 ms/run，2 会话有效 **3.22 ms/run**，4 会话有效 **3.11 ms/run**，吞吐在 2 个会话后饱和（约 310–321 run/s）。按当前 NNAPI trace 的 288 个 tile/层、42 层/ pass 和约 38.5 s attention core/pass 计算，现有自研流水线约为 **314 tile/s**；因此 ORT 融合 attention 的硬件吞吐与现有 NNAPI 基本相同，**不能据此预期整体提速**。
+- 探针初期曾出现输出全 `inf`；定位为探针用 `Ort::Float16_t(float)` 转换输入时得到异常值，改为预生成 FP16 bit pattern 后 CPU 与 NPU 输出都正确，不能把该现象归为设备或 EP 失败。
+- 量化边界：用 `QuantizeLinear → QLinearMatMul → DequantizeLinear` 构造的 int8 图在此构建上得到 `partitions=0`，不会被该 EP 认领；源码中的 `MatMulNBits` builder 实际在模型构建阶段将 INT4 权重反量化成 FP32，再由 MDLA 内部 FP16 计算，并非真正的 INT4 NPU 矩阵乘。因此目前只证明 FP16 路径可用，尚未证明 ORT EP 的量化路径能胜过现有 W4A8 NNAPI。
+- 证据与探针：`artifacts\tmp\ort_neuropilot\`（`probe.cpp`、`probe2.cpp`、`probe_mt.cpp`、对应 `.onnx`、`probe_*` 日志）；探针和运行库只放在 `/data/local/tmp/ort_neuro*`，尚未进入 APK 或源码。
+- 结论：ORT EP 是一个真实可用的 NPU-only 子图执行候选，但当前硬件上的有效算力已被现有 NNAPI fast DiT 基本占满；用它替换 attention 不会自动降低 440.755 s 的总耗时。下一步只有在做到真实 INT8/INT4 NPU 计算、减少总计算量，或得到新的硬件调度路径时才有望冲击 300 s。
