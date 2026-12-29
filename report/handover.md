@@ -1,7 +1,7 @@
 # `local-t2i` 交接文档（2026-12-29，收束版）
 
-> 状态：**目标未达成，自主目标已标记 blocked**。FHD 画质合格；最佳零画质退化结果仍是 **FHD Prompt #2 `total_ms=440,755`**，距 300 秒差 **140,755 ms**。
-> 当前工作树干净；核心代码提交为 `4678d69`、`35db25a`，之后只有 `report/handover.md` 的文档提交。未 tag、未 push。
+> 状态：**目标未达成，自主目标已标记 blocked**。FHD 画质合格；最佳零画质退化结果更新为 **FHD Prompt #2 `total_ms=411,594`**（提交 `27b8a46`，相对上一版 440,755 ms 降 6.6%），距 300 秒仍差 **111,594 ms**。2026-12-29 的 80 分钟运行时迭代见第 10 节。
+> 当前工作树干净；核心代码提交为 `4678d69`、`35db25a`、`27b8a46`，之后只有 `report/` 的文档提交。未 tag、未 push。
 > 设备：REDMI K80 Ultra，MT6991，Mali-G925-Immortalis MC12，16 GB 内存，Android 17。应用 `com.at2i.node` 仍安装，`versionName=3.1.0`，安装包对应含 10-slot 与亲和调度的最佳调试版；数据和模型缓存未清。
 
 ## 1. 目标、验收与新增约束
@@ -40,6 +40,7 @@
 |---|---:|---:|---:|---|
 | 640×1280 Prompt #2 | 203,298 ms | **176,391 ms** | 13.2% | 与基线逐像素一致 |
 | 1088×1920 Prompt #2 | 501,549 ms | **440,755 ms** | 12.1% | 与基线逐像素一致 |
+| 1088×1920 Prompt #2（2026-12-29 运行时迭代） | 440,755 ms | **411,594 ms** | 6.6% | 与上一版逐字节一致 |
 
 - FHD 最终分项：TE 24,533 ms、DiT 381,465 ms、VAE 33,521 ms；DiT 内 linear 约 140.44 s、attention 约 204.96 s、elem 约 19.96 s。首步在 pass 外约 10.7 s，含首次 NNAPI 编译与约 600 MB 向量分配。
 - 证据：`artifacts\experiments\dsh_s_slots10_final_fhd_p2`、`dsh_l_slots10_640_p2`；基线：`dsh_final_fhd_p2`、`dsh_s21_640_s8_ref`。
@@ -60,6 +61,8 @@
 | VAE worker 2 → 4 | VAE 33,026 → 34,103 ms | 更慢 |
 | 仅把查询块 `mq` 放大到 4160 | FHD 466,720 ms，QKT 变慢 | 640/FHD 收益相反，恢复 |
 | 键块与查询块都放大到 4160 | 640 190,376 ms，且输出 MAE 39.20 | 数值改变，恢复 |
+| 线性 `m_img` 放大到 2048/832 | FHD 475,766 ms；linear 降约 6 s/pass，但 attention 由约 36 s/pass 涨到 53 s/pass | 像素一致但整体慢 35,011 ms，撤回 |
+| QK 预处理与 K/V 线性投影重叠 | FHD 449,218 ms；前两 pass 约省 1.6 s，后三 pass linear 受线程争用与温升反超 | 像素一致但整体慢 8,463 ms，撤回 |
 
 ## 5. 后端调研与实测边界
 
@@ -92,7 +95,7 @@
 
 ## 6. 为什么利用率看起来没拉满
 
-- FHD 当前最佳 trace 的 denoise 阶段 `cpu_total_pct` 均值约 **46.3%**、最大 **58%**；只有 6 个 softmax CPU worker，8 核平均上限约 75%。`gpu_load_pct` 全为 `-1`，设备没有免 root 的 NPU/GPU 负载读数。
+- 上一版 FHD trace（`dsh_s_slots10_final_fhd_p2`）的 denoise 阶段 `cpu_total_pct` 均值约 **46.3%**、最大 **58%**；只有 6 个 softmax CPU worker，8 核平均上限约 75%。`gpu_load_pct` 全为 `-1`，设备没有免 root 的 NPU/GPU 负载读数。
 - `compute_duty_cycle_pct≈96.9%` 不是硬件利用率，而是 `ditForwardSumMs / ditMs`（`VkPipeline.java` 约 820 行）。不要把 CPU 低占用误判为 NPU/GPU 空闲。
 - 当前 attention 4 个 NPU worker 的槽位占用约 90%，6 个 softmax worker 平均约 4.17/6；端到端即使假设 linear 阶段 NPU 全忙，NPU 忙时上限也约 71%。空闲来自跨阶段/跨层依赖、NNAPI 调用碎片化（每层 576 次 attention NPU 调用）、TE/VAE 与 elementwise 阶段 NPU 无事可做，以及只有部分线程参与。
 - 后续若继续，先补可观测性：保留每核/进程 CPU、频率、`thermalservice` 的 CPU/GPU/NPU/SOC 温度，并给 `FcDynOp::run`、attention 等待和 linear 阶段加细粒度计时。当前 trace 只有 8 核全系统平均 CPU、电池侧功率、电池温度；GPU/NPU 硬件负载、SoC 结温和单核频率不可免 root 获取。
@@ -101,7 +104,7 @@
 
 当前约束下目标 **blocked**，不是“300 秒已完成”。确凿事实是：
 
-- 最佳零画质退化 = **FHD Prompt #2 440,755 ms**，仍差 140,755 ms；
+- 最佳零画质退化 = **FHD Prompt #2 411,594 ms**，仍差 111,594 ms；
 - 所有已验证零退化优化合计只有约 12%–13%；
 - 能继续砍计算量的 4-of-8、attention 复用等都出现可见退化；
 - NNAPI、ORT NeuroPilot FP16 融合 attention、GPU 微基准都在同一吞吐量级（attention 约 310–314 tile/s 或等效）；仅靠换框架不会提速；
@@ -111,7 +114,7 @@
 
 1. 提供 Linux x86_64 环境（WSL2/Docker/远程主机）或预编译的 MT6991 NPU 产物，用于 LiteRT/Neuron SDK 路线；
 2. 放宽画质、步数、LoRA 或 300 秒硬指标中的至少一项；
-3. 接受当前 440,755 ms 的最佳零退化版本并收束。
+3. 接受当前 411,594 ms 的最佳零退化版本并收束。
 
 若拿到 Linux，优先顺序是：LiteRT NeuroPilot Torch t2i 导出（先单 DiT block，FP16-safe 归一化，AOT/JIT 对比、审计 CPU/GPU 回退）→ 真实 INT8/INT4 路径单 block 吞吐 → 再谈整图接入 APK。不要把已达成的 ORT EP 功能可用性误当成性能收益。
 
@@ -119,15 +122,27 @@
 
 - ADB：`tools\platform-tools\adb.exe`；序列号 `HYWGSOFQDU9HBY8T`。ADB 调用前需设置：
   `ADB_VENDOR_KEYS=C:\Users\28174\.android\adbkey;c:\Yet\Playground\local-t2i\artifacts\adbhome\.android\adbkey.project`；所有 adb 调用需带超时。
-- 设备当前：`com.at2i.node` 仍安装（versionName 3.1.0，最佳调试版），应用已 force-stop、屏幕保持策略已取消；`/data/local/tmp/sdcpp`（约 7.2 GB）和 `/data/local/tmp/ort_neuro*` 测试目录已删除，/data/local/tmp 剩余约 79 GB；未卸载、未清应用数据、未重启。
+- 设备当前：`com.at2i.node` 仍安装（versionName 3.1.0，含提交 `27b8a46` 的最佳调试版），应用已 force-stop、屏幕保持策略已取消；`/data/local/tmp/sdcpp`（约 7.2 GB）和 `/data/local/tmp/ort_neuro*` 测试目录已删除，/data/local/tmp 剩余约 79 GB；未卸载、未清应用数据、未重启。
 - 主机清理：已删除本轮下载的 shaderc 压缩包/展开目录、ORT/ONNX Runtime 探针与 AAR、探针源码/日志、重编 sd.cpp 的中间构建目录与 `artifacts\apk-build`。此前原有的 sd.cpp 测试二进制已从手机取回并恢复到：
   - `artifacts\android-build\arm64-v8a-vulkan\bin\sd-cli`（326,051,800 字节）
   - `artifacts\android-build\arm64-v8a-vulkan\bin\matmul-check`（48,528,776 字节）
   这两份是旧 glslc 构建，不是本轮新 shaderc 构建；重编所需源码 `artifacts\sd-src` 仍保留且本地有实验性修改。
-- 保留的证据：`artifacts\experiments`（共 47 个目录，包含所有 `dsh_*` 基线与实验 trace/PNG/logcat）、`artifacts\comparisons`（对比图）、`artifacts\at2i.apk`（最佳可用 APK 的调试构建）。早期未参与本轮的 `artifacts\tmp` 大文件未动。
+- 保留的证据：`artifacts\experiments`（共 52 个目录，包含所有 `dsh_*` 基线与实验 trace/PNG/logcat；新增 `dsh_w_batch_640_p2`、`dsh_x_batch_fhd_p2`、`dsh_y_overlap_640_p2`、`dsh_z_overlap_fhd_p2`、`dsh_aa_e_fhd_p2`）、`artifacts\comparisons`（含本轮 identity/timing 对比图）、`artifacts\at2i.apk`（提交 `27b8a46` 的调试构建）。早期未参与本轮的 `artifacts\tmp` 大文件未动。
 - 复测入口：三 prompt FHD 脚本 `artifacts\tmp\final_accept.ps1`（其外部 `phone_job.py` 路径见脚本内）；采样/收集脚本 `collect_latest.py`、`app_query.py`。注意这些脚本可能在设备测试目录清理后仍可复用，但需要用当前最佳 APK 重新建立连接。
 
 ## 9. 关键文件与 Git
 
 - 核心源码：`src/apk/node/jni/at2i_fast_dit.cpp`（线程池、NNAPI linear/attention、亲和、10 slot）；`src/apk/node/com/at2i/node/vk/VkPipeline.java`（TE/DiT 步调度、5-of-8 缓存、VAE、trace）。
-- 交接依据：本文件；核心代码提交 `4678d69`（亲和）、`35db25a`（10 slot）；全部后续文档提交只改本报告。当前分支 `main`，本地工作树干净；无远端操作。
+- 交接依据：本文件；核心代码提交 `4678d69`（亲和）、`35db25a`（10 slot）、`27b8a46`（缓冲复用、UP 切片固定 worker、8 线程纯 CPU 阶段）；全部后续文档提交只改 `report/`。当前分支 `main`，本地工作树干净；无远端操作。
+
+## 10. 2026-12-29 80 分钟运行时保画质迭代
+
+- 约束：只做运行时优化；不改模型、权重、量化、采样、数值路径、prompt，不引入参考图条件。FHD `1088×1920` Prompt #2 是速度基准，三 prompt 同等硬门；画质以 PNG SHA-256 与上一版完全一致为硬门。预算 80 分钟，到点前未开启新长测。
+- 提交 `27b8a46` 的改动：
+  1. `PassWorkspace`/`AttnSlotState` 移入 `FastDitCtx` 并在 pass 间复用，避免每个缓存步重新分配、清零约 600 MB 缓冲；
+  2. FFN `up_gate` 的 4 个 4096 列切片各固定给 1 个图像 NPU worker，文本 worker 顺序跑 4 片；去掉 4 次 slice barrier，图像 worker 的权重拷贝从每层 16 份降到 4 份；
+  3. 纯 CPU 阶段（两次 RMSNorm、QK 预处理、V 分块、SiTU）从 6 线程改用 8 线程；行/头彼此独立，结果不变。
+- FHD Prompt #2 实测：提交前 `dsh_s_slots10_final_fhd_p2` 440,755 ms → `dsh_aa_e_fhd_p2` **411,594 ms**（−29,161 ms / −6.6%）。5 个实际 pass 为 63,379 / 66,035 / 68,842 / 68,424 / 70,388 ms；基线为 71,168 / 74,303 / 74,018 / 73,783 / 72,615 ms。平均 linear 28,089 → 23,797 ms，elem 3,992 → 3,254 ms，attention 40,993 → 40,259 ms。输出 SHA-256 均为 `c5f67c953961d740bf9cbf13d30b2cb579690cf5c16347e763ff1cbb7059a44d`，逐字节一致。Denoise 平均电池温度 39.9°C（最高 43.4°C），基线 40.3°C（最高 42.3°C）；启动前均先降温。
+- 已否决并撤回：`m_img=2048/832` 分块（`dsh_x_batch_fhd_p2` 475,766 ms；linear 快约 6 s/pass，但 attention 由约 36 s/pass 涨到 53 s/pass，逐字节一致但整体慢 35,011 ms）；QK 预处理与 K/V 投影重叠（`dsh_z_overlap_fhd_p2` 449,218 ms；前两 pass 快约 1.6–1.7 s，后三 pass linear 争用/温升反超，整体慢 8,463 ms）。
+- 证据：`artifacts/experiments/dsh_aa_e_fhd_p2`、`dsh_x_batch_fhd_p2`、`dsh_z_overlap_fhd_p2`；对比图 `artifacts/comparisons/iter_20261229_fhd_p2_identity.png`、`iter_20261229_fhd_p2_timing.png`；APK `artifacts/at2i.apk`（debug）。
+- 验收范围与遗留：本轮只在 FHD Prompt #2 做了完整 8 步对照；Prompt #1/#3 与样张各自画幅（1:1、约 16:9、2:3）尚未复跑，因此不能宣称三 prompt 全部通过。按像素折算，FHD 300 秒目标仍未达成（411,594 ms，差 111,594 ms）。后续最高杠杆是线性阶段把反量化/门控加与 NPU FC 流水化（4 个空闲线程双缓冲）以及把 QKV/UP 的合并作业队列做完整；若仍要求 300 秒且不放宽画质，则继续 blocked。
