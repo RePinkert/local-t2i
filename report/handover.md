@@ -91,3 +91,60 @@ FHD 每 pass：76.2 / 83.9 / 81.0 / 81.7 / 84.4 s；linear 22.5–23.9 s；atten
 - **下一步（需用户确认后才动手机）**：把 `sd-cli-arm64-vulkan` 与上述权重推到手机，先跑 `matmul-check` 计时，再跑 640×1280 与 FHD 的 8 步 + 加速 LoRA 端到端计时和出图。
 - **宿主侧已备好 GPU 路线测试件**（2026-12-28，未动手机）：`scripts\build-android-vulkan.ps1` 重编成功，产物 `artifacts\android-build\arm64-v8a-vulkan\bin\sd-cli`（326 MB，未 strip）与 `matmul-check`（48.5 MB）。加速 LoRA 已转成 sd.cpp 的 fused-qkv 布局：`artifacts\tmp\moss_accel_default_sdcpp.safetensors`（336 张量，q/k/v 合并为 `proj.qkv` 的 rank 48 块对角，alpha/rank 为 1）。推送与运行脚本：`artifacts\tmp\sdcpp_vulkan_run.ps1`（先 `matmul-check`，再 `sd-cli`，带 `GGML_VK_DISABLE_COOPMAT=1`）。
 - **着色器限制**：两个 NDK 自带的 glslc 都是 shaderc 2022.3，不支持 `GL_EXT_integer_dot_product` 与 `GL_KHR_cooperative_matrix`，这次编出的 Vulkan 后端只有 dequant 路径；要走 INT8 MMQ 需要更新的 glslc（Vulkan SDK 或自编 shaderc）。
+
+## 8. 接手轮：K80 Ultra 核心簇调度与 Vulkan 复测（2026-12-28 晚）
+
+### 8.1 结论
+
+- 4-of-8 的替代缓存顺序仍不满足画质门槛：保留第 1、2、5、7 步、跳过第 3、4、6、8 步的 640×1280 结果为 155,625 ms，但相对 5-of-8 的 MAE 9.34、PSNR 22.82 dB，仍明显超出项目容差，未采用；对前两拍速度做线性外推后 MAE 反而升到 10.75。
+- sd.cpp Vulkan 单引擎路线不可行：新版 shaderc 已启用 KHR cooperative matrix 与 integer dot，但量化大矩阵仍只有约 58–65 GFLOPS；640×1280 在观察窗口内连第 1 个去噪步都未完成，未得到端到端出图或 trace。
+- **保留的零画质损失改动**：NNAPI/CPU attention worker 按 CPU 核心簇绑定。FHD Prompt #2 两次实测 437,876 ms 与 446,244 ms（基线 501,549 ms），提速 11.0%–12.7%，出图与基线逐像素一致；仍远高于 300 秒。
+
+### 8.2 最终保留的调度策略
+
+- 运行时读取当前进程允许的 CPU 及各核 `cpuinfo_max_freq`，按最高频与最低频的比例识别大小核；无法识别或只有单簇时不绑定。
+- attention 阶段把 4 个 NPU worker 固定到大核簇；softmax 的 6 个 CPU worker 中，前 4 个固定到小核簇，后 2 个固定到大核簇；线程退出该阶段前恢复原 affinity。
+- 相对“全部 softmax 都放到小核”，该折中在 FHD 下避免了 CPU softmax 翻倍成为瓶颈；相对不绑定，减少了 CPU softmax 对 NPU 调用的争用。
+
+| 配置 | total_ms | TE | DiT | VAE | 与 5-of-8 基线出图 |
+|---|---:|---:|---:|---:|---|
+| 640×1280 基线 | 203,298 | 24,069 | 159,411 | 12,912 | 参照 |
+| 640×1280 4 小核 + 2 大核 | 179,380 | 24,330 | 142,311 | 11,598 | 逐像素一致 |
+| 1088×1920 Prompt #2 基线 | 501,549 | 24,314 | 443,364 | 32,260 | 参照 |
+| 1088×1920 4 小核 + 2 大核，固定核号版 | 437,876 | 24,581 | 379,105 | 33,026 | 逐像素一致 |
+| 1088×1920 4 小核 + 2 大核，最终按频率识别版 | 446,244 | 25,249 | 381,623 | 33,091 | 逐像素一致 |
+
+证据：`artifacts\experiments\dsh_f_affinity_4l2b_640_p2`、`dsh_h_affinity_4l2b_fhd_p2`、`dsh_p_affinity_final_fhd_p2`；对应基线为 `dsh_s21_640_s8_ref` 与 `dsh_final_fhd_p2`。
+
+### 8.3 已否决的调度与复用实验
+
+| 实验 | 结果 | 结论 |
+|---|---|---|
+| 6 个 softmax 线程全部固定到小核 | 640 快 8.2%；FHD 526,273 ms，比基线慢 4.9% | FHD 小核算力成为瓶颈，否决 |
+| 6 个 NPU worker + 4 个 CPU worker，10 slot | 640×1280 190,339 ms，attention 与 4 worker 相当 | 未提高 NPU 并发，否决 |
+| 10 slot、仍为 4 NPU + 6 CPU | 640 176,391 ms；FHD 436,250 ms | 相对 8 slot 的收益落在热波动范围，未保留额外复杂度 |
+| VAE worker 2 → 4 | FHD 439,669 ms、VAE 33,026 → 34,103 ms | 更慢，恢复 2 worker |
+| attention tile 上限 2880/2304 → 4160 | 640×1280 190,376 ms，且与基线 MAE 39.20 | 数值结果明显变化，否决并恢复 |
+| 4-of-8 替代顺序（跳过第 3、4、6、8 步） | 640×1280 155,625 ms，MAE 9.34 | 速度更快但画质未达门槛，未采用 |
+
+### 8.4 Vulkan 探针与端到端结果
+
+- K80 Ultra 设备：`Mali-G925-Immortalis MC12`，`uma: 1`、`fp16: 1`、`bf16: 0`、`warp size: 16`、`shared memory: 32768`。
+- 用 NDK 旧 glslc 的二进制报告 `int dot: 0`、`matrix cores: none`；使用官方 shaderc `2026.5-dev` 重编后报告 `int dot: 1`、`matrix cores: KHR_coopmat`，并识别到 `VK_KHR_cooperative_matrix`、`VK_KHR_shader_integer_dot_product`。
+- 大矩阵 k=m=3072、n=4096 的实测（GFLOPS）：
+
+| 权重/激活 | 旧 Vulkan | 新 Vulkan（KHR coopmat） | CPU |
+|---|---:|---:|---:|
+| Q4_K | 38.4 | 58.2 | 81.3 |
+| Q8_0 | — | 64.4 | 90.1 |
+| Q4_0 | — | 59.6 | 68.9 |
+| F16 | — | 56.1 | 41.0 |
+
+- 新二进制 `--list-devices` 已确认 Vulkan0 启用 matrix cores/int dot，但微基准与 CPU 同量级，远低于现有 NNAPI linear 的有效吞吐。推理日志显示 TE 可在 GPU 完成（Vulkan TE 32.587 s；CPU TE 17.632 s），随后进入第 1 个去噪步，但观察窗口内未完成，无法给出端到端耗时。
+- 主机侧新工具与日志：`artifacts\tmp\shaderc-win64-20261028\`、`artifacts\tmp\matmul_timing_cm2_k80.log`、`artifacts\tmp\sdcpp_cm_te_cpu_640_p2.log`。`artifacts\sd-src` 本地包含 matmul 探针扩展及禁用 NV coopmat2 的临时构建开关，均未进入主仓库。
+
+### 8.5 校验与环境收尾
+
+- 静态检查通过；Git Bash 入 PATH 后单元测试 291 passed、9 skipped。
+- 最终调试 APK 已安装到手机；`/data/local/tmp/sdcpp` 保留 7.2 GB 测试件，`/data/local/tmp` 剩余约 71 GB。测试结束已停止 sd-cli，屏幕保持策略恢复为未强制常亮。
+- 未完成三 prompt FHD 验收，也未达到 300 秒；下一步需要减少计算量且不造成可见退化，或切换到效率显著更高的后端。

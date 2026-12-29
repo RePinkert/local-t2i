@@ -4,6 +4,7 @@
 #include <arm_neon.h>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <sched.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -360,6 +361,52 @@ struct LayerView {
 static double now_ms() {
     using clock = std::chrono::steady_clock;
     return std::chrono::duration<double, std::milli>(clock::now().time_since_epoch()).count();
+}
+
+struct AttentionAffinityMasks {
+    cpu_set_t little{};
+    cpu_set_t big{};
+    bool valid = false;
+};
+
+static AttentionAffinityMasks detect_attention_affinity_masks() {
+    AttentionAffinityMasks masks;
+    CPU_ZERO(&masks.little);
+    CPU_ZERO(&masks.big);
+    cpu_set_t allowed{};
+    if (sched_getaffinity(0, sizeof(allowed), &allowed) != 0) return masks;
+    long long freq[CPU_SETSIZE] = {};
+    long long min_freq = -1;
+    long long max_freq = 0;
+    for (int c = 0; c < CPU_SETSIZE; ++c) {
+        if (!CPU_ISSET(c, &allowed)) continue;
+        char path[128];
+        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", c);
+        FILE* file = fopen(path, "r");
+        if (!file) return masks;
+        long long value = 0;
+        int scanned = fscanf(file, "%lld", &value);
+        fclose(file);
+        if (scanned != 1 || value <= 0) return masks;
+        freq[c] = value;
+        if (min_freq < 0 || value < min_freq) min_freq = value;
+        if (value > max_freq) max_freq = value;
+    }
+    if (min_freq <= 0 || max_freq * 10 <= min_freq * 12) return masks;
+    int little_count = 0;
+    int big_count = 0;
+    for (int c = 0; c < CPU_SETSIZE; ++c) {
+        if (!CPU_ISSET(c, &allowed) || freq[c] <= 0) continue;
+        if (freq[c] * 10 <= min_freq * 12) {
+            CPU_SET(c, &masks.little);
+            ++little_count;
+        } else {
+            CPU_SET(c, &masks.big);
+            ++big_count;
+        }
+    }
+    masks.valid = little_count > 0 && big_count > 0;
+    return masks;
 }
 
 static inline float32x4_t fast_exp_neg_neon(float32x4_t x) {
@@ -1325,6 +1372,7 @@ bool fast_dit_run_pass(
             bool cpu_done = false;
             std::atomic<int> next_job{0};
             std::atomic<int> jobs_done{0};
+            AttentionAffinityMasks affinity = detect_attention_affinity_masks();
 
             const int init_slots = std::min(FastDitCtx::kThreads, total_jobs);
             for (int s = 0; s < init_slots; ++s) {
@@ -1361,6 +1409,14 @@ bool fast_dit_run_pass(
             };
 
             ctx->pool.run_n(FastDitCtx::kNpuAttnThreads + FastDitCtx::kCpuAttnThreads, [&](int tid) {
+                cpu_set_t saved_affinity{};
+                bool affinity_saved = false;
+                if (affinity.valid && sched_getaffinity(0, sizeof(saved_affinity), &saved_affinity) == 0) {
+                    bool little = tid >= FastDitCtx::kNpuAttnThreads
+                            && tid < FastDitCtx::kNpuAttnThreads + 4;
+                    cpu_set_t target = little ? affinity.little : affinity.big;
+                    affinity_saved = sched_setaffinity(0, sizeof(target), &target) == 0;
+                }
                 if (tid < FastDitCtx::kNpuAttnThreads) {
                     double l_qkt = 0.0;
                     double l_pv = 0.0;
@@ -1544,6 +1600,9 @@ bool fast_dit_run_pass(
                     a_copy[cid] = l_copy;
                     a_sm[cid] = l_sm;
                     a_acc[cid] = l_acc;
+                }
+                if (affinity_saved) {
+                    sched_setaffinity(0, sizeof(saved_affinity), &saved_affinity);
                 }
             });
             attn_core_ms += now_ms() - tcore0;
