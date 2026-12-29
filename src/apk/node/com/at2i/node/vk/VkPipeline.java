@@ -581,7 +581,13 @@ public final class VkPipeline {
         List<Module> chunkMods = new ArrayList<Module>();
         long fastDitHandle = 0L;
         int lowMemStrikes = 0;
-        long denoiseStartMs = System.currentTimeMillis();
+        int hUnpEst = hLat * 2;
+        int wUnpEst = wLat * 2;
+        int estVaeTiles = Flux2VaeTile.computeStarts(hUnpEst, VAE_TILE_UNP, VAE_STRIDE_UNP).length
+                * Flux2VaeTile.computeStarts(wUnpEst, VAE_TILE_UNP, VAE_STRIDE_UNP).length;
+        double estVaeSec = Math.max(4.0, estVaeTiles * 0.45);
+        int activePassesDone = 0;
+        long activePassSumMs = 0L;
         long ditLoadMs = 0L;
         long ditForwardSumMs = 0L;
         long ditLoadSumMs = 0L;
@@ -617,7 +623,6 @@ public final class VkPipeline {
             }
 
             samplerPhase[0] = "denoise";
-            int guidedLimit = Math.max(1, (int) Math.ceil(numSteps * 0.6));
             float[] prevPred = null;
             for (int si = 0; si < numSteps; si++) {
                 checkCancel(cancel);
@@ -631,18 +636,17 @@ public final class VkPipeline {
                 } else {
                     lowMemStrikes = 0;
                 }
-                boolean stepCfg = "full".equals(accel)
-                        ? needNeg
-                        : ("guided".equals(accel) && needNeg && si < guidedLimit);
+                boolean stepCfg = isStepCfg(accel, needNeg, si, numSteps);
+                boolean reuseStep = isReuseStep(accel, useFastDit, useLoraOverlay, stepCfg, si, numSteps)
+                        && prevPred != null;
                 long step0 = System.nanoTime();
                 int pct = 30 + (int) ((si * 58.0) / Math.max(1, numSteps));
                 long etaSec = 0L;
-                if (si > 0) {
-                    long elapsedMs = System.currentTimeMillis() - denoiseStartMs;
-                    etaSec = Math.max(0L, Math.round((elapsedMs / (double) si) * (numSteps - si) / 1000.0));
+                if (activePassesDone > 0) {
+                    double avgPassSec = (activePassSumMs / (double) activePassesDone) / 1000.0;
+                    int remPasses = remainingActivePasses(accel, needNeg, useFastDit, useLoraOverlay, si, numSteps);
+                    etaSec = Math.max(1L, Math.round(remPasses * avgPassSec + estVaeSec));
                 }
-                boolean reuseStep = useFastDit && useLoraOverlay && !stepCfg && numSteps == 8
-                        && prevPred != null && (si == 3 || si == 5 || si == 7);
                 emit(listener, "denoise", pct, "去噪步 " + (si + 1) + "/" + numSteps + (reuseStep ? " (缓存复用)" : (stepCfg ? " (CFG)" : " (单路)")), etaSec);
                 float tVal = sched.timesteps[si];
                 DitPassStats condStats = new DitPassStats();
@@ -680,6 +684,10 @@ public final class VkPipeline {
                     tensorStatsObj.put("latents_step1", tensorStats(latents, latSize));
                 }
                 long stepMs = Math.round((System.nanoTime() - step0) / 1e6);
+                if (!reuseStep) {
+                    activePassesDone += stepCfg ? 2 : 1;
+                    activePassSumMs += stepMs;
+                }
                 JSONObject stObj = new JSONObject();
                 stObj.put("step", si + 1);
                 stObj.put("t", tVal);
@@ -710,7 +718,7 @@ public final class VkPipeline {
         long vae0 = System.nanoTime();
         samplerPhase[0] = "vae";
         checkCancel(cancel);
-        emit(listener, "vae", 90, "正在解码图像 (Flux.2 VAE)", 0L);
+        emit(listener, "vae", 90, "正在解码图像 (Flux.2 VAE)", Math.max(2L, Math.round(estVaeSec)));
         float[][] bn = CompiledStore.loadVaeBn(store.vaeBnFile());
         float[] zUnp = Flux2VaeTile.denormAndUnpatchify(latents, hLat, wLat, bn[0], bn[1], VAE_BN_EPS);
         int hUnp = hLat * 2;
@@ -773,8 +781,12 @@ public final class VkPipeline {
                     Flux2VaeTile.accumulateTile(rgbAcc, wAcc, req.height, req.width, tileResults[w], VAE_TILE_PX, y0 * 8, x0 * 8, wt);
                     doneTiles++;
                 }
+                long vaeElapsedMs = Math.round((System.nanoTime() - vae0) / 1e6);
+                long vaeEtaSec = (doneTiles > 0 && doneTiles < totalTiles)
+                        ? Math.max(1L, Math.round((vaeElapsedMs / (double) doneTiles) * (totalTiles - doneTiles) / 1000.0))
+                        : 1L;
                 emit(listener, "vae", 90 + (int) ((doneTiles * 8.0) / Math.max(1, totalTiles)),
-                        "VAE 解码分块 " + doneTiles + "/" + totalTiles, 0L);
+                        "VAE 解码分块 " + doneTiles + "/" + totalTiles, vaeEtaSec);
             }
             if (vaeMods[0] != null) {
                 appendModuleLogs(logBuf, "flux2_vae", vaeMods[0]);
@@ -1389,6 +1401,41 @@ public final class VkPipeline {
             }
         } catch (Exception ignored) {
         }
+    }
+
+    private static boolean isStepCfg(String accel, boolean needNeg, int si, int numSteps) {
+        if (!needNeg) {
+            return false;
+        }
+        if ("full".equals(accel)) {
+            return true;
+        }
+        if ("guided".equals(accel)) {
+            int guidedLimit = Math.max(1, (int) Math.ceil(numSteps * 0.6));
+            return si < guidedLimit;
+        }
+        if ("hybrid".equals(accel)) {
+            int hybridLimit = Math.max(1, Math.min(numSteps - 1, (numSteps + 2) / 3));
+            return si < hybridLimit;
+        }
+        return false;
+    }
+
+    private static boolean isReuseStep(String accel, boolean useFastDit, boolean useLoraOverlay, boolean stepCfg, int si, int numSteps) {
+        return "turbo".equals(accel) && useFastDit && useLoraOverlay && !stepCfg && numSteps == 8
+                && (si == 3 || si == 5 || si == 7);
+    }
+
+    private static int remainingActivePasses(String accel, boolean needNeg, boolean useFastDit, boolean useLoraOverlay, int fromSi, int numSteps) {
+        int passes = 0;
+        for (int j = fromSi; j < numSteps; j++) {
+            boolean cfgStep = isStepCfg(accel, needNeg, j, numSteps);
+            boolean reuse = isReuseStep(accel, useFastDit, useLoraOverlay, cfgStep, j, numSteps);
+            if (!reuse) {
+                passes += cfgStep ? 2 : 1;
+            }
+        }
+        return passes;
     }
 
     private static void checkCancel(AtomicBoolean cancel) throws InterruptedException {

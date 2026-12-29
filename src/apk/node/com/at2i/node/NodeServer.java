@@ -60,6 +60,8 @@ public class NodeServer {
     private volatile int vkPercent = 0;
     private volatile String vkDetail = "";
     private volatile long vkEtaSec = 0L;
+    private volatile long vkEtaUpdatedAt = 0L;
+    private volatile boolean vkUsingFastDit = false;
     private volatile String vkLastError = "";
     private volatile String vkLastLogs = "";
     private volatile String vkLastJobId = "";
@@ -378,9 +380,10 @@ public class NodeServer {
             o.put("quant", vkStore.currentQuant());
             o.put("tier", isVk ? vkStore.currentTier() : store.tier());
             o.put("missing", store.missing());
-            o.put("downloading", NodeService.downloading || vkJobActive.get());
-            o.put("download_text", vkJobActive.get() ? vkDetail : NodeService.downloadText);
-            o.put("download_percent", vkJobActive.get() ? vkPercent : NodeService.downloadPercent);
+            boolean vkPrepActive = vkJobActive.get() && !vkGenerating.get();
+            o.put("downloading", NodeService.downloading || vkPrepActive);
+            o.put("download_text", vkPrepActive ? vkDetail : NodeService.downloadText);
+            o.put("download_percent", vkPrepActive ? vkPercent : NodeService.downloadPercent);
             o.put("running", running || vkGenerating.get());
             o.put("lan_enabled", store.lanEnabled());
             o.put("mem_avail_kb", VkPipeline.readProcKb("/proc/meminfo", "MemAvailable:"));
@@ -1023,6 +1026,7 @@ public class NodeServer {
         int loraExtraSec = NpuPlan.loraSeconds(steps, w, h);
         String eng = store.effectiveEngine();
         boolean isVk = "vulkan".equals(eng);
+        boolean vkPrepActive = vkJobActive.get() && !vkGenerating.get();
         return "{\"model\":\"" + store.model() + "\""
                 + ",\"model_name\":\"" + store.modelName() + "\""
                 + ",\"engine_mode\":\"" + escape(store.engineMode()) + "\""
@@ -1057,11 +1061,60 @@ public class NodeServer {
                 + ",\"missing\":\"" + escape(store.missing()) + "\""
                 + ",\"free_mb\":" + freeMb
                 + ",\"total_mb\":" + totalMb
-                + ",\"downloading\":" + ((NodeService.downloading || vkJobActive.get()) ? "true" : "false")
-                + ",\"download_text\":\"" + escape(vkJobActive.get() ? vkDetail : NodeService.downloadText) + "\""
-                + ",\"download_percent\":" + (vkJobActive.get() ? vkPercent : NodeService.downloadPercent)
+                + ",\"downloading\":" + ((NodeService.downloading || vkPrepActive) ? "true" : "false")
+                + ",\"download_text\":\"" + escape(vkPrepActive ? vkDetail : NodeService.downloadText) + "\""
+                + ",\"download_percent\":" + (vkPrepActive ? vkPercent : NodeService.downloadPercent)
                 + ",\"last_job\":" + store.lastJobJson()
                 + "}";
+    }
+
+    private String activeComponentFor(String phase, boolean isVkRun) {
+        if (phase == null || phase.isEmpty() || "idle".equals(phase)) {
+            return "";
+        }
+        if ("tokenize".equals(phase)) {
+            return "CPU · 词元化";
+        }
+        if ("repack".equals(phase) || "lora_merge".equals(phase)) {
+            return "CPU · 编译加速缓存";
+        }
+        if ("text_encoder".equals(phase) || "text_encode".equals(phase)) {
+            return isVkRun ? "Vulkan GPU · 文本编码" : "Hexagon NPU · 文本编码";
+        }
+        if ("dit_load".equals(phase) || "denoise".equals(phase) || "diffusion".equals(phase)) {
+            if (!isVkRun) {
+                return "Hexagon NPU · DiT";
+            }
+            return vkUsingFastDit ? "NNAPI NPU · Fast DiT" : "Vulkan GPU · DiT";
+        }
+        if ("vae".equals(phase) || "vae_decode".equals(phase)) {
+            if (isVkRun) {
+                return "Vulkan GPU · VAE 解码";
+            }
+            return store.hasQnnVae() ? "QNN NPU · VAE 解码" : "CPU · VAE 解码";
+        }
+        if ("loading".equals(phase) || "starting".equals(phase)) {
+            if (!isVkRun) {
+                return "Hexagon NPU · 初始化";
+            }
+            return vkUsingFastDit ? "NNAPI NPU / Vulkan GPU · 初始化" : "Vulkan GPU · 初始化";
+        }
+        return isVkRun ? "Vulkan GPU" : "Hexagon NPU";
+    }
+
+    private static int parseVkDenoiseStep(String detail) {
+        if (detail == null || !detail.startsWith("去噪步 ")) {
+            return 0;
+        }
+        int slash = detail.indexOf('/');
+        if (slash <= 4) {
+            return 0;
+        }
+        try {
+            return Integer.parseInt(detail.substring(4, slash).trim());
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
     }
 
     private String progress() {
@@ -1087,8 +1140,36 @@ public class NodeServer {
         }
         long freeMb = memAvailableMb();
         long totalMb = memTotalMb();
-        boolean isRun = running || vkGenerating.get();
-        String ph = vkGenerating.get() ? vkPhase : activePhase;
+        boolean isVkRun = vkGenerating.get();
+        boolean isRun = running || isVkRun;
+        boolean vkPrepActive = vkJobActive.get() && !isVkRun;
+        String ph = isVkRun ? vkPhase : activePhase;
+        String activeComponent = isRun ? activeComponentFor(ph, isVkRun) : "";
+        long rssKb = currentRssKb;
+        long peakKb = peakRssKb;
+        if (isVkRun) {
+            long selfRss = Math.max(0L, VkPipeline.readProcKb("/proc/self/status", "VmRSS:"));
+            long selfHwm = Math.max(0L, VkPipeline.readProcKb("/proc/self/status", "VmHWM:"));
+            if (selfRss > 0) {
+                currentRssKb = selfRss;
+                rssKb = selfRss;
+            }
+            if (selfHwm > peakRssKb) {
+                peakRssKb = selfHwm;
+            }
+            if (rssKb > peakRssKb) {
+                peakRssKb = rssKb;
+            }
+            peakKb = peakRssKb;
+        }
+        long reportedEta = etaRemaining;
+        if (isVkRun) {
+            reportedEta = vkEtaSec;
+            if (reportedEta > 0 && vkEtaUpdatedAt > 0) {
+                long sinceEta = Math.max(0L, (now - vkEtaUpdatedAt) / 1000L);
+                reportedEta = Math.max(1L, reportedEta - sinceEta);
+            }
+        }
         return "{\"model\":\"" + store.modelName() + "\""
                 + ",\"backend\":\"" + store.backend() + "\""
                 + ",\"effective_engine\":\"" + escape(store.effectiveEngine()) + "\""
@@ -1103,13 +1184,14 @@ public class NodeServer {
                 + ",\"lora_notice\":\"" + escape(loraNotice) + "\""
                 + ",\"label\":\"" + escape(store.qualityName()) + "\""
                 + ",\"phase\":\"" + escape(ph) + "\""
+                + ",\"active_component\":\"" + escape(activeComponent) + "\""
                 + ",\"steps\":" + steps
                 + ",\"width\":" + w
                 + ",\"height\":" + h
                 + ",\"done\":" + unetDone
                 + ",\"elapsed\":" + elapsed
                 + ",\"started_at\":" + startedAt
-                + ",\"eta_seconds\":" + (vkGenerating.get() ? vkEtaSec : etaRemaining)
+                + ",\"eta_seconds\":" + reportedEta
                 + ",\"step_avg_s\":" + String.format(java.util.Locale.US, "%.1f", avgStepSec)
                 + ",\"free_mb\":" + freeMb
                 + ",\"total_mb\":" + totalMb
@@ -1124,12 +1206,12 @@ public class NodeServer {
                 + ",\"actual_backend\":\"" + escape(actualBackend) + "\""
                 + ",\"fell_back\":" + (fellBackToCpu ? "true" : "false")
                 + ",\"segments\":" + segmentsUsed
-                + ",\"rss_mb\":" + (currentRssKb / 1024)
-                + ",\"peak_rss_mb\":" + (peakRssKb / 1024)
+                + ",\"rss_mb\":" + (rssKb / 1024)
+                + ",\"peak_rss_mb\":" + (peakKb / 1024)
                 + ",\"ready\":" + (("vulkan".equals(store.effectiveEngine()) ? vkStore.isReady() : store.ready()) ? "true" : "false")
-                + ",\"downloading\":" + ((NodeService.downloading || vkJobActive.get()) ? "true" : "false")
-                + ",\"download_text\":\"" + escape(vkJobActive.get() ? vkDetail : NodeService.downloadText) + "\""
-                + ",\"download_percent\":" + (vkJobActive.get() ? vkPercent : NodeService.downloadPercent)
+                + ",\"downloading\":" + ((NodeService.downloading || vkPrepActive) ? "true" : "false")
+                + ",\"download_text\":\"" + escape(vkPrepActive ? vkDetail : NodeService.downloadText) + "\""
+                + ",\"download_percent\":" + (vkPrepActive ? vkPercent : NodeService.downloadPercent)
                 + ",\"last_job\":" + store.lastJobJson()
                 + "}";
     }
@@ -1572,6 +1654,7 @@ public class NodeServer {
             job.height = body.optInt("height", dims[1]);
             final boolean useLoras = body.optBoolean("use_loras", true);
             boolean hasAccelLora = false;
+            boolean hasFourStepAccelLora = false;
             if (useLoras) {
                 List<String> enabledLoras = store.activeLoras();
                 for (int i = 0; i < enabledLoras.size(); i++) {
@@ -1583,6 +1666,9 @@ public class NodeServer {
                         if (ModelStore.isAccelLoraName(nm)) {
                             hasAccelLora = true;
                         }
+                        if (ModelStore.isFourStepAccelLoraName(nm)) {
+                            hasFourStepAccelLora = true;
+                        }
                         String trig = store.loraTrigger(nm);
                         if (!trig.isEmpty() && !job.prompt.toLowerCase(Locale.US).contains(trig.toLowerCase(Locale.US))) {
                             job.prompt = trig + ", " + job.prompt;
@@ -1590,10 +1676,16 @@ public class NodeServer {
                     }
                 }
             }
-            int defaultSteps = hasAccelLora ? 8 : snap.optInt("steps", 25);
+            String resolvedAccel = body.has("accel")
+                    ? body.optString("accel", store.accel())
+                    : (hasAccelLora && "full".equals(store.accel()) ? "turbo" : store.accel());
+            job.accel = resolvedAccel;
+            int defaultSteps = "turbo".equals(resolvedAccel)
+                    ? (hasFourStepAccelLora ? 4 : 8)
+                    : ("hybrid".equals(resolvedAccel) ? 8 : ("guided".equals(resolvedAccel) ? 12 : snap.optInt("steps", 25)));
             job.steps = body.has("steps") ? body.optInt("steps", defaultSteps) : defaultSteps;
-            job.accel = body.has("accel") ? body.optString("accel", store.accel()) : (hasAccelLora ? "turbo" : store.accel());
-            job.cfg = body.has("cfg") ? (float) body.optDouble("cfg", 3.0) : (hasAccelLora ? 1.0f : 3.0f);
+            float defaultCfg = "turbo".equals(resolvedAccel) ? 1.0f : 3.0f;
+            job.cfg = body.has("cfg") ? (float) body.optDouble("cfg", defaultCfg) : defaultCfg;
             long reqSeed = body.optLong("seed", snap.optLong("seed", -1L));
             job.seed = reqSeed >= 0 ? reqSeed : Math.abs(new SecureRandom().nextLong() % 1000000000L);
             job.quant = reqQuant;
@@ -1604,11 +1696,29 @@ public class NodeServer {
             final boolean async = body.optBoolean("async", false);
             final boolean wantB64 = body.optBoolean("include_b64", false) || text.contains("\"b64_json\"");
 
+            String resolvedCkpt = (reqCheckpoint == null || reqCheckpoint.isEmpty()) ? vkStore.activeCheckpointId() : reqCheckpoint;
+            vkUsingFastDit = NativeFastDit.isAvailable() && vkStore.rawDitFile(resolvedCkpt) != null;
             vkLastJobId = job.jobId;
             vkMode = "generate";
             vkPhase = "starting";
             vkPercent = 1;
             vkDetail = "正在启动 Vulkan 生成任务";
+            vkEtaSec = 0L;
+            vkEtaUpdatedAt = 0L;
+            startedAt = System.currentTimeMillis();
+            phaseStartedAt = startedAt;
+            activeSteps = job.steps;
+            activeWidth = job.width;
+            activeHeight = job.height;
+            unetDone = 0;
+            firstStepAt = 0;
+            lastStepAt = 0;
+            avgStepSec = 0.0;
+            actualBackend = vkUsingFastDit ? "nnapi_fast_dit" : ("vulkan:" + job.quant);
+            long initRss = Math.max(0L, VkPipeline.readProcKb("/proc/self/status", "VmRSS:"));
+            long initHwm = Math.max(0L, VkPipeline.readProcKb("/proc/self/status", "VmHWM:"));
+            currentRssKb = initRss;
+            peakRssKb = Math.max(initRss, initHwm);
             store.saveJob(job.prompt, aspect, job.tier, job.width, job.height, job.steps, (int) (job.seed & 0x7FFFFFFFL), "vulkan", "running", "");
 
             if (async) {
@@ -1654,8 +1764,19 @@ public class NodeServer {
             resp.put("healthy", res.pixelHealthy);
             return TinyHttp.Answer.json(resp.toString());
         } catch (Exception e) {
-            vkGenerating.set(false);
+            startedAt = 0;
+            phaseStartedAt = 0;
+            activeSteps = 0;
+            activeWidth = 0;
+            activeHeight = 0;
+            unetDone = 0;
+            avgStepSec = 0.0;
+            vkEtaSec = 0L;
+            vkEtaUpdatedAt = 0L;
+            vkUsingFastDit = false;
+            vkMode = "idle";
             vkJobActive.set(false);
+            vkGenerating.set(false);
             return TinyHttp.Answer.jsonError(400, String.valueOf(e.getMessage()));
         }
     }
@@ -1685,17 +1806,54 @@ public class NodeServer {
         return new int[]{w, h};
     }
 
-    private VkPipeline.Result runVkJob(VkPipeline.Request job, String aspect, boolean saveGallery) {
+    private VkPipeline.Result runVkJob(final VkPipeline.Request job, String aspect, boolean saveGallery) {
         PowerManager.WakeLock wakeLock = acquireWakeLock("at2i:vkgen", 120L * 60L * 1000L);
         try {
             final StringBuilder logAcc = new StringBuilder();
+            final long[] denoiseStartedAt = new long[]{0L};
             VkPipeline.Result res = vkPipeline.generate(job, vkCancelFlag, new VkPipeline.Listener() {
                 @Override
                 public void onProgress(String ph, int pct, String dt, long eta) {
+                    long now = System.currentTimeMillis();
                     vkPhase = ph;
                     vkPercent = pct;
                     vkDetail = dt;
                     vkEtaSec = eta;
+                    vkEtaUpdatedAt = eta > 0 ? now : 0L;
+                    if ("denoise".equals(ph)) {
+                        int curStep = parseVkDenoiseStep(dt);
+                        if (curStep == 1 && denoiseStartedAt[0] == 0L) {
+                            denoiseStartedAt[0] = now;
+                        }
+                        int completed = Math.max(0, curStep - 1);
+                        if (completed > unetDone) {
+                            unetDone = completed;
+                            if (firstStepAt == 0L) {
+                                firstStepAt = now;
+                            }
+                            lastStepAt = now;
+                            long base = denoiseStartedAt[0] > 0L ? denoiseStartedAt[0] : startedAt;
+                            if (base > 0L) {
+                                avgStepSec = Math.max(0.1, ((now - base) / 1000.0) / completed);
+                            }
+                        }
+                    } else if ("vae".equals(ph) || "done".equals(ph)) {
+                        unetDone = job.steps;
+                        if (denoiseStartedAt[0] > 0L && job.steps > 0) {
+                            avgStepSec = Math.max(0.1, ((now - denoiseStartedAt[0]) / 1000.0) / job.steps);
+                        }
+                    }
+                    long selfRss = Math.max(0L, VkPipeline.readProcKb("/proc/self/status", "VmRSS:"));
+                    long selfHwm = Math.max(0L, VkPipeline.readProcKb("/proc/self/status", "VmHWM:"));
+                    if (selfRss > 0) {
+                        currentRssKb = selfRss;
+                    }
+                    if (selfHwm > peakRssKb) {
+                        peakRssKb = selfHwm;
+                    }
+                    if (selfRss > peakRssKb) {
+                        peakRssKb = selfRss;
+                    }
                 }
 
                 @Override
@@ -1751,8 +1909,21 @@ public class NodeServer {
             return null;
         } finally {
             releaseWakeLock(wakeLock);
-            vkGenerating.set(false);
+            startedAt = 0;
+            phaseStartedAt = 0;
+            activeSteps = 0;
+            activeWidth = 0;
+            activeHeight = 0;
+            unetDone = 0;
+            firstStepAt = 0;
+            lastStepAt = 0;
+            avgStepSec = 0.0;
+            vkEtaSec = 0L;
+            vkEtaUpdatedAt = 0L;
+            vkUsingFastDit = false;
+            vkMode = "idle";
             vkJobActive.set(false);
+            vkGenerating.set(false);
         }
     }
 

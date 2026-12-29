@@ -140,6 +140,8 @@ def test_the_page_has_no_dead_element_references():
 def test_every_choice_the_page_offers_is_one_the_node_accepts():
     store = STORE.read_text(encoding="utf-8")
     assert set(chip_values("aspectChips", "data-aspect")) <= set(java_list("ASPECTS"))
+    assert set(java_list("ACCELS")) == {"turbo", "hybrid", "guided", "full"}
+    assert chip_values("accelChips", "data-accel") == ["turbo", "hybrid", "guided", "full"]
     assert set(chip_values("accelChips", "data-accel")) <= set(java_list("ACCELS"))
     assert set(chip_values("backendChips", "data-backend")) <= set(java_list("BACKENDS"))
     assert set(chip_values("engineChips", "data-engine-mode")) <= {"auto", "htp", "vulkan"}
@@ -152,6 +154,21 @@ def test_every_choice_the_page_offers_is_one_the_node_accepts():
     low, high = map(int, limits.groups())
     steps = [int(value) for value in chip_values("stepChips", "data-steps")]
     assert steps and all(low <= value <= high for value in steps)
+    text = script()
+    for mode in ("turbo", "hybrid", "guided", "full"):
+        assert ("'" + mode + "':") in text, mode
+    assert "async function applyAccelPreset(mode)" in text
+    assert "recommendedStepsForAccel(" in text
+    assert "postSettings({ accel: mode, steps: recSteps })" in text
+    assert "'/loras/toggle'" in text
+    server = SERVER.read_text(encoding="utf-8")
+    gen = method_body(server, "private TinyHttp.Answer generateVulkan")
+    assert '"hybrid".equals(resolvedAccel)' in gen
+    assert '"turbo".equals(resolvedAccel) ? 1.0f : 3.0f' in gen
+    assert "isFourStepAccelLoraName" in gen
+    assert "hasFourStepAccelLora ? 4 : 8" in gen
+    assert '"4step"' in store
+    assert "'4step'" in text
 
 
 def test_the_page_and_the_node_agree_on_the_pixel_budget():
@@ -191,8 +208,36 @@ def test_progress_reports_the_tier_of_the_effective_engine():
     helper = method_body(server, "private String effectiveTier()")
     assert "vkStore.currentTier()" in helper
     assert "store.tier()" in helper
-    assert "effectiveTier()" in method_body(server, "private String progress()")
+    prog = method_body(server, "private String progress()")
+    assert "effectiveTier()" in prog
     assert "effectiveTier()" in method_body(server, "private String settingsJson()")
+    for fn in ("private TinyHttp.Answer handleHealth()", "private String settingsJson()", "private String progress()"):
+        body = method_body(server, fn)
+        assert "vkPrepActive" in body, fn
+        assert "NodeService.downloading || vkJobActive.get()" not in body, fn
+        assert "vkJobActive.get() ? vkDetail" not in body, fn
+        assert "vkJobActive.get() ? vkPercent" not in body, fn
+    gen = method_body(server, "private TinyHttp.Answer generateVulkan")
+    for token in ("startedAt = System.currentTimeMillis()", "activeSteps = job.steps", "activeWidth = job.width", "activeHeight = job.height", "unetDone = 0", "avgStepSec = 0.0", "vkUsingFastDit", "currentRssKb = initRss", "peakRssKb"):
+        assert token in gen, token
+    run_vk = method_body(server, "private VkPipeline.Result runVkJob")
+    assert "parseVkDenoiseStep(dt)" in run_vk
+    assert 'else if ("vae".equals(ph) || "done".equals(ph))' in run_vk
+    assert "unetDone = job.steps;" in run_vk
+    assert '\\"active_component\\"' in prog
+    assert "activeComponentFor(" in prog
+    comp = method_body(server, "private String activeComponentFor")
+    for label in ("CPU · 词元化", "CPU · 编译加速缓存", "Vulkan GPU · 文本编码", "Hexagon NPU · 文本编码", "NNAPI NPU · Fast DiT", "Vulkan GPU · DiT", "Hexagon NPU · DiT", "Vulkan GPU · VAE 解码", "QNN NPU · VAE 解码"):
+        assert label in comp, label
+    text = script()
+    assert "data.downloading === true && !data.running && !inFlightGenerate" in text
+    assert "currentState.downloading === true && !currentState.running && !inFlightGenerate" in text
+    assert "liveProgress.startedAt" in text
+    assert "data.vk_percent" in text
+    assert "data.active_component" in text
+    assert "\\u6b63\\u5728\\u6e32\\u67d3\\uff08" in text
+    for phase in ("starting", "repack", "lora_merge", "tokenize", "text_encoder", "dit_load", "denoise", "vae", "done"):
+        assert ("'" + phase + "':") in text, phase
 
 
 def test_an_unknown_tier_is_rejected_instead_of_becoming_512():

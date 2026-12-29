@@ -809,11 +809,12 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
           <div class="group">
             <span class="group-label">画质与速度</span>
             <div class="chips" id="accelChips">
-              <button class="chip" data-accel="full" type="button">精细画质（推荐）</button>
-              <button class="chip" data-accel="guided" type="button">均衡</button>
-              <button class="chip" data-accel="turbo" type="button">极速预览</button>
+              <button class="chip" data-accel="turbo" type="button">极速直出</button>
+              <button class="chip" data-accel="hybrid" type="button">分段精修</button>
+              <button class="chip" data-accel="guided" type="button">均衡引导</button>
+              <button class="chip" data-accel="full" type="button">精细画质</button>
             </div>
-            <span class="hint" id="accelHint">全程 CFG 引导，优先保证构图、光影与细节美学对齐。</span>
+            <span class="hint" id="accelHint">精细画质 — 全程双路 CFG 3.0 引导，关闭加速 LoRA，细节最稳但耗时最长（自动联动 25 步）。</span>
           </div>
 
           <div class="group" id="loraGroup">
@@ -1324,10 +1325,126 @@ const BACKEND_HINTS = {
 };
 
 const ACCEL_HINTS = {
-  'guided': '兼顾画面细节与生成速度，适合日常创作。',
-  'full': '全程细节增强，适合复杂构图，耗时较均衡模式更长。',
-  'turbo': '快速单路生成，推荐搭配 4 步风格模型使用。'
+  'turbo': '极速直出 — 配合加速 LoRA 单路生成（CFG=1.0），自动联动加速 LoRA 与 4/8 步，最快出图。',
+  'hybrid': '分段精修 — 前段强引导锚定构图与色彩，后段加速收尾，兼顾色彩准确与速度（自动联动 8 步）。',
+  'guided': '均衡引导 — 前半程双路 CFG 引导、后半程单路加速，不依赖加速 LoRA（自动联动 12 步）。',
+  'full': '精细画质 — 全程双路 CFG 3.0 引导，关闭加速 LoRA，细节最稳但耗时最长（自动联动 25 步）。'
 };
+
+function isAccelLoraName(name) {
+  const low = String(name || '').toLowerCase();
+  return low === 'moss_accel_default'
+    || low.indexOf('accel') >= 0
+    || low.indexOf('turbo') >= 0
+    || low.indexOf('dmd') >= 0
+    || low.indexOf('4step') >= 0
+    || low.indexOf('4_step') >= 0
+    || low.indexOf('4-step') >= 0
+    || low.indexOf('8step') >= 0
+    || low.indexOf('8_step') >= 0
+    || low.indexOf('8-step') >= 0
+    || low.indexOf('4步') >= 0
+    || low.indexOf('8步') >= 0;
+}
+
+function isFourStepAccelLora(name) {
+  const low = String(name || '').toLowerCase();
+  return isAccelLoraName(low) && (low.indexOf('4step') >= 0 || low.indexOf('4_step') >= 0 || low.indexOf('4-step') >= 0 || low.indexOf('4步') >= 0);
+}
+
+function findInstalledAccelLoras() {
+  const list = Array.isArray(currentState.loras) ? currentState.loras : [];
+  const out = [];
+  for (let i = 0; i < list.length; i++) {
+    if (list[i] && list[i].ok !== false && isAccelLoraName(list[i].name)) {
+      out.push(list[i]);
+    }
+  }
+  return out;
+}
+
+function findActiveAccelLoras() {
+  const activeArr = Array.isArray(currentState.active_loras) ? currentState.active_loras : [];
+  const out = [];
+  for (let i = 0; i < activeArr.length; i++) {
+    if (activeArr[i] && isAccelLoraName(activeArr[i].name)) {
+      out.push(activeArr[i]);
+    }
+  }
+  return out;
+}
+
+function recommendedStepsForAccel(mode, fourStepLora) {
+  if (mode === 'turbo') { return fourStepLora ? 4 : 8; }
+  if (mode === 'hybrid') { return 8; }
+  if (mode === 'guided') { return 12; }
+  return 25;
+}
+
+async function applyAccelPreset(mode) {
+  if (choicesLocked) { return; }
+  const wantAccelLora = mode === 'turbo' || mode === 'hybrid';
+  const installedAccel = findInstalledAccelLoras();
+  const activeAccel = findActiveAccelLoras();
+  let targetAccelName = '';
+  if (wantAccelLora) {
+    if (activeAccel.length > 0) {
+      targetAccelName = activeAccel[0].name;
+    } else if (installedAccel.length > 0) {
+      targetAccelName = installedAccel[0].name;
+    }
+  }
+  const recSteps = recommendedStepsForAccel(mode, targetAccelName ? isFourStepAccelLora(targetAccelName) : false);
+  currentState.accel = mode;
+  currentState.steps = recSteps;
+  currentState.stepCount = recSteps;
+  setActive('accelChips', 'data-accel', mode);
+  setActive('stepChips', 'data-steps', recSteps);
+  accelHint.textContent = ACCEL_HINTS[mode] || '';
+  showRatioPreview(false);
+
+  let loraSummary = '';
+  if (wantAccelLora) {
+    if (targetAccelName && activeAccel.length === 0) {
+      try {
+        await fetch('/loras/toggle', {
+          method: 'POST',
+          headers: authHeaders(true),
+          body: JSON.stringify({ name: targetAccelName, enabled: true })
+        });
+      } catch (e) { }
+      loraSummary = '已自动开启加速 LoRA（' + loraDisplayName(targetAccelName) + '）';
+    } else if (targetAccelName) {
+      loraSummary = '保持开启加速 LoRA（' + loraDisplayName(targetAccelName) + '）';
+    } else {
+      loraSummary = '未检测到加速 LoRA';
+    }
+  } else {
+    if (activeAccel.length > 0) {
+      for (let i = 0; i < activeAccel.length; i++) {
+        try {
+          await fetch('/loras/toggle', {
+            method: 'POST',
+            headers: authHeaders(true),
+            body: JSON.stringify({ name: activeAccel[i].name, enabled: false })
+          });
+        } catch (e) { }
+      }
+      loraSummary = '已自动关闭加速 LoRA';
+    } else {
+      loraSummary = '已保持关闭加速 LoRA';
+    }
+  }
+
+  const res = await postSettings({ accel: mode, steps: recSteps });
+  const baseHint = ACCEL_HINTS[mode] || '';
+  const linkage = '已联动：' + recSteps + ' 步 · ' + loraSummary + '（之后仍可手动微调）';
+  accelHint.setAttribute('data-accel-hint', mode);
+  accelHint.textContent = baseHint + ' ' + linkage;
+  if (res === 'saved') {
+    showSettingsNote(linkage);
+  }
+}
 
 const TIER_PIXELS = {
   'hd': 1048576,
@@ -1413,7 +1530,24 @@ let reconnectTimer = null;
 let wasRunning = false;
 let inFlightGenerate = false;
 let idleStrikes = 0;
-let liveProgress = { running: false, done: 0, totalSteps: 1, elapsed: 0, eta: 0, stepAvg: 0, syncedAt: 0, memLine: '' };
+let liveProgress = {
+  running: false,
+  done: 0,
+  totalSteps: 1,
+  startedAt: 0,
+  elapsed: 0,
+  eta: 0,
+  etaSyncedAt: 0,
+  lastServerEta: -1,
+  stepAvg: 0,
+  syncedAt: 0,
+  phase: '',
+  detail: '',
+  activeComponent: '',
+  vkPercent: 0,
+  effectiveEngine: 'htp',
+  memLine: ''
+};
 const histCpu = [];
 const histMem = [];
 
@@ -1466,24 +1600,60 @@ function updateTopBar(freeMb, totalMb) {
   const activeCount = Array.isArray(currentState.active_loras) ? currentState.active_loras.length : (currentState.lora ? 1 : 0);
   const loraTag = activeCount > 1 ? (' \u00b7 ' + activeCount + ' LoRA') : (currentState.lora ? ' \u00b7 \u98ce\u683c ' + currentState.lora : '');
   const engTag = currentState.effective_engine === 'vulkan' ? 'Vulkan GPU' : 'Hexagon NPU';
-  const statusTag = currentState.downloading ? '\u6b63\u5728\u51c6\u5907\u6a21\u578b' : (currentState.ready ? (engTag + ' \u5c31\u7eea') : (engTag + ' \u5f85\u51c6\u5907'));
+  const isPrep = currentState.downloading === true && !currentState.running && !inFlightGenerate;
+  const statusTag = isPrep ? '\u6b63\u5728\u51c6\u5907\u6a21\u578b' : (currentState.ready ? (engTag + ' \u5c31\u7eea') : (engTag + ' \u5f85\u51c6\u5907'));
   where.textContent = statusTag + loraTag;
+}
+
+function formatProgressStage(lp) {
+  const ph = lp.phase || '';
+  const total = lp.totalSteps || 1;
+  const done = lp.done || 0;
+  const detail = lp.detail || '';
+  if (ph === 'tokenize') {
+    return detail || '提示词分词中…';
+  }
+  if (ph === 'repack' || ph === 'lora_merge') {
+    return detail || '正在构建加速缓存…';
+  }
+  if (ph === 'text_encoder' || ph === 'text_encode') {
+    return detail || '文本编码中…';
+  }
+  if (ph === 'dit_load' || ph === 'loading' || ph === 'starting') {
+    return detail || '正在加载模型…';
+  }
+  if (ph === 'vae' || ph === 'vae_decode') {
+    return detail || 'VAE 解码中…';
+  }
+  if (ph === 'denoise') {
+    const modeMatch = detail.match(/\(([^)]+)\)/);
+    const modeTag = modeMatch ? ('（' + modeMatch[1] + '）') : '';
+    return '去噪第 ' + Math.min(done + 1, total) + '/' + total + ' 步' + modeTag;
+  }
+  return '第 ' + Math.min(done + 1, total) + '/' + total + ' 步';
 }
 
 function renderProgressClock() {
   if (!liveProgress.running) { return; }
-  const drift = liveProgress.syncedAt > 0 ? Math.max(0, Math.floor((Date.now() - liveProgress.syncedAt) / 1000)) : 0;
-  const shownElapsed = liveProgress.elapsed + drift;
-  const shownEta = liveProgress.eta > 0 ? Math.max(1, liveProgress.eta - drift) : 0;
-  const total = liveProgress.totalSteps || 1;
-  const done = liveProgress.done || 0;
-  meterStep.textContent = '\u7b2c ' + Math.min(done + 1, total) + '/' + total + ' \u6b65 \u00b7 \u5df2\u7528 ' + fmtDuration(shownElapsed)
-      + (liveProgress.stepAvg > 0 ? ' \u00b7 \u5747\u901f ' + liveProgress.stepAvg + 's/\u6b65' : '');
-  meterEta.textContent = shownEta > 0 ? '\u9884\u8ba1\u5269\u4f59 ' + fmtDuration(shownEta) : '\u5373\u5c06\u5b8c\u6210';
+  const now = Date.now();
+  const shownElapsed = liveProgress.startedAt > 0
+      ? Math.max(liveProgress.elapsed, Math.floor((now - liveProgress.startedAt) / 1000))
+      : liveProgress.elapsed;
+  const etaDrift = liveProgress.etaSyncedAt > 0 ? Math.max(0, Math.floor((now - liveProgress.etaSyncedAt) / 1000)) : 0;
+  const shownEta = liveProgress.eta > 0 ? Math.max(1, liveProgress.eta - etaDrift) : 0;
+  const stageText = formatProgressStage(liveProgress);
+  const showAvg = liveProgress.stepAvg > 0 && (!liveProgress.phase || liveProgress.phase === 'denoise' || liveProgress.phase === 'diffusion');
+  const avgTag = showAvg ? (' \u00b7 \u5747\u901f ' + Number(liveProgress.stepAvg).toFixed(1) + 's/\u6b65') : '';
+  meterStep.textContent = stageText + ' \u00b7 \u5df2\u7528 ' + fmtDuration(shownElapsed) + avgTag;
+  const isNearDone = liveProgress.phase === 'vae' || liveProgress.phase === 'vae_decode' || liveProgress.phase === 'done' || liveProgress.vkPercent >= 90;
+  meterEta.textContent = shownEta > 0
+      ? '\u9884\u8ba1\u5269\u4f59 ' + fmtDuration(shownEta)
+      : (isNearDone ? '\u5373\u5c06\u5b8c\u6210' : '\u9884\u8ba1\u5269\u4f59\u8ba1\u7b97\u4e2d\u2026');
   if (liveProgress.memLine) {
     meterMem.textContent = liveProgress.memLine;
   }
-  say('\u6b63\u5728\u6e32\u67d3\uff1a' + meterStep.textContent + '\uff0c' + meterEta.textContent);
+  const comp = liveProgress.activeComponent || (liveProgress.effectiveEngine === 'vulkan' ? 'Vulkan GPU' : 'Hexagon NPU');
+  say('\u6b63\u5728\u6e32\u67d3\uff08' + comp + '\uff09\uff1a' + meterStep.textContent + '\uff0c' + meterEta.textContent);
 }
 
 function ensureProgressPolling(active) {
@@ -1547,10 +1717,19 @@ async function pollTelemetry() {
     }
     const phaseNames = {
       'idle': '\u7a7a\u95f2\u5f85\u547d',
+      'starting': '\u542f\u52a8\u5f15\u64ce\u4e2d',
       'loading': '\u52a0\u8f7d\u6a21\u578b',
+      'repack': '\u51c6\u5907\u52a0\u901f\u6743\u91cd',
+      'lora_merge': '\u5408\u5e76 LoRA \u7f13\u5b58',
+      'tokenize': '\u63d0\u793a\u8bcd\u5206\u8bcd\u4e2d',
       'text_encode': '\u7406\u89e3\u63d0\u793a\u8bcd',
+      'text_encoder': '\u6587\u672c\u7f16\u7801\u4e2d',
+      'dit_load': '\u52a0\u8f7d DiT \u6a21\u578b',
       'diffusion': '\u753b\u9762\u751f\u6210\u4e2d',
-      'vae_decode': '\u56fe\u50cf\u89e3\u7801\u4e2d'
+      'denoise': '\u53bb\u566a\u751f\u6210\u4e2d',
+      'vae': '\u56fe\u50cf\u89e3\u7801\u4e2d',
+      'vae_decode': '\u56fe\u50cf\u89e3\u7801\u4e2d',
+      'done': '\u5df2\u5b8c\u6210'
     };
     const activePhase = (d.gpu && d.gpu.phase) || 'idle';
     if (simpleStateBadge) {
@@ -1864,7 +2043,10 @@ function applySettings(data, meta) {
     }
     if (data.accel) {
       setActive('accelChips', 'data-accel', data.accel);
-      accelHint.textContent = ACCEL_HINTS[data.accel] || '';
+      if (accelHint.getAttribute('data-accel-hint') !== data.accel) {
+        accelHint.setAttribute('data-accel-hint', data.accel);
+        accelHint.textContent = ACCEL_HINTS[data.accel] || '';
+      }
     }
     if (data.aspect) { setActive('aspectChips', 'data-aspect', data.aspect); }
     const tierValue = (effEng === 'vulkan' && data.vk && data.vk.tier) ? data.vk.tier : data.tier;
@@ -1883,12 +2065,13 @@ function applySettings(data, meta) {
   }
   showRatioPreview(false);
 
-  if (data.ready === true && !data.downloading) {
+  const isPrepDownloading = data.downloading === true && !data.running && !inFlightGenerate;
+  if (data.ready === true && !isPrepDownloading) {
     setupCard.hidden = true;
     ensureDownloadPolling(false);
     const loraNote = data.lora ? ' \u00b7 LoRA: ' + data.lora : '';
     modelStatus.textContent = 'MOSS-Image \u5df2\u5c31\u7eea' + loraNote;
-  } else if (data.downloading === true) {
+  } else if (isPrepDownloading) {
     setupCard.hidden = false;
     ensureDownloadPolling(true);
     prepareBtn.disabled = true;
@@ -2045,24 +2228,49 @@ async function watchProgress() {
       again.disabled = true;
       cancelBtn.hidden = false;
       ensureProgressPolling(true);
+      const now = Date.now();
       const done = data.done || 0;
       const total = data.steps || 1;
-      const elapsed = data.elapsed || 0;
-      const eta = data.eta_seconds || 0;
+      const elapsed = Number(data.elapsed || 0);
+      const eta = Number(data.eta_seconds || 0);
+      const isVkRun = data.effective_engine === 'vulkan' || data.vk_busy === true;
+      const vkPct = Math.min(99, Math.max(0, Number(data.vk_percent || 0)));
       meter.hidden = false;
-      const pct = Math.min(99, Math.round((done / total) * 100));
+      const stepPct = Math.min(99, Math.round((done / total) * 100));
+      const pct = (isVkRun && vkPct > 0) ? vkPct : stepPct;
       bar.style.width = Math.max(5, pct) + '%';
       const rssTag = data.rss_mb > 0 ? '\u8fdb\u7a0b\u5e38\u9a7b ' + (data.rss_mb / 1024).toFixed(2) + ' GB' : '';
       const peakTag = data.peak_rss_mb > 0 ? '\uff08\u5cf0\u503c ' + (data.peak_rss_mb / 1024).toFixed(2) + ' GB\uff09' : '';
       const actTag = data.actual_backend ? ' \u00b7 ' + data.actual_backend : '';
       const freeTag = data.free_mb > 0 ? ' \u00b7 \u7cfb\u7edf\u5269\u4f59 ' + (data.free_mb / 1024).toFixed(2) + ' GB' : '';
+      if (!liveProgress.running || liveProgress.startedAt <= 0) {
+        liveProgress.startedAt = now - elapsed * 1000;
+      }
+      const localElapsed = Math.max(0, Math.floor((now - liveProgress.startedAt) / 1000));
+      if (elapsed > localElapsed) {
+        liveProgress.startedAt = now - elapsed * 1000;
+      }
+      liveProgress.elapsed = Math.max(elapsed, localElapsed);
+      if (eta > 0) {
+        if (eta !== liveProgress.lastServerEta || liveProgress.eta <= 0) {
+          liveProgress.eta = eta;
+          liveProgress.etaSyncedAt = now;
+        }
+      } else if (data.phase !== liveProgress.phase) {
+        liveProgress.eta = 0;
+        liveProgress.etaSyncedAt = 0;
+      }
+      liveProgress.lastServerEta = eta;
       liveProgress.running = true;
       liveProgress.done = done;
       liveProgress.totalSteps = total;
-      liveProgress.elapsed = Math.max(elapsed, liveProgress.running ? liveProgress.elapsed : 0);
-      liveProgress.eta = eta;
-      liveProgress.stepAvg = data.step_avg_s || 0;
-      liveProgress.syncedAt = Date.now();
+      liveProgress.stepAvg = Number(data.step_avg_s || 0);
+      liveProgress.syncedAt = now;
+      liveProgress.phase = data.phase || '';
+      liveProgress.detail = isVkRun ? (data.vk_detail || '') : '';
+      liveProgress.activeComponent = data.active_component || '';
+      liveProgress.vkPercent = vkPct;
+      liveProgress.effectiveEngine = data.effective_engine || currentState.effective_engine || 'htp';
       liveProgress.memLine = (rssTag + peakTag + actTag + freeTag).trim();
       renderProgressClock();
     } else if (wasRunning && !inFlightGenerate) {
@@ -2119,10 +2327,18 @@ async function run() {
     running: true,
     done: 0,
     totalSteps: steps,
+    startedAt: started,
     elapsed: 0,
     eta: currentState.eta_seconds || 0,
+    etaSyncedAt: currentState.eta_seconds > 0 ? started : 0,
+    lastServerEta: -1,
     stepAvg: 0,
     syncedAt: started,
+    phase: 'starting',
+    detail: '正在启动…',
+    activeComponent: currentState.effective_engine === 'vulkan' ? 'Vulkan GPU · 初始化' : 'Hexagon NPU · 初始化',
+    vkPercent: 1,
+    effectiveEngine: currentState.effective_engine || 'htp',
     memLine: ''
   };
   idleStrikes = 0;
@@ -2278,8 +2494,7 @@ document.getElementById('accelChips').addEventListener('click', function (event)
   const btn = event.target.closest('.chip');
   if (!btn) { return; }
   const mode = btn.getAttribute('data-accel');
-  choose('accel', mode, 'accelChips', 'data-accel');
-  accelHint.textContent = ACCEL_HINTS[mode] || '';
+  applyAccelPreset(mode);
 });
 
 prepareBtn.addEventListener('click', async function () {

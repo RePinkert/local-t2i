@@ -80,6 +80,15 @@ def test_the_vulkan_trace_serializes_telemetry_under_its_lock():
     assert block
     assert "res.traceJson = traceJson;" in pipeline
     assert "res.traceJson = traceObj.toString();" not in pipeline
+    assert "private static boolean isStepCfg(" in pipeline
+    assert '"hybrid".equals(accel)' in pipeline
+    assert "private static boolean isReuseStep(" in pipeline
+    assert '"turbo".equals(accel) && useFastDit' in pipeline
+    assert "private static int remainingActivePasses(" in pipeline
+    assert "activePassesDone" in pipeline
+    assert "activePassSumMs" in pipeline
+    assert "estVaeSec" in pipeline
+    assert "elapsedMs / (double) si" not in pipeline
 
 
 def test_aesthetic_alignment_prompt_rope_and_full_layers():

@@ -24,7 +24,7 @@ public class ModelStore {
 
     public static final String[] TIERS = {"hd", "fhd"};
 
-    public static final String[] ACCELS = {"guided", "full", "turbo"};
+    public static final String[] ACCELS = {"turbo", "hybrid", "guided", "full"};
 
     public static final int[] STEP_CHOICES = {4, 8, 16, 25};
 
@@ -261,12 +261,15 @@ public class ModelStore {
     public String accelLabel() {
         String a = accel();
         if ("full".equals(a)) {
-            return "全程引导 (CFG 3.0)";
+            return "精细画质 (全程 CFG 3.0)";
         }
         if ("turbo".equals(a)) {
-            return "极速单路 (CFG 1.0)";
+            return "极速直出 (单路 CFG 1.0)";
         }
-        return "引导区间 (CFG 3→1)";
+        if ("hybrid".equals(a)) {
+            return "分段精修 (前段 CFG 3→后段加速)";
+        }
+        return "均衡引导 (CFG 3→1)";
     }
 
     public String qualityName() {
@@ -355,7 +358,26 @@ public class ModelStore {
             return false;
         }
         String low = stripSafetensors(name.trim()).toLowerCase(java.util.Locale.US);
-        return DEFAULT_ACCEL_LORA.equals(low) || low.contains("accel") || low.contains("turbo") || low.contains("dmd");
+        return DEFAULT_ACCEL_LORA.equals(low)
+                || low.contains("accel")
+                || low.contains("turbo")
+                || low.contains("dmd")
+                || low.contains("4step")
+                || low.contains("4_step")
+                || low.contains("4-step")
+                || low.contains("8step")
+                || low.contains("8_step")
+                || low.contains("8-step")
+                || low.contains("4步")
+                || low.contains("8步");
+    }
+
+    public static boolean isFourStepAccelLoraName(String name) {
+        if (name == null) {
+            return false;
+        }
+        String low = stripSafetensors(name.trim()).toLowerCase(java.util.Locale.US);
+        return low.contains("4step") || low.contains("4_step") || low.contains("4-step") || low.contains("4步");
     }
 
     public boolean hasAccelLoraActive() {
