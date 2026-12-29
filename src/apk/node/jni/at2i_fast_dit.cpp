@@ -868,7 +868,7 @@ struct FastDitCtx {
     uint64_t layer_stride = 0;
     ANeuralNetworksDevice* dev = nullptr;
 
-    static constexpr int kThreads = 8;
+    static constexpr int kThreads = 10;
     static constexpr int kNpuAttnThreads = 4;
     static constexpr int kCpuAttnThreads = 6;
     static constexpr int kLinThreads = 4;

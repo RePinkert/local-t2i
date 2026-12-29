@@ -98,12 +98,13 @@ FHD 每 pass：76.2 / 83.9 / 81.0 / 81.7 / 84.4 s；linear 22.5–23.9 s；atten
 
 - 4-of-8 的替代缓存顺序仍不满足画质门槛：保留第 1、2、5、7 步、跳过第 3、4、6、8 步的 640×1280 结果为 155,625 ms，但相对 5-of-8 的 MAE 9.34、PSNR 22.82 dB，仍明显超出项目容差，未采用；对前两拍速度做线性外推后 MAE 反而升到 10.75。
 - sd.cpp Vulkan 单引擎路线不可行：新版 shaderc 已启用 KHR cooperative matrix 与 integer dot，但量化大矩阵仍只有约 58–65 GFLOPS；640×1280 在观察窗口内连第 1 个去噪步都未完成，未得到端到端出图或 trace。
-- **保留的零画质损失改动**：NNAPI/CPU attention worker 按 CPU 核心簇绑定。FHD Prompt #2 两次实测 437,876 ms 与 446,244 ms（基线 501,549 ms），提速 11.0%–12.7%，出图与基线逐像素一致；仍远高于 300 秒。
+- **保留的零画质损失改动**：NNAPI/CPU attention worker 按 CPU 核心簇绑定，并把 attention 流水线从 8 slot 增到 10 slot，使 6 个 softmax worker 都能被排队。FHD Prompt #2 最终实测 **440,755 ms**（基线 501,549 ms），提速 12.1%，出图与基线逐像素一致；仍高于 300 秒。
 
 ### 8.2 最终保留的调度策略
 
 - 运行时读取当前进程允许的 CPU 及各核 `cpuinfo_max_freq`，按最高频与最低频的比例识别大小核；无法识别或只有单簇时不绑定。
 - attention 阶段把 4 个 NPU worker 固定到大核簇；softmax 的 6 个 CPU worker 中，前 4 个固定到小核簇，后 2 个固定到大核簇；线程退出该阶段前恢复原 affinity。
+- attention 使用 10 个 slot，对应 4 个 NPU worker 与 6 个 softmax worker，消除 8 slot 时 2 个 softmax worker 无任务可接的空转。
 - 相对“全部 softmax 都放到小核”，该折中在 FHD 下避免了 CPU softmax 翻倍成为瓶颈；相对不绑定，减少了 CPU softmax 对 NPU 调用的争用。
 
 | 配置 | total_ms | TE | DiT | VAE | 与 5-of-8 基线出图 |
@@ -112,19 +113,21 @@ FHD 每 pass：76.2 / 83.9 / 81.0 / 81.7 / 84.4 s；linear 22.5–23.9 s；atten
 | 640×1280 4 小核 + 2 大核 | 179,380 | 24,330 | 142,311 | 11,598 | 逐像素一致 |
 | 1088×1920 Prompt #2 基线 | 501,549 | 24,314 | 443,364 | 32,260 | 参照 |
 | 1088×1920 4 小核 + 2 大核，固定核号版 | 437,876 | 24,581 | 379,105 | 33,026 | 逐像素一致 |
-| 1088×1920 4 小核 + 2 大核，最终按频率识别版 | 446,244 | 25,249 | 381,623 | 33,091 | 逐像素一致 |
+| 1088×1920 4 小核 + 2 大核、8 slot，按频率识别版 | 446,244 | 25,249 | 381,623 | 33,091 | 逐像素一致 |
+| 1088×1920 4 小核 + 2 大核、10 slot，最终版 | 440,755 | 24,533 | 381,465 | 33,521 | 逐像素一致 |
 
-证据：`artifacts\experiments\dsh_f_affinity_4l2b_640_p2`、`dsh_h_affinity_4l2b_fhd_p2`、`dsh_p_affinity_final_fhd_p2`；对应基线为 `dsh_s21_640_s8_ref` 与 `dsh_final_fhd_p2`。
+证据：`artifacts\experiments\dsh_f_affinity_4l2b_640_p2`、`dsh_l_slots10_640_p2`、`dsh_h_affinity_4l2b_fhd_p2`、`dsh_p_affinity_final_fhd_p2`、`dsh_s_slots10_final_fhd_p2`；对应基线为 `dsh_s21_640_s8_ref` 与 `dsh_final_fhd_p2`。
 
-### 8.3 已否决的调度与复用实验
+### 8.3 调度与复用实验结论
 
 | 实验 | 结果 | 结论 |
 |---|---|---|
 | 6 个 softmax 线程全部固定到小核 | 640 快 8.2%；FHD 526,273 ms，比基线慢 4.9% | FHD 小核算力成为瓶颈，否决 |
 | 6 个 NPU worker + 4 个 CPU worker，10 slot | 640×1280 190,339 ms，attention 与 4 worker 相当 | 未提高 NPU 并发，否决 |
-| 10 slot、仍为 4 NPU + 6 CPU | 640 176,391 ms；FHD 436,250 ms | 相对 8 slot 的收益落在热波动范围，未保留额外复杂度 |
+| 10 slot、仍为 4 NPU + 6 CPU | 640 176,391 ms；最终版 FHD 440,755 ms，对比 8 slot 的 446,244 ms 再省 1.2% | 保留，像素一致 |
 | VAE worker 2 → 4 | FHD 439,669 ms、VAE 33,026 → 34,103 ms | 更慢，恢复 2 worker |
 | attention tile 上限 2880/2304 → 4160 | 640×1280 190,376 ms，且与基线 MAE 39.20 | 数值结果明显变化，否决并恢复 |
+| 仅将查询块 mq 从约 2112 放大到 4160，键块上限仍 2880 | 640 attention 变快且像素一致；FHD 466,720 ms，QKT 反而变慢 | 640 与 FHD 收益相反，否决并恢复 |
 | 4-of-8 替代顺序（跳过第 3、4、6、8 步） | 640×1280 155,625 ms，MAE 9.34 | 速度更快但画质未达门槛，未采用 |
 
 ### 8.4 Vulkan 探针与端到端结果
