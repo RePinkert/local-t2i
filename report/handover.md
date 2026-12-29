@@ -151,3 +151,9 @@ FHD 每 pass：76.2 / 83.9 / 81.0 / 81.7 / 84.4 s；linear 22.5–23.9 s；atten
 - 静态检查通过；Git Bash 入 PATH 后单元测试 291 passed、9 skipped。
 - 最终调试 APK 已安装到手机；`/data/local/tmp/sdcpp` 保留 7.2 GB 测试件，`/data/local/tmp` 剩余约 71 GB。测试结束已停止 sd-cli，屏幕保持策略恢复为未强制常亮。
 - 未完成三 prompt FHD 验收，也未达到 300 秒；下一步需要减少计算量且不造成可见退化，或切换到效率显著更高的后端。
+
+### 8.6 第三轮补测
+
+- 强制 `useFastDit=false`，使用包内已有的 ExecuTorch Vulkan 分片与 `w4a8_g128_lora` 覆盖片跑 640×1280 Prompt #2：能正常开始，但数分钟内只推进到第 3 个去噪步，未完成 8 步，也没有生成可验收 trace；明显慢于 176 秒级别的 NNAPI fast DiT，包内 Vulkan 引擎不是可用替代。
+- 把 softmax 的 4 小核 + 2 大核改成 5 小核 + 1 大核，640×1280 为 183,064 ms（对照 10 slot 的 176,391 ms），attention 7.99–8.29 s/pass，对照 7.54–7.77 s/pass，出图逐像素一致；更慢，恢复 4 小核 + 2 大核。
+- 当前源码、设备安装 APK 与此前的最好结果一致：`35db25a`，10 slot + 4 小核 + 2 大核 + 频率识别大小核。
