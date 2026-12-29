@@ -1,6 +1,6 @@
 # android-t2i
 
-让一台免 Root、不刷机的骁龙安卓设备作为单应用离线文生图引擎运行：文本编码、DiT 采样与 VAE 解码全部落在 Hexagon NPU（HTP v79）上，GPU 不参与推理；同时对外提供 OpenAI 兼容 HTTP 接口与离线测量管线。
+让一台免 Root、不刷机的安卓设备作为单应用离线文生图引擎运行：支持 Hexagon NPU、MediaTek NNAPI W8 Fast DiT 与 Vulkan GPU 执行路径，失败直接报错，不静默回退 CPU；同时对外提供 OpenAI 兼容 HTTP 接口与离线测量管线。
 
 ## 测一遍
 
@@ -12,7 +12,7 @@ powershell -File scripts\check-all.ps1
 
 ## 跑起来
 
-1. **构建并安装一体化 APK**（内置 arm64 Hexagon NPU `stable-diffusion.cpp` 运行时与 QNN VAE 解码器、前台服务、Web UI、相册保存、系统分享与可选局域网节点切换）：
+1. **构建并安装一体化 APK**（内置 arm64 Hexagon NPU `stable-diffusion.cpp` 运行时、QNN VAE 解码器与 NPU Fast DiT 编译器、前台服务、Web UI、相册保存、系统分享与可选局域网节点切换）：
 
 ```powershell
 powershell -File scripts\build-apk.ps1
@@ -48,10 +48,11 @@ powershell -File scripts\fetch-models.ps1 -Id moss-image-sft-q4-k-gguf,qwen3-5-9
 
 权重来源与 SHA-256 校验和定义在 `models\models.manifest.json`。
 
-## 画面比例、像素规模与双引擎执行
+## 画面比例、像素规模与多引擎执行
 
 - **比例与等像素预算**：支持 `1:1 / 4:3 / 3:4 / 16:9 / 9:16 / 3:2 / 2:3` 比例与实时比例框示意；NPU 提供 `1K 高清` 与 `FHD 全高清`，Vulkan 提供 `512 / 768 / 1024 / FHD / 2K` 档位。出图请求显式携带界面选择，节点回包与成图尺寸都会核对。
 - **双引擎**：自动模式按设备能力选择 Hexagon NPU 或 Vulkan GPU；NPU 走 `diffusion=HTP0,te=HTP0` 与独立 QNN VAE，Vulkan 走 ExecuTorch 分片管线。运行时注入 `GGML_HEXAGON_MBUF=1G,1G` 与 `SD_RAM_HEADROOM_MB=640`，并允许调用方用 `hex_env` 覆盖默认值。
+- **NPU Fast DiT（W8）**：在具备 MediaTek NNAPI NPU 且存在原始 DiT 权重时，后台构建并缓存 `dit_w8.bin`，以逐 token 激活量化执行 NNAPI int8 linear/attention，支持 LoRA 合并与 8 步加速缓存；否则走原有 Vulkan 路径。8 步加速 LoRA 的 FHD 1088×1920 实测零退化结果为约 412 s。
 - **风格模型（LoRA）**：支持系统文件选择器原生导入、逐 LoRA 独立强度、触发词持久化与生成时隐式注入、临时停用与移除；可用底座模型亦支持导入其它 MOSS-Image GGUF，导入时校验架构并提示 W8A16 量化兼容性。
 - **不回退 CPU**：`CPU_ALLOWED = false`，失败直接返回错误；另设 diffusion 阶段 CPU 回退看门狗（子进程持续占满多核即中止）与 `VmRSS` / `MemAvailable` 防崩溃保护（安全底线 512 MB），任务状态持久化，异常中断后可一键重试。
 
@@ -77,4 +78,4 @@ android-t2i/
 - 设备端服务只在前台会话或显式前台服务中运行，停止即退出。
 - 局域网接口明文 HTTP 仅限可信内网使用。
 
-项目约定见 [AGENTS.md](AGENTS.md)。当前版本 `3.1.0`（versionCode 17），变更见 [report/release-3.1.0.md](report/release-3.1.0.md)。
+项目约定见 [AGENTS.md](AGENTS.md)。当前版本 `3.2.0`（versionCode 18），变更见 [report/release-3.2.0.md](report/release-3.2.0.md)。
