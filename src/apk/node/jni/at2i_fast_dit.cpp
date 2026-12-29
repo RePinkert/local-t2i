@@ -856,6 +856,40 @@ static void softmax_tile_to_u8(
     }
 }
 
+struct AttnSlotState {
+    int h = 0;
+    int q0 = 0;
+    int q_valid = 0;
+    int kti = 0;
+    std::vector<float> rmax;
+    std::vector<float> rsum;
+    std::vector<float> alpha;
+    std::vector<float> beta;
+    std::vector<float> tile_tmp;
+    std::vector<float> o_acc;
+};
+
+struct PassWorkspace {
+    std::vector<__fp16> y_buf;
+    std::vector<int8_t> y_q_img;
+    std::vector<int8_t> y_q_txt;
+    std::vector<float> y_sx_img;
+    std::vector<float> y_sx_txt;
+    std::vector<__fp16> q_fp16;
+    std::vector<__fp16> k_fp16;
+    std::vector<__fp16> v_fp16;
+    std::vector<__fp16> attn_fp16;
+    std::vector<__fp16> up_hidden;
+    std::vector<__fp16> up_gate;
+    std::vector<int8_t> q_i8;
+    std::vector<int8_t> k_i8;
+    std::vector<float> q_sc;
+    std::vector<float> k_sc;
+    std::vector<uint8_t> v_u8;
+    std::vector<float> v_sc;
+    AttnSlotState attn_slots[10];
+};
+
 struct FastDitCtx {
     int fd = -1;
     void* map_ptr = nullptr;
@@ -878,6 +912,7 @@ struct FastDitCtx {
     int cur_tiles = 0;
     bool evict_layers = false;
     ThreadPool pool;
+    PassWorkspace ws;
 
     FcDynOp fc_3k[kLinThreads];
     FcDynOp fc_up4k[kLinThreads];
@@ -1091,23 +1126,44 @@ bool fast_dit_run_pass(
     const int n_img_chunks = (hw + static_cast<int>(m_img) - 1) / static_cast<int>(m_img);
     const int n_qchunks = (S + static_cast<int>(mq) - 1) / static_cast<int>(mq);
 
-    std::vector<__fp16> y_buf(static_cast<size_t>(S) * D);
-    std::vector<int8_t> y_q_img(static_cast<size_t>(n_img_chunks) * m_img * D);
-    std::vector<int8_t> y_q_txt(static_cast<size_t>(384) * D);
-    std::vector<float> y_sx_img(static_cast<size_t>(hw));
-    std::vector<float> y_sx_txt(static_cast<size_t>(std::max(1, valid_text)));
-    std::vector<__fp16> q_fp16(static_cast<size_t>(S) * D);
-    std::vector<__fp16> k_fp16(static_cast<size_t>(S) * D);
-    std::vector<__fp16> v_fp16(static_cast<size_t>(S) * D);
-    std::vector<__fp16> attn_fp16(static_cast<size_t>(S) * D);
-    std::vector<__fp16> up_hidden(static_cast<size_t>(S) * FFN);
-    std::vector<__fp16> up_gate(static_cast<size_t>(S) * FFN);
-    std::vector<int8_t> q_i8(static_cast<size_t>(H) * S * HD);
-    std::vector<int8_t> k_i8(static_cast<size_t>(H) * S * HD);
-    std::vector<float> q_sc(static_cast<size_t>(H) * S);
-    std::vector<float> k_sc(static_cast<size_t>(H) * S);
-    std::vector<uint8_t> v_u8(static_cast<size_t>(H) * n_tiles * HD * kt);
-    std::vector<float> v_sc(static_cast<size_t>(H) * HD);
+    // Reuse the large pass buffers across denoise passes. Sizes are fixed for a
+    // generation, so resize() becomes a no-op after the first pass instead of
+    // faulting and zeroing ~600 MB on every cached step.
+    auto& ws = ctx->ws;
+    auto& y_buf = ws.y_buf;
+    auto& y_q_img = ws.y_q_img;
+    auto& y_q_txt = ws.y_q_txt;
+    auto& y_sx_img = ws.y_sx_img;
+    auto& y_sx_txt = ws.y_sx_txt;
+    auto& q_fp16 = ws.q_fp16;
+    auto& k_fp16 = ws.k_fp16;
+    auto& v_fp16 = ws.v_fp16;
+    auto& attn_fp16 = ws.attn_fp16;
+    auto& up_hidden = ws.up_hidden;
+    auto& up_gate = ws.up_gate;
+    auto& q_i8 = ws.q_i8;
+    auto& k_i8 = ws.k_i8;
+    auto& q_sc = ws.q_sc;
+    auto& k_sc = ws.k_sc;
+    auto& v_u8 = ws.v_u8;
+    auto& v_sc = ws.v_sc;
+    y_buf.resize(static_cast<size_t>(S) * D);
+    y_q_img.resize(static_cast<size_t>(n_img_chunks) * m_img * D);
+    y_q_txt.resize(static_cast<size_t>(384) * D);
+    y_sx_img.resize(static_cast<size_t>(hw));
+    y_sx_txt.resize(static_cast<size_t>(std::max(1, valid_text)));
+    q_fp16.resize(static_cast<size_t>(S) * D);
+    k_fp16.resize(static_cast<size_t>(S) * D);
+    v_fp16.resize(static_cast<size_t>(S) * D);
+    attn_fp16.resize(static_cast<size_t>(S) * D);
+    up_hidden.resize(static_cast<size_t>(S) * FFN);
+    up_gate.resize(static_cast<size_t>(S) * FFN);
+    q_i8.resize(static_cast<size_t>(H) * S * HD);
+    k_i8.resize(static_cast<size_t>(H) * S * HD);
+    q_sc.resize(static_cast<size_t>(H) * S);
+    k_sc.resize(static_cast<size_t>(H) * S);
+    v_u8.resize(static_cast<size_t>(H) * n_tiles * HD * kt);
+    v_sc.resize(static_cast<size_t>(H) * HD);
 
     double t_pass0 = now_ms();
     double lin_ms = 0.0;
@@ -1128,19 +1184,7 @@ bool fast_dit_run_pass(
     int64_t clip_cnt = 0;
     int64_t tot_cnt = 0;
 
-    struct AttnSlotState {
-        int h = 0;
-        int q0 = 0;
-        int q_valid = 0;
-        int kti = 0;
-        std::vector<float> rmax;
-        std::vector<float> rsum;
-        std::vector<float> alpha;
-        std::vector<float> beta;
-        std::vector<float> tile_tmp;
-        std::vector<float> o_acc;
-    };
-    AttnSlotState attn_slots[FastDitCtx::kThreads];
+    auto& attn_slots = ws.attn_slots;
     for (int s = 0; s < FastDitCtx::kThreads; ++s) {
         attn_slots[s].rmax.resize(mq);
         attn_slots[s].rsum.resize(mq);
@@ -1247,36 +1291,38 @@ bool fast_dit_run_pass(
         const float out_mul = 20.0f * 127.0f;
         const size_t img_in_bytes = static_cast<size_t>(m_img) * D;
         const size_t txt_in_bytes = static_cast<size_t>(384) * D;
-        for (int sl = 0; sl < 4; ++sl) {
-            const int8_t* wp = up_w + static_cast<size_t>(sl) * slice_w_bytes;
-            const float* wsp = up_sc + sl * 4096;
-            __fp16* dst_base = (sl < 2) ? up_hidden.data() : up_gate.data();
-            int col_off = (sl % 2) * 4096;
-            std::atomic<int> job{0};
-            ctx->pool.run_n(n_lin_workers, [&](int t) {
-                if (t == FastDitCtx::kLinThreads) {
+        // Pin one 4096-column slice to each image worker instead of running four
+        // separate slice barriers. Every worker now copies its 12.6 MB weight
+        // slice once per layer (instead of once per slice) and streams all chunks
+        // through the same NPU model. The text worker still walks all four slices.
+        ctx->pool.run_n(n_lin_workers, [&](int t) {
+            if (t == FastDitCtx::kLinThreads) {
+                for (int sl = 0; sl < 4; ++sl) {
+                    const int8_t* wp = up_w + static_cast<size_t>(sl) * slice_w_bytes;
+                    const float* wsp = up_sc + sl * 4096;
+                    __fp16* dst_base = (sl < 2) ? up_hidden.data() : up_gate.data();
+                    int col_off = (sl % 2) * 4096;
                     std::memcpy(ctx->fc_txt_up4k.sw.ptr, wp, slice_w_bytes);
                     std::memcpy(ctx->fc_txt_up4k.si.ptr, y_q_txt.data(), txt_in_bytes);
                     ctx->fc_txt_up4k.run();
                     dequant_i8_to_fp16_neon(static_cast<const int8_t*>(ctx->fc_txt_up4k.so.ptr), wsp, y_sx_txt.data(), dst_base + static_cast<size_t>(hw) * FFN, valid_text, 4096, FFN, col_off, out_mul, nullptr, nullptr);
-                } else {
-                    bool copied_w = false;
-                    while (true) {
-                        int j = job.fetch_add(1);
-                        if (j >= n_img_chunks) break;
-                        if (!copied_w) {
-                            std::memcpy(ctx->fc_up4k[t].sw.ptr, wp, slice_w_bytes);
-                            copied_w = true;
-                        }
-                        int r0 = j * static_cast<int>(m_img);
-                        int rows = std::min(static_cast<int>(m_img), hw - r0);
-                        std::memcpy(ctx->fc_up4k[t].si.ptr, y_q_img.data() + static_cast<size_t>(j) * img_in_bytes, img_in_bytes);
-                        ctx->fc_up4k[t].run();
-                        dequant_i8_to_fp16_neon(static_cast<const int8_t*>(ctx->fc_up4k[t].so.ptr), wsp, y_sx_img.data() + r0, dst_base + static_cast<size_t>(r0) * FFN, rows, 4096, FFN, col_off, out_mul, nullptr, nullptr);
-                    }
                 }
-            });
-        }
+            } else {
+                const int sl = t;
+                const int8_t* wp = up_w + static_cast<size_t>(sl) * slice_w_bytes;
+                const float* wsp = up_sc + sl * 4096;
+                __fp16* dst_base = (sl < 2) ? up_hidden.data() : up_gate.data();
+                const int col_off = (sl % 2) * 4096;
+                std::memcpy(ctx->fc_up4k[t].sw.ptr, wp, slice_w_bytes);
+                for (int j = 0; j < n_img_chunks; ++j) {
+                    int r0 = j * static_cast<int>(m_img);
+                    int rows = std::min(static_cast<int>(m_img), hw - r0);
+                    std::memcpy(ctx->fc_up4k[t].si.ptr, y_q_img.data() + static_cast<size_t>(j) * img_in_bytes, img_in_bytes);
+                    ctx->fc_up4k[t].run();
+                    dequant_i8_to_fp16_neon(static_cast<const int8_t*>(ctx->fc_up4k[t].so.ptr), wsp, y_sx_img.data() + r0, dst_base + static_cast<size_t>(r0) * FFN, rows, 4096, FFN, col_off, out_mul, nullptr, nullptr);
+                }
+            }
+        });
     };
 
     auto run_ffn_down_add = [&](const __fp16* situ_in, const int8_t* dn_w0, const int8_t* dn_w1, const float* dn_sc, const float* gate, float* dst) {
@@ -1325,7 +1371,7 @@ bool fast_dit_run_pass(
         bool track = (li == 0 || li + 1 == ctx->num_layers);
 
         double te0 = now_ms();
-        ctx->pool.parallel_for(S, 6, [&](int s0, int s1) {
+        ctx->pool.parallel_for(S, 8, [&](int s0, int s1) {
             rmsnorm_mod_f32_to_fp16(x_inout, lv.norm1, shift_a, scale_a, y_buf.data(), s0, s1, D);
         });
         elem_ms += now_ms() - te0;
@@ -1340,13 +1386,13 @@ bool fast_dit_run_pass(
 
         double ta0 = now_ms();
         double tpq0 = now_ms();
-        ctx->pool.parallel_for(S, 6, [&](int s0, int s1) {
+        ctx->pool.parallel_for(S, 8, [&](int s0, int s1) {
             prepare_qk_head_i8(q_fp16.data(), lv.q_norm, rope, q_i8.data(), q_sc.data(), S, H, HD, s0, s1);
             prepare_qk_head_i8(k_fp16.data(), lv.k_norm, rope, k_i8.data(), k_sc.data(), S, H, HD, s0, s1);
         });
         attn_prep_qk_ms += now_ms() - tpq0;
         double tpv0 = now_ms();
-        ctx->pool.parallel_for(H, 6, [&](int h0, int h1) {
+        ctx->pool.parallel_for(H, 8, [&](int h0, int h1) {
             prepare_v_tiled_u8(v_fp16.data(), v_u8.data(), v_sc.data(), S, H, HD, static_cast<int>(kt), n_tiles, h0, h1);
         });
         attn_prep_v_ms += now_ms() - tpv0;
@@ -1624,7 +1670,7 @@ bool fast_dit_run_pass(
         lin_ms += now_ms() - tl1;
 
         double te1 = now_ms();
-        ctx->pool.parallel_for(S, 6, [&](int s0, int s1) {
+        ctx->pool.parallel_for(S, 8, [&](int s0, int s1) {
             rmsnorm_mod_f32_to_fp16(x_inout, lv.norm2, shift_f, scale_f, y_buf.data(), s0, s1, D);
         });
         elem_ms += now_ms() - te1;
@@ -1636,7 +1682,7 @@ bool fast_dit_run_pass(
         lin_ms += now_ms() - tl2;
 
         double te2 = now_ms();
-        ctx->pool.parallel_for(S, 6, [&](int s0, int s1) {
+        ctx->pool.parallel_for(S, 8, [&](int s0, int s1) {
             for (int s = s0; s < s1; ++s) {
                 moss_situ_neon(
                     up_hidden.data() + static_cast<size_t>(s) * FFN,
