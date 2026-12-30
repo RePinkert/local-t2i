@@ -30,10 +30,10 @@ CODE_EXTENSIONS = {
     ".html": "html",
     ".htm": "html",
     ".css": "css",
+    ".java": "hashline",
     ".r": "hashline",
     ".fish": "hashline",
     ".sh": "hashline",
-    ".java": "hashline",
 }
 
 SKIP_DIRS = {
@@ -886,15 +886,27 @@ def run_code_check(root, patterns):
 INSTRUCTION_BUDGETS = {
     "agents.md": 4096,
     "readme.md": 6144,
+    "handover.md": 2048,
 }
 INSTRUCTION_FILES = set(INSTRUCTION_BUDGETS)
 DOC_BUDGET_BYTES = INSTRUCTION_BUDGETS["agents.md"]
+VERIFY_SKILL_DOC = re.compile(r"^\.agents/skills/verify-[^/]+/(SKILL\.md|features/[^/]+\.md)$")
+SKILL_BUDGET_BYTES = 8192
+FEATURE_BUDGET_BYTES = 4096
+FEATURE_SECTIONS = ("## Sub-features", "## How to get to it", "## Driving it", "## Gotchas")
+
+
+def is_verify_skill_doc(rel):
+    return bool(VERIFY_SKILL_DOC.match(rel))
+
+
 REPORT_BUDGET_BYTES = 65536
 REPORT_DIR = "report/"
 
 
 def report_markdown(rel, name):
     return rel.startswith(REPORT_DIR) and name.lower().endswith(".md")
+
 
 HYGIENE_PATTERNS = (
     ("checkmark marker", re.compile(r"[✓✗]")),
@@ -952,7 +964,7 @@ def run_budget_check(root, patterns):
     if bad:
         print()
         print(
-            f"BUDGET FAILED: {bad} file(s) too large; split a log by era instead of letting it grow"
+            f"BUDGET FAILED: {bad} file(s) too large; keep portable rules, split logs by era"
         )
         return 1
     print(f"BUDGET OK: {checked} file(s) fit in budget")
@@ -965,10 +977,12 @@ def run_hygiene_check(root, patterns, doc_patterns=None):
     for full, rel in collect_files(root):
         if doc_patterns and matches_any(rel, doc_patterns):
             continue
-        keep = report_markdown(rel, full.name) or (
+        keep = report_markdown(rel, full.name) or is_verify_skill_doc(rel) or (
             "/" not in rel and full.name.lower() in INSTRUCTION_FILES and not matches_any(rel, patterns)
         )
         if not keep:
+            continue
+        if matches_any(rel, patterns):
             continue
         try:
             text = read_text(full)
@@ -1068,7 +1082,10 @@ def run_docs_check(root, patterns, doc_patterns):
             continue
         if matches_any(rel, patterns):
             continue
-        if "/" not in rel and full.name.lower() in {"readme.md", "agents.md"}:
+        if "/" not in rel and full.name.lower() in {"readme.md", "agents.md", "handover.md"}:
+            kept += 1
+            continue
+        if is_verify_skill_doc(rel):
             kept += 1
             continue
         if matches_any(rel, doc_patterns):
@@ -1079,10 +1096,79 @@ def run_docs_check(root, patterns, doc_patterns):
     if bad:
         print()
         print(
-            f"DOCS FAILED: {bad} stray document(s); only README.md and AGENTS.md are allowed"
+            f"DOCS FAILED: {bad} stray document(s); only README.md, AGENTS.md, handover.md and verify skill docs are allowed"
         )
         return 1
     print(f"DOCS OK: {kept} file(s)")
+    return 0
+
+
+def run_skills_check(root):
+    base = root / ".agents" / "skills"
+    bad = 0
+    checked = 0
+    if not base.is_dir():
+        print("SKILLS OK: 0 verify skill(s)")
+        return 0
+    for skill_dir in sorted(p for p in base.glob("verify-*") if p.is_dir()):
+        skill = skill_dir / "SKILL.md"
+        if not skill.is_file():
+            print(f"  {skill_dir.relative_to(root).as_posix()}/SKILL.md missing")
+            bad += 1
+            continue
+        checked += 1
+        text = read_text(skill)
+        lines = text.splitlines()
+        head = []
+        if lines and lines[0].strip() == "---":
+            for line in lines[1:]:
+                if line.strip() == "---":
+                    break
+                head.append(line)
+        if not any(line.startswith("name:") for line in head) or not any(
+            line.startswith("description:") for line in head
+        ):
+            print(f"  {skill.relative_to(root).as_posix()}: front matter needs name and description")
+            bad += 1
+        if len(text.encode("utf-8")) > SKILL_BUDGET_BYTES:
+            print(f"  {skill.relative_to(root).as_posix()}: over {SKILL_BUDGET_BYTES} byte budget")
+            bad += 1
+        features = skill_dir / "features"
+        index = features / "README.md"
+        if not index.is_file():
+            print(f"  {skill_dir.relative_to(root).as_posix()}/features/README.md missing")
+            bad += 1
+            continue
+        index_text = read_text(index)
+        actual = set()
+        for feature in sorted(features.glob("*.md")):
+            if feature.name.lower() == "readme.md":
+                continue
+            actual.add(feature.name)
+            if feature.stat().st_size > FEATURE_BUDGET_BYTES:
+                print(f"  {feature.relative_to(root).as_posix()}: over {FEATURE_BUDGET_BYTES} byte budget")
+                bad += 1
+            body = read_text(feature)
+            for heading in FEATURE_SECTIONS:
+                if heading not in body:
+                    print(f"  {feature.relative_to(root).as_posix()}: missing section {heading}")
+                    bad += 1
+        listed = {
+            name
+            for name in re.findall(r"[A-Za-z0-9._-]+\.md", index_text)
+            if name.lower() != "readme.md"
+        }
+        for name in sorted(actual - listed):
+            print(f"  features/{name}: not listed in features/README.md")
+            bad += 1
+        for name in sorted(listed - actual):
+            print(f"  features/README.md lists missing features/{name}")
+            bad += 1
+    if bad:
+        print()
+        print(f"SKILLS FAILED: {bad} verify skill finding(s)")
+        return 1
+    print(f"SKILLS OK: {checked} verify skill(s)")
     return 0
 
 
@@ -1132,6 +1218,7 @@ def main(argv):
         "docs",
         "budget",
         "hygiene",
+        "skills",
         "tracked",
         "hook",
         "all",
@@ -1151,6 +1238,8 @@ def main(argv):
         return run_budget_check(root, patterns)
     if mode == "hygiene":
         return run_hygiene_check(root, patterns, doc_patterns)
+    if mode == "skills":
+        return run_skills_check(root)
     if mode == "tracked":
         return run_tracked_check(root)
     if mode == "hook":
@@ -1160,8 +1249,9 @@ def main(argv):
     budget = run_budget_check(root, patterns)
     hygiene = run_hygiene_check(root, patterns, doc_patterns)
     tracked = run_tracked_check(root)
+    skills = run_skills_check(root)
     hook = run_hook_check(root) if git_tracked(root) is not None else 0
-    if code or docs or budget or hygiene or tracked or hook:
+    if code or docs or budget or hygiene or tracked or skills or hook:
         return 1
     return 0
 
