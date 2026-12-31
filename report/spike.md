@@ -531,3 +531,47 @@ APK 侧注入 `SD_RAM_HEADROOM_MB=640`（仍留 640 MiB 安全余量，实测 FH
 - 机制：把 `PassWorkspace` 提到 `FastDitCtx` 后，5 个 pass 共用同一组约 600 MB 的工作缓冲，避免每步重新 fault/清零；FFN `up_gate` 的 4 个 4096 列切片各固定给 1 个图像 NPU worker，去掉外层 4 次 barrier，并把每层图像权重拷贝从 16 份降到 4 份；文本 worker 仍顺序处理 4 个切片；两次 RMSNorm、QK 预处理、V 分块、SiTU 改用 8 线程，行/头独立，维持逐字节一致。
 - 640 旁证：`dsh_w_batch_640_p2`（`m_img=832`+缓冲复用）与 `dsh_y_overlap_640_p2`（重叠方案）输出 SHA-256 均与 640 基线 `dsh_l_slots10_640_p2` 相同；但这两轮在温度/充电状态不同的条件下运行，耗时不能与 FHD 同口径比较，只用于确认分块/重叠不改变像素。
 - 范围限制：本轮只完整复跑 FHD Prompt #2；Prompt #1/#3 与 1:1、约 16:9、2:3 样张画幅未复跑，三 prompt 硬门尚未全部验收。最大零退化收益 29.2 s 后仍距 300 秒 111.6 s；在不改模型/精度/采样路径的前提下，剩余杠杆是 linear 阶段 CPU 量化/反量化与 NPU FC 的流水化（4 个空闲线程 + 双缓冲）、QKV/UP 合并作业队列与 K/V 预处理进一步隐藏。
+
+## 2026-12-31 Qualcomm SM8475（OnePlus CPH2417 / Android 15）兼容性与 Vulkan 实测
+
+- 设备：OnePlus CPH2417，SoC `SM8475`（骁龙 8+ Gen 1），Adreno 730，总内存 15,218 MB，Android 15（SDK 35），vendor 基础版本 12；HDMI/设备无 root。
+- 硬件 HTP 版本：`/odm/lib64/QNN_lib/libQnnHtpV69Stub.so`、`/odm/lib64/libSnpeHtpV69Stub.so`（v69）；`/vendor/lib64` 无 QNN HTP 库。
+- 测试 APK：发布版 `artifacts/release/at2i-3.3.0.apk`（versionCode 19）做安装/接口/失败复现；同源码 `-Debug` 版用于 `/dev` 路由、`run-as` 与 trace 采集。
+
+### HTP / Hexagon NPU 路径
+
+| 项 | 实测结果 | 证据 |
+| --- | --- | --- |
+| 自动引擎选择 | `/health` 报 `engine_mode=auto`、`effective_engine=htp`、`npu_available=true`；`npu.arch=v73` 来自随包 `libggml-htp-v73.so`（`source=bundled_htp`），不是设备实际 HTP 版本 | `artifacts/qualcomm-sm8475/health_release.json`、`telemetry_release.json` |
+| 发布版 `/devices` | 失败：`libcdsprpc.so` 找不到 `vendor.qti.hardware.dsp-V1-ndk.so`；APK 含该文件，但发布版安装后的 `lib/arm64` 未解压它（debug 版可解压）；`/devices` 在 debug 版返回 `HTP0` | `devices.json`、`devices_debug.json`、`release_native_libs.txt` |
+| HTP 出图（debug） | 256×256、1 步、无 LoRA：0.4 s 失败；`HTP0 failed to open session : uri file:///libggml-htp-v79.so?... error 0x72`；`hex_env=GGML_HEXAGON_ARCH=v73` 同样 `error 0x72` | `htp_256_test_response.json`、`htp_v73_256_test_response.json` |
+| 发布版自动 HTP 出图 | 256×256、1 步：0.4 s 失败；先 `libcdsprpc.so` 加载失败，随后 `backend 'HTP0' was not found` | `htp_release_auto_256_response.json` |
+
+| 根因 | 说明 |
+| --- | --- |
+| 架构不匹配 | 设备只有 HTP v69；APK 仅内置 `libggml-htp-v73.so` 与 `libggml-htp-v79.so`，v73/v79 骨架在 v69 上无法打开 HTP 会话 |
+| 探测误判 | `SystemTelemetry.hasUsableNpu()` 看到随包 `libggml-htp-v*.so` 就判为可用，未要求设备 HTP 版本与随包骨架匹配；`NodeServer.run()/devices()` 还把 `GGML_HEXAGON_ARCH` 硬编码为 `v79` |
+| 打包解压 | 发布版在 Android 15 上未解压 `lib/arm64-v8a/vendor.qti.hardware.dsp-V1-ndk.so`（非 `lib*.so` 前缀），导致随包 `libcdsprpc.so` 在缺少该系统库的设备上 dlopen 失败 |
+
+### Vulkan GPU 路径
+
+手动 `POST /settings {"engine_mode":"vulkan"}` 后，通过 `POST /models/download` 在设备上安装官方 safetensors 源模型并本地预编译（`moss_image_sft_int8_convrot` 5.41 GB + `qwen3.5_9b_int8_convrot` 9.75 GB + VAE 249 MB + tokenizer 20 MB；WiFi 下载约 13 分钟，编译后 `compiled_bytes=7.49 GB`，`/models` 报 `ready=true`、`vk_ready=true`）。
+
+配置均为 `512×512`、`1:1`、`int4_wo_g128`、`steps=4`、`accel=turbo`、`cfg=1.0`、`seed=42`、prompt `a red fox on snow, cinematic`：
+
+| 运行 | LoRA | TE | 总耗时 | 分项 | 输出与画质 |
+| --- | --- | --- | ---: | --- | --- |
+| debug 首次（无 LoRA） | `use_loras=false` | 新鲜 17.2 s | 195.9 s | DiT 169.4 s、VAE 7.1 s；步骤 48.2 / 39.6 / 39.7 / 40.9 s | `pixel_healthy=true`，但 4 步无 4 步 LoRA 呈网点/彩色噪点，画质不可用；`sha256=de91faf0…` |
+| debug 第二次（启用内置 4 步 LoRA） | 4 步 rank-1，首次编译 LoRA 旁路 8.1 s | 缓存命中 0 | 280.7 s（含 LoRA 编译） | DiT 266.9 s、VAE 5.7 s；步骤 63.8 / 65.1 / 69.1 / 68.9 s；`vm_hwm=1,277,628 kB`、最小可用内存 5.58 GB | 正常雪地红狐；`sha256=c29f4b84…`，431,944 B |
+| 发布版（启用内置 4 步 LoRA，进程冷启） | 同上，LoRA 已编译 | 新鲜约 22 s | 约 297 s | 输出与 debug 完全相同 | 正常雪地红狐；`sha256=c29f4b84…`，431,944 B |
+
+- 结论：SM8475 的 Adreno 730 可以跑通 Vulkan 路径并出图正确，但 512×512 4 步冷启约 297 s（其中 DiT 约 267 s），明显慢于 MT6991 NPU 的 50.6 s；这是老款芯片上的可用性结果，不是性能回归。
+- 4 步 turbo 必须同时启用内置 4 步 LoRA；关掉 LoRA 虽仍返回 `pixel_healthy=true`，图像会退化成不可用的噪点图。
+- 次要界面问题：`/progress` 的 `backend_label` 在 `effective_engine=vulkan` 时仍显示 `Hexagon NPU (HTP0)`，而 `/settings` 显示 `Vulkan GPU (ExecuTorch)`。
+
+### 建议修复（尚未改代码）
+
+1. `SystemTelemetry` 应从设备文件（如 `/odm/lib64/QNN_lib/libQnnHtpV*Stub.so`、`/odm/lib64/libSnpeHtpV*Stub.so`、`/vendor/lib/rfsa/adsp/libQnnHtpV*Skel.so` 等）探测实际 HTP 版本，只有随包存在匹配的 `libggml-htp-v{arch}.so` 时 `hasUsableNpu()` 才为 true；SM8475（v69）应自动选 Vulkan。
+2. `NodeServer` 的 `GGML_HEXAGON_ARCH` 应使用探测到的 arch（而非固定 `v79`）；否则 v73 设备同样会失败。
+3. 发布版若需保留 Hexagon 路径，需保证 `vendor.qti.hardware.dsp-V1-ndk.so` 被解压/可加载（如作为资产在运行时释放到 `LD_LIBRARY_PATH` 目录），否则 Android 15 发布包在缺少系统库的设备上会先于 HTP 失败。
+4. `/progress` 的 `backend_label` 应按 `effective_engine` 取值，与 `/settings` 一致。
