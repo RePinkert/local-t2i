@@ -110,6 +110,295 @@ def gallery_folder():
     return Path(os.path.expanduser("~/.local/at2i/out"))
 
 
+STORAGE_CATEGORIES = (
+    ("raw_redundant", "已编译原始权重（TE/VAE）", True),
+    ("raw_dit", "原始 DiT 底模（NPU 必需）", False),
+    ("dit_w8_dup", "重复/过期 W8 缓存", True),
+    ("dit_w8_active", "NPU Fast DiT 权重缓存", False),
+    ("vk_dit_unused", "闲置 Vulkan DiT 分片", True),
+    ("compiled_core", "编译后核心（TE / VAE / Stem）", False),
+    ("gallery", "应用内画廊图片", False),
+    ("other", "LoRA / 模板 / 其他", False),
+)
+STORAGE_RECLAIMABLE = ("raw_redundant", "dit_w8_dup", "vk_dit_unused")
+
+
+def storage_base_folder():
+    root = Handler.root
+    if isinstance(root, str) and root:
+        return Path(root)
+    return Path(os.path.expanduser("~/.local/at2i"))
+
+
+def storage_vk_folder():
+    return storage_base_folder() / "vk"
+
+
+def file_bytes(path):
+    try:
+        if path.is_file():
+            return path.stat().st_size
+    except OSError:
+        pass
+    return 0
+
+
+def dir_bytes(path):
+    try:
+        if path.is_file():
+            return path.stat().st_size
+        if not path.is_dir():
+            return 0
+    except OSError:
+        return 0
+    total = 0
+    try:
+        for child in path.rglob("*"):
+            try:
+                if child.is_file():
+                    total += child.stat().st_size
+            except OSError:
+                continue
+    except OSError:
+        return total
+    return total
+
+
+def raw_dit_names(vk_root):
+    names = set()
+    state_path = vk_root / "state.json"
+    if state_path.is_file():
+        try:
+            data = json.loads(state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+        sources = data.get("sources") if isinstance(data, dict) else None
+        checkpoints = sources.get("checkpoints") if isinstance(sources, dict) else None
+        if isinstance(checkpoints, list):
+            for item in checkpoints:
+                if not isinstance(item, dict):
+                    continue
+                name = item.get("raw_file")
+                if isinstance(name, str) and name and "/" not in name and "\\" not in name and ".." not in name:
+                    names.add(name)
+    return names
+
+
+def is_raw_dit_name(name, known_names):
+    if name in known_names:
+        return True
+    low = name.lower()
+    if low.startswith("qwen3.5") or low.startswith("flux2-vae"):
+        return False
+    return "moss" in low or "dit" in low
+
+
+def raw_storage_split(vk_root):
+    raw_dir = vk_root / "raw"
+    known = raw_dit_names(vk_root)
+    dit = []
+    redundant = []
+    try:
+        entries = sorted(raw_dir.iterdir()) if raw_dir.is_dir() else []
+    except OSError:
+        entries = []
+    for entry in entries:
+        try:
+            if not entry.is_file():
+                continue
+        except OSError:
+            continue
+        if is_raw_dit_name(entry.name, known):
+            dit.append(entry)
+        else:
+            redundant.append(entry)
+    return dit, redundant
+
+
+def dit_w8_entries(vk_root):
+    active = []
+    duplicate = []
+    dit_root = vk_root / "compiled" / "dit"
+    try:
+        ckpt_dirs = sorted(dit_root.iterdir()) if dit_root.is_dir() else []
+    except OSError:
+        ckpt_dirs = []
+    for ckpt in ckpt_dirs:
+        try:
+            if not ckpt.is_dir():
+                continue
+            files = sorted(ckpt.iterdir())
+        except OSError:
+            continue
+        for entry in files:
+            try:
+                if not entry.is_file():
+                    continue
+            except OSError:
+                continue
+            name = entry.name
+            if not name.startswith("dit_w8"):
+                continue
+            if name in ("dit_w8_base.bin", "dit_w8_base.sig"):
+                active.append(entry)
+            else:
+                duplicate.append(entry)
+    return active, duplicate
+
+
+def vk_dit_unused_entries(vk_root):
+    chunks = []
+    lora_dirs = []
+    dit_root = vk_root / "compiled" / "dit"
+    try:
+        ckpt_dirs = sorted(dit_root.iterdir()) if dit_root.is_dir() else []
+    except OSError:
+        ckpt_dirs = []
+    for ckpt in ckpt_dirs:
+        try:
+            if not ckpt.is_dir():
+                continue
+            children = sorted(ckpt.iterdir())
+        except OSError:
+            continue
+        for child in children:
+            try:
+                if child.is_dir():
+                    if child.name.endswith("_lora"):
+                        lora_dirs.append(child)
+                    else:
+                        for item in sorted(child.iterdir()):
+                            if item.is_file() and item.name.startswith("moss_c") and item.name.endswith(".pte"):
+                                chunks.append(item)
+                    continue
+                if not child.is_file():
+                    continue
+            except OSError:
+                continue
+            name = child.name
+            if name.startswith("moss_c") and name.endswith(".pte"):
+                chunks.append(child)
+    return chunks, lora_dirs
+
+
+def compiled_core_bytes(vk_root):
+    compiled = vk_root / "compiled"
+    total = dir_bytes(compiled / "te") + dir_bytes(compiled / "vae")
+    dit_root = compiled / "dit"
+    try:
+        ckpt_dirs = sorted(dit_root.iterdir()) if dit_root.is_dir() else []
+    except OSError:
+        ckpt_dirs = []
+    for ckpt in ckpt_dirs:
+        try:
+            if not ckpt.is_dir():
+                continue
+            children = sorted(ckpt.iterdir())
+        except OSError:
+            continue
+        for child in children:
+            try:
+                if not child.is_dir():
+                    continue
+                for item in sorted(child.iterdir()):
+                    if item.is_file() and item.name in ("moss_stem.pte", "moss_head.pte"):
+                        total += file_bytes(item)
+            except OSError:
+                continue
+    return total
+
+
+def storage_snapshot():
+    base = storage_base_folder()
+    vk_root = storage_vk_folder()
+    dit_raw, raw_redundant = raw_storage_split(vk_root)
+    active_w8, dup_w8 = dit_w8_entries(vk_root)
+    chunks, lora_dirs = vk_dit_unused_entries(vk_root)
+    values = {
+        "raw_redundant": sum(file_bytes(item) for item in raw_redundant),
+        "raw_dit": sum(file_bytes(item) for item in dit_raw),
+        "dit_w8_dup": sum(file_bytes(item) for item in dup_w8),
+        "dit_w8_active": sum(file_bytes(item) for item in active_w8),
+        "vk_dit_unused": sum(file_bytes(item) for item in chunks) + sum(dir_bytes(item) for item in lora_dirs),
+        "compiled_core": compiled_core_bytes(vk_root),
+        "gallery": dir_bytes(gallery_folder()),
+    }
+    assigned = sum(values[key] for key in values if key != "gallery")
+    loras_bytes = 0
+    for candidate in (base / "models" / "loras", base / "loras"):
+        loras_bytes += dir_bytes(candidate)
+    values["other"] = max(0, dir_bytes(vk_root) - assigned) + loras_bytes
+    categories = []
+    reclaimable_total = 0
+    for key, label, reclaimable in STORAGE_CATEGORIES:
+        amount = int(values.get(key, 0))
+        if reclaimable:
+            reclaimable_total += amount
+        categories.append({
+            "id": key,
+            "label": label,
+            "bytes": amount,
+            "reclaimable": reclaimable,
+        })
+    try:
+        usage = shutil.disk_usage(str(base if base.exists() else Path.cwd()))
+        total_bytes = int(usage.total)
+        free_bytes = int(usage.free)
+    except OSError:
+        total_bytes = 0
+        free_bytes = 0
+    return {
+        "total_bytes": total_bytes,
+        "free_bytes": free_bytes,
+        "reclaimable_bytes": int(reclaimable_total),
+        "categories": categories,
+    }
+
+
+def cleanup_storage(targets=None):
+    if targets is None:
+        wanted = set(STORAGE_RECLAIMABLE)
+    else:
+        wanted = set(target for target in targets if target in STORAGE_RECLAIMABLE)
+    vk_root = storage_vk_folder()
+    freed = 0
+    if "raw_redundant" in wanted:
+        _, redundant = raw_storage_split(vk_root)
+        for path in redundant:
+            try:
+                size = path.stat().st_size
+                path.unlink()
+                freed += size
+            except OSError:
+                continue
+    if "dit_w8_dup" in wanted:
+        _, duplicate = dit_w8_entries(vk_root)
+        for path in duplicate:
+            try:
+                size = path.stat().st_size
+                path.unlink()
+                freed += size
+            except OSError:
+                continue
+    if "vk_dit_unused" in wanted:
+        chunks, lora_dirs = vk_dit_unused_entries(vk_root)
+        for path in chunks:
+            try:
+                size = path.stat().st_size
+                path.unlink()
+                freed += size
+            except OSError:
+                continue
+        for folder in lora_dirs:
+            try:
+                size = dir_bytes(folder)
+                shutil.rmtree(str(folder), ignore_errors=True)
+                freed += size
+            except OSError:
+                continue
+    return int(freed)
+
+
 MAX_SEED = 2147483647
 GALLERY_LOCK = threading.RLock()
 ASPECTS = ["1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3"]
@@ -482,7 +771,12 @@ class Handler(BaseHTTPRequestHandler):
         if not self.expected:
             return True
         header = self.headers.get("Authorization", "")
-        return header.strip() == "Bearer %s" % self.expected
+        if header.strip() == "Bearer %s" % self.expected:
+            return True
+        if self.headers.get("X-AT2I-Token", "").strip() == self.expected:
+            return True
+        query = parse_qs(urlsplit(self.path).query)
+        return query.get("token", [""])[0] == self.expected
 
     def send_json(self, payload, code=200):
         body = json.dumps(payload).encode("utf-8")
@@ -513,12 +807,38 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        if not self.authorized():
-            self.send_json({"error": "unauthorized"}, 401)
-            return
         split = urlsplit(self.path)
         route = split.path
         query = parse_qs(split.query)
+        if route == "/vendor/anime.min.js":
+            vendor = Path(__file__).resolve().parent / "vendor" / "anime.min.js"
+            if not vendor.is_file():
+                self.send_json({"error": "not found"}, 404)
+                return
+            self.send_bytes(vendor.read_bytes(), "application/javascript; charset=utf-8")
+            return
+        if not self.authorized():
+            self.send_json({"error": "unauthorized"}, 401)
+            return
+        if route == "/dev/runs":
+            self.send_json({"runs": []})
+            return
+        if route.startswith("/dev/runs/"):
+            self.send_json({"error": "trace not found"}, 404)
+            return
+        if route == "/storage":
+            self.send_json(storage_snapshot())
+            return
+        if route == "/telemetry":
+            self.send_json({
+                "ctx": "app",
+                "ts": int(time.time() * 1000),
+                "running": False,
+                "fast_dit_ready": False,
+                "effective_engine": "vulkan",
+                "actual_backend": "vulkan",
+            })
+            return
         if route == "/gallery":
             favorite = query.get("favorite", [""])[0] in ("1", "true")
             limit = 24
@@ -646,6 +966,41 @@ class Handler(BaseHTTPRequestHandler):
                 write_sidecar(target, side)
                 item = gallery_item(target)
             self.send_json({"ok": True, "favorite": favorite, "item": item})
+            return
+        if self.path == "/gallery/delete":
+            name = request.get("name")
+            if not isinstance(name, str) or not name:
+                self.send_json({"error": "bad name"}, 400)
+                return
+            if "/" in name or "\\" in name or ".." in name or not name.endswith(".png"):
+                self.send_json({"error": "bad name"}, 400)
+                return
+            target = gallery_folder() / name
+            if not target.is_file():
+                self.send_json({"error": "no such picture"}, 404)
+                return
+            with GALLERY_LOCK:
+                try:
+                    target.unlink()
+                    side = target.with_name(target.name + ".json")
+                    if side.is_file():
+                        side.unlink()
+                except OSError as failure:
+                    self.send_json({"error": str(failure)}, 500)
+                    return
+            self.send_json({"ok": True, "deleted": name})
+            return
+        if self.path == "/storage/cleanup":
+            targets = request.get("targets")
+            if targets is not None and not isinstance(targets, list):
+                self.send_json({"error": "targets must be a list"}, 400)
+                return
+            if isinstance(targets, list):
+                clean_targets = [item for item in targets if isinstance(item, str)]
+            else:
+                clean_targets = None
+            freed = cleanup_storage(clean_targets)
+            self.send_json({"ok": True, "freed_bytes": freed, "storage": storage_snapshot()})
             return
         if self.path != "/v1/images/generations":
             self.send_json({"error": "not found"}, 404)

@@ -4,6 +4,22 @@ import zipfile
 from pathlib import Path
 
 
+def is_native_lib(name):
+    return name.startswith("lib/") and name.endswith(".so")
+
+
+def data_offset(apk_path, info):
+    with open(apk_path, "rb") as fp:
+        fp.seek(info.header_offset)
+        header = fp.read(30)
+    if len(header) != 30:
+        raise RuntimeError(f"truncated local header for {info.filename}")
+    sig, _, _, _, _, _, _, _, _, nlen, elen = struct.unpack("<IHHHHHIIIHH", header)
+    if sig != 0x04034B50:
+        raise RuntimeError(f"bad local header for {info.filename}")
+    return info.header_offset + 30 + nlen + elen
+
+
 def align_apk(src_path, dst_path):
     src = Path(src_path)
     dst = Path(dst_path)
@@ -11,10 +27,17 @@ def align_apk(src_path, dst_path):
         for info in zin.infolist():
             data = zin.read(info.filename)
             new_info = zipfile.ZipInfo(info.filename, date_time=info.date_time)
-            is_so = info.filename.startswith("lib/") and info.filename.endswith(".so")
+            is_so = is_native_lib(info.filename)
             is_arsc = info.filename == "resources.arsc"
-            new_info.compress_type = zipfile.ZIP_STORED if (is_so or is_arsc) else info.compress_type
+            new_info.compress_type = info.compress_type
+            if is_arsc:
+                new_info.compress_type = zipfile.ZIP_STORED
+            elif is_so:
+                if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                    new_info.compress_type = zipfile.ZIP_DEFLATED
             new_info.external_attr = info.external_attr
+            new_info.internal_attr = info.internal_attr
+            new_info.create_system = info.create_system
             new_info.flag_bits = info.flag_bits & ~0x8
             if new_info.compress_type == zipfile.ZIP_STORED:
                 align = 16384 if is_so else 4
@@ -30,18 +53,23 @@ def align_apk(src_path, dst_path):
             zout.writestr(new_info, data)
 
     with zipfile.ZipFile(dst, "r") as zchk:
+        broken = zchk.testzip()
+        if broken is not None:
+            raise RuntimeError(f"zip integrity check failed at {broken}")
         for info in zchk.infolist():
-            if info.filename.startswith("lib/") and info.filename.endswith(".so"):
+            if info.filename == "resources.arsc":
                 if info.compress_type != zipfile.ZIP_STORED:
-                    raise RuntimeError(f"{info.filename} is compressed")
-                with open(dst, "rb") as fp:
-                    fp.seek(info.header_offset)
-                    sig, _, _, _, _, _, _, _, _, nlen, elen = struct.unpack("<IHHHHHIIIHH", fp.read(30))
-                    if sig != 0x04034B50:
-                        raise RuntimeError(f"bad local header for {info.filename}")
-                    data_off = info.header_offset + 30 + nlen + elen
-                    if data_off % 16384 != 0:
-                        raise RuntimeError(f"{info.filename} data offset {data_off} not 16KB aligned")
+                    raise RuntimeError("resources.arsc is compressed")
+                offset = data_offset(dst, info)
+                if offset % 4 != 0:
+                    raise RuntimeError(f"resources.arsc data offset {offset} not 4-byte aligned")
+            elif is_native_lib(info.filename):
+                if info.compress_type == zipfile.ZIP_STORED:
+                    offset = data_offset(dst, info)
+                    if offset % 16384 != 0:
+                        raise RuntimeError(f"{info.filename} data offset {offset} not 16KB aligned")
+                elif info.compress_type != zipfile.ZIP_DEFLATED:
+                    raise RuntimeError(f"{info.filename} has unsupported compression {info.compress_type}")
     print(f"ALIGN_16K_OK: {dst} ({dst.stat().st_size} bytes)")
 
 

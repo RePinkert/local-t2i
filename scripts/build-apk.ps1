@@ -65,6 +65,10 @@ $nodeAssets = Join-Path $source 'assets'
 if (Test-Path $nodeAssets) {
     Copy-Item (Join-Path $nodeAssets '*') $assets -Recurse -Force
 }
+$deviceVendor = Join-Path $root 'src\device\vendor'
+if (Test-Path $deviceVendor) {
+    Copy-Item $deviceVendor (Join-Path $assets 'vendor') -Recurse -Force
+}
 $modelsManifestPath = Join-Path $root 'models\models.manifest.json'
 if (Test-Path $modelsManifestPath) {
     $modelsManifest = Get-Content $modelsManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -183,8 +187,8 @@ foreach ($dex in Get-ChildItem (Join-Path $build 'dex') -Filter '*.dex') {
     $stream.Close()
 }
 
-function Add-StoredLib($z, $filePath, $libName) {
-    $entry = $z.CreateEntry("lib/arm64-v8a/$libName", [System.IO.Compression.CompressionLevel]::NoCompression)
+function Add-CompressedLib($z, $filePath, $libName) {
+    $entry = $z.CreateEntry("lib/arm64-v8a/$libName", [System.IO.Compression.CompressionLevel]::Optimal)
     $stream = $entry.Open()
     $bytes = [System.IO.File]::ReadAllBytes($filePath)
     $stream.Write($bytes, 0, $bytes.Length)
@@ -192,9 +196,9 @@ function Add-StoredLib($z, $filePath, $libName) {
 }
 
 $vkNames = @()
-Add-StoredLib $zip $runtimePath 'libat2isd.so'
+Add-CompressedLib $zip $runtimePath 'libat2isd.so'
 foreach ($vkSo in Get-ChildItem $soDir -Filter '*.so') {
-    Add-StoredLib $zip $vkSo.FullName $vkSo.Name
+    Add-CompressedLib $zip $vkSo.FullName $vkSo.Name
     $vkNames += $vkSo.Name
 }
 $hexNames = @()
@@ -204,11 +208,11 @@ if (Test-Path $hexDirLocal) { $hexDir = $hexDirLocal }
 if (Test-Path $hexDir) {
     $hexRuntime = Join-Path $hexDir 'sd-cli'
     if (Test-Path $hexRuntime) {
-        Add-StoredLib $zip $hexRuntime 'libat2ihex.so'
+        Add-CompressedLib $zip $hexRuntime 'libat2ihex.so'
         $hexNames += 'libat2ihex.so'
     }
     foreach ($skel in Get-ChildItem $hexDir -Filter '*.so') {
-        Add-StoredLib $zip $skel.FullName $skel.Name
+        Add-CompressedLib $zip $skel.FullName $skel.Name
         $hexNames += $skel.Name
     }
 }

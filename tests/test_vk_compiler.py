@@ -151,7 +151,7 @@ def test_runtime_lora_bypass_and_default_accel_wiring():
 def test_apk_build_does_not_duplicate_assets_sd():
     build_ps1 = (ROOT / "scripts" / "build-apk.ps1").read_text(encoding="utf-8")
     assert "Join-Path $assets 'sd'" not in build_ps1
-    assert "Add-StoredLib $zip $runtimePath 'libat2isd.so'" in build_ps1
+    assert "Add-CompressedLib $zip $runtimePath 'libat2isd.so'" in build_ps1
 
 
 def test_fast_dit_jni_contract():

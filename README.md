@@ -8,7 +8,7 @@
 powershell -File scripts\check-all.ps1
 ```
 
-依次执行 `python scripts/check.py` 与离线单元测试 `python -m pytest -q tests`（452 例，不碰真机；Fast DiT 量化仿真用例使用 numpy，档位逻辑用例需 PATH 内有 node，脚本语法检查需 PATH 内有 bash）。
+依次执行 `python scripts/check.py` 与离线单元测试 `python -m pytest -q tests`（459 例，不碰真机；Fast DiT 量化仿真用例使用 numpy，档位逻辑用例需 PATH 内有 node，脚本语法检查需 PATH 内有 bash）。
 
 ## 跑起来
 

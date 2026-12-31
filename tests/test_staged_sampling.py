@@ -53,7 +53,8 @@ def test_node_server_parses_staged_request_fields_and_defaults():
 def test_staged_request_requires_fast_dit_and_keeps_accel_enum():
     server = read(NODE_SERVER)
     gen = method_body(server, "private TinyHttp.Answer generateVulkan")
-    assert "boolean fastDitReady = NativeFastDit.isAvailable() && vkStore.rawDitFile(resolvedCkpt) != null;" in gen
+    assert "boolean fastDitReady = NativeFastDit.isAvailable() && vkStore.rawDitFile(resolvedCkpt) != null" in gen
+    assert "!vkStore.fastDitDisabledForMode()" in gen
     assert "if (stagedReq && !fastDitReady)" in gen
     assert "staged 采样需要 NNAPI FastDiT" in gen
     assert "w8StagedWanted = true;" in gen
@@ -87,13 +88,14 @@ def test_compiled_store_named_w8_variants_and_legacy_compatibility():
     assert "public File ditW8File(String ckptId) {" in store
     assert "return ditW8File(ckptId, null);" in store
     assert "public File ditW8File(String ckptId, String variant)" in store
-    assert 'return new File(d, "dit_w8.bin");' in store
-    assert 'return new File(d, "dit_w8_" + checkW8Variant(variant) + ".bin");' in store
+    assert 'return new File(d, "dit_w8_base.bin");' in store
+    assert 'return new File(d, "dit_w8_" + v + ".bin");' in store
     assert "public File ditW8SigFile(String ckptId, String variant)" in store
-    assert 'return new File(d, "dit_w8_" + checkW8Variant(variant) + ".sig");' in store
+    assert 'return new File(d, "dit_w8_base.sig");' in store
+    assert 'return new File(d, "dit_w8_" + v + ".sig");' in store
     assert "private static String checkW8Variant(String variant)" in store
     assert 'variant.matches("[A-Za-z0-9_]+")' in store
-    assert "public boolean isDitW8CacheCurrent(String ckptId, List<LoraItem> loras, String variant)" in store
+    assert "public synchronized boolean isDitW8CacheCurrent(String ckptId, List<LoraItem> loras, String variant)" in store
     assert "public void ensureDitW8Cache(" in store
     assert "String variant," in store
     assert store.count("return ditW8File(ckptId, null);") == 1
@@ -121,7 +123,7 @@ def test_compiled_store_lora_variant_hash_is_stable_and_namespaced():
 
 def test_compiled_store_cleanup_keeps_active_variants_and_checks_disk():
     store = read(VK / "CompiledStore.java")
-    cleanup = method_body(store, "public int cleanupDitW8Variants(String ckptId, String keepVariantA, String keepVariantB)")
+    cleanup = method_body(store, "public synchronized int cleanupDitW8Variants(String ckptId, String keepVariantA, String keepVariantB)")
     assert 'n.startsWith("dit_w8_")' in cleanup
     assert 'n.endsWith(".bin")' in cleanup
     assert 'n.endsWith(".sig")' in cleanup
@@ -215,7 +217,7 @@ def test_vk_pipeline_staged_request_fields_and_loop():
     assert "boolean reuseStep = !staged" in loop
     assert "store.ditW8File(ckptId, baseVariant)" in loop
     assert "store.ditW8File(ckptId, tailVariant)" in loop
-    assert "store.ditW8File(ckptId)" in loop
+    assert "store.ditW8File(ckptId, currentVariant)" in loop
     assert "NativeFastDit.nativeClose(fastDitHandle);" in loop
     assert "store.markDitW8InUse" in loop
     assert "phObj.put(\"w8_switch_ms\", w8SwitchMs);" in pipeline

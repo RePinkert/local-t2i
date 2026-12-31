@@ -183,11 +183,13 @@ def test_w8_precompile_requires_fast_dit_capability():
     assert "NativeFastDit.isAvailable()" in helper
     assert "vkStore.rawDitFile(" in helper
     gen = method_body(server, "private TinyHttp.Answer generateVulkan")
-    assert "boolean fastDitReady = NativeFastDit.isAvailable() && vkStore.rawDitFile(resolvedCkpt) != null;" in gen
+    assert "boolean fastDitReady = NativeFastDit.isAvailable() && vkStore.rawDitFile(resolvedCkpt) != null" in gen
+    assert "!vkStore.fastDitDisabledForMode()" in gen
     assert "if (stagedReq && !fastDitReady)" in gen
     assert "w8StagedWanted = false;" in gen
     run_vk = method_body(server, "private VkPipeline.Result runVkJob")
     assert "if (w8StagedWanted)" in run_vk
     pipeline = (NODE / "com" / "at2i" / "node" / "vk" / "VkPipeline.java").read_text(encoding="utf-8")
     assert "npuUsable" not in pipeline
-    assert "final boolean useFastDit = NativeFastDit.isAvailable() && store.rawDitFile(ckptId) != null;" in pipeline
+    assert "final boolean useFastDit = NativeFastDit.isAvailable() && store.rawDitFile(ckptId) != null" in pipeline
+    assert "!store.fastDitDisabledForMode()" in pipeline

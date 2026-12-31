@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
 import android.os.PowerManager;
+import android.os.StatFs;
 import android.util.Base64;
 import android.util.Log;
 
@@ -27,6 +28,7 @@ import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
@@ -190,7 +192,20 @@ public class NodeServer {
         }
         String auth = req.headers.get("authorization");
         if (auth != null && auth.startsWith("Bearer ")) {
-            return auth.substring(7).trim().equals(sessionToken);
+            if (auth.substring(7).trim().equals(sessionToken)) {
+                return true;
+            }
+        }
+        String rawPath = req.path == null ? "" : req.path;
+        int queryAt = rawPath.indexOf('?');
+        if (queryAt >= 0) {
+            String query = rawPath.substring(queryAt + 1);
+            String[] parts = query.split("&");
+            for (int i = 0; i < parts.length; i++) {
+                if (parts[i].startsWith("token=") && parts[i].substring(6).equals(sessionToken)) {
+                    return true;
+                }
+            }
         }
         return false;
     }
@@ -258,6 +273,12 @@ public class NodeServer {
             if ("POST".equals(request.method) && path.equals("/gallery/favorite")) {
                 return favorite(request);
             }
+            if ("POST".equals(request.method) && path.equals("/gallery/delete")) {
+                return deleteGallery(request);
+            }
+            if ("POST".equals(request.method) && path.equals("/storage/cleanup")) {
+                return storageCleanup(request);
+            }
             if ("POST".equals(request.method) && path.equals("/settings")) {
                 return updateSettings(request);
             }
@@ -294,7 +315,16 @@ public class NodeServer {
                 return TinyHttp.Answer.json("{\"ok\":true,\"cancelled\":true}");
             }
             if ("POST".equals(request.method) && path.equals("/models/clear-cache")) {
-                long freed = vkStore.clearRawCache();
+                boolean includeDit = false;
+                String clearBody = new String(request.body, StandardCharsets.UTF_8).trim();
+                if (!clearBody.isEmpty()) {
+                    try {
+                        JSONObject parsed = new JSONObject(clearBody);
+                        includeDit = parsed.optBoolean("include_dit", false) || parsed.optBoolean("includeDit", false);
+                    } catch (Exception ignored) {
+                    }
+                }
+                long freed = vkStore.clearRawCache(includeDit);
                 JSONObject out = vkStore.modelsStatusJson();
                 out.put("freed_bytes", freed);
                 return TinyHttp.Answer.json(out.toString());
@@ -346,14 +376,24 @@ public class NodeServer {
                 boolean isRun = running || vkGenerating.get();
                 String ph = vkGenerating.get() ? vkPhase : activePhase;
                 String bkd = "vulkan".equals(store.effectiveEngine()) ? ("vulkan:" + vkStore.currentQuant()) : actualBackend;
-                return TinyHttp.Answer.json(SystemTelemetry.sampleJson(
+                JSONObject tel = new JSONObject(SystemTelemetry.sampleJson(
                         context, activeRuntimePid, rss, peak, bkd, segmentsUsed, isRun, ph));
+                tel.put("fast_dit_ready", fastDitReadyNow());
+                tel.put("effective_engine", store.effectiveEngine());
+                tel.put("actual_backend", actualBackend.isEmpty() ? bkd : actualBackend);
+                return TinyHttp.Answer.json(tel.toString());
             }
             if (path.equals("/settings")) {
                 return TinyHttp.Answer.json(settingsJson());
             }
             if (path.equals("/gallery")) {
                 return TinyHttp.Answer.json(gallery(rawPath));
+            }
+            if (path.equals("/storage")) {
+                return TinyHttp.Answer.json(storageJson().toString());
+            }
+            if (path.equals("/vendor/anime.min.js")) {
+                return vendorAsset("anime.min.js");
             }
             if (path.startsWith("/gallery/")) {
                 return picture(path.substring("/gallery/".length()));
@@ -429,7 +469,7 @@ public class NodeServer {
     }
 
     private boolean fastDitReadyNow() {
-        if (!NativeFastDit.isAvailable()) {
+        if (!NativeFastDit.isAvailable() || vkStore.fastDitDisabledForMode()) {
             return false;
         }
         String ckpt = vkStore.activeCheckpointId();
@@ -477,6 +517,11 @@ public class NodeServer {
                         final List<CompiledStore.LoraItem> baseLoras = new ArrayList<CompiledStore.LoraItem>();
                         final boolean stagedWanted = w8StagedWanted;
                         final String tailVariant = vkStore.ditW8VariantFor(loras);
+                        if (stagedWanted) {
+                            vkStore.cleanupDitW8Variants(ckpt, CompiledStore.W8_VARIANT_BASE, tailVariant);
+                        } else {
+                            vkStore.cleanupDitW8Variants(ckpt, tailVariant, CompiledStore.W8_VARIANT_BASE);
+                        }
                         boolean needLegacy = !stagedWanted && !vkStore.isDitW8CacheCurrent(ckpt, loras);
                         boolean needBase = stagedWanted
                                 && !vkStore.isDitW8CacheCurrent(ckpt, baseLoras, CompiledStore.W8_VARIANT_BASE);
@@ -510,7 +555,6 @@ public class NodeServer {
                                 }
                             };
                             if (stagedWanted) {
-                                vkStore.cleanupDitW8Variants(ckpt, CompiledStore.W8_VARIANT_BASE, tailVariant);
                                 if (needBase) {
                                     vkStore.ensureDitW8Cache(ckpt, baseLoras, CompiledStore.W8_VARIANT_BASE, mergeCb, vkCompileCancel);
                                     if (CompiledStore.W8_VARIANT_BASE.equals(tailVariant)) {
@@ -1712,6 +1756,228 @@ public class NodeServer {
         }
     }
 
+    private TinyHttp.Answer deleteGallery(TinyHttp.Request incoming) {
+        try {
+            String text = new String(incoming.body, StandardCharsets.UTF_8);
+            JSONObject body;
+            try {
+                body = new JSONObject(text);
+            } catch (Exception badJson) {
+                return TinyHttp.Answer.jsonError(400, "bad json");
+            }
+            Object nameValue = body.opt("name");
+            if (!(nameValue instanceof String)) {
+                return TinyHttp.Answer.jsonError(400, "bad name");
+            }
+            String name = (String) nameValue;
+            if (name.isEmpty() || name.contains("/") || name.contains("\\") || name.contains("..") || !name.endsWith(".png")) {
+                return TinyHttp.Answer.jsonError(400, "bad name");
+            }
+            File png = new File(store.out(), name);
+            if (!png.isFile()) {
+                return TinyHttp.Answer.jsonError(404, "no such picture");
+            }
+            synchronized (SIDECAR_LOCK) {
+                if (!png.delete() && png.isFile()) {
+                    return TinyHttp.Answer.jsonError(500, "could not delete picture");
+                }
+                File side = sidecarFile(png);
+                if (side.isFile()) {
+                    side.delete();
+                }
+            }
+            JSONObject resp = new JSONObject();
+            resp.put("ok", true);
+            resp.put("deleted", name);
+            return TinyHttp.Answer.json(resp.toString());
+        } catch (Exception error) {
+            return TinyHttp.Answer.jsonError(400, String.valueOf(error.getMessage()));
+        }
+    }
+
+    private static long dirBytes(File path) {
+        if (path == null) {
+            return 0L;
+        }
+        if (path.isFile()) {
+            return path.length();
+        }
+        if (!path.isDirectory()) {
+            return 0L;
+        }
+        long total = 0L;
+        File[] files = path.listFiles();
+        if (files == null) {
+            return 0L;
+        }
+        for (int i = 0; i < files.length; i++) {
+            File f = files[i];
+            if (f.isDirectory()) {
+                total += dirBytes(f);
+            } else if (f.isFile()) {
+                total += f.length();
+            }
+        }
+        return total;
+    }
+
+    private long compiledCoreBytes() {
+        File compiled = vkStore.compiledDir();
+        long total = dirBytes(new File(compiled, "te")) + dirBytes(new File(compiled, "vae"));
+        File ditRoot = new File(compiled, "dit");
+        File[] ckpts = ditRoot.listFiles();
+        if (ckpts == null) {
+            return total;
+        }
+        for (int i = 0; i < ckpts.length; i++) {
+            File ckpt = ckpts[i];
+            if (!ckpt.isDirectory()) {
+                continue;
+            }
+            File[] quants = ckpt.listFiles();
+            if (quants == null) {
+                continue;
+            }
+            for (int j = 0; j < quants.length; j++) {
+                File quantDir = quants[j];
+                if (!quantDir.isDirectory()) {
+                    continue;
+                }
+                File stem = new File(quantDir, "moss_stem.pte");
+                File head = new File(quantDir, "moss_head.pte");
+                if (stem.isFile()) {
+                    total += stem.length();
+                }
+                if (head.isFile()) {
+                    total += head.length();
+                }
+            }
+        }
+        return total;
+    }
+
+    private String activeDitW8Variant() {
+        return vkStore.ditW8VariantFor(activeLoraItemsForCache());
+    }
+
+    private static void addStorageCategory(JSONArray out, String id, String label, long bytes, boolean reclaimable) throws Exception {
+        JSONObject item = new JSONObject();
+        item.put("id", id);
+        item.put("label", label);
+        item.put("bytes", bytes);
+        item.put("reclaimable", reclaimable);
+        out.put(item);
+    }
+
+    private JSONObject storageJson() throws Exception {
+        String activeCkpt = vkStore.activeCheckpointId();
+        String activeVariant = activeDitW8Variant();
+        long rawRedundant = vkStore.rawRedundantBytes();
+        long rawDit = vkStore.rawDitBytes();
+        long w8Dup = vkStore.ditW8RedundantBytes(activeCkpt, activeVariant);
+        long w8Active = vkStore.ditW8ActiveBytes(activeCkpt, activeVariant);
+        long vkDitUnused = fastDitReadyNow() ? vkStore.vkDitUnusedBytes() : 0L;
+        long compiledCore = compiledCoreBytes();
+        long galleryBytes = dirBytes(store.out());
+        long vkTotal = dirBytes(vkStore.rootDir());
+        long assigned = rawRedundant + rawDit + w8Dup + w8Active + vkDitUnused + compiledCore;
+        long other = Math.max(0L, vkTotal - assigned) + dirBytes(store.loras());
+        JSONArray categories = new JSONArray();
+        addStorageCategory(categories, "raw_redundant", "已编译原始权重（TE/VAE）", rawRedundant, true);
+        addStorageCategory(categories, "raw_dit", "原始 DiT 底模（NPU 必需）", rawDit, false);
+        addStorageCategory(categories, "dit_w8_dup", "重复/过期 W8 缓存", w8Dup, true);
+        addStorageCategory(categories, "dit_w8_active", "NPU Fast DiT 权重缓存", w8Active, false);
+        addStorageCategory(categories, "vk_dit_unused", "闲置 Vulkan DiT 分片", vkDitUnused, true);
+        addStorageCategory(categories, "compiled_core", "编译后核心（TE / VAE / Stem）", compiledCore, false);
+        addStorageCategory(categories, "gallery", "应用内画廊图片", galleryBytes, false);
+        addStorageCategory(categories, "other", "LoRA / 模板 / 其他", other, false);
+        long totalBytes = 0L;
+        long freeBytes = 0L;
+        try {
+            StatFs sf = new StatFs(vkStore.rootDir().getAbsolutePath());
+            totalBytes = sf.getTotalBytes();
+            freeBytes = sf.getAvailableBytes();
+        } catch (Exception ignored) {
+        }
+        JSONObject out = new JSONObject();
+        out.put("total_bytes", totalBytes);
+        out.put("free_bytes", freeBytes);
+        out.put("reclaimable_bytes", rawRedundant + w8Dup + vkDitUnused);
+        out.put("categories", categories);
+        return out;
+    }
+
+    private TinyHttp.Answer storageCleanup(TinyHttp.Request incoming) {
+        try {
+            String text = new String(incoming.body, StandardCharsets.UTF_8).trim();
+            JSONObject body = null;
+            if (!text.isEmpty()) {
+                try {
+                    body = new JSONObject(text);
+                } catch (Exception badJson) {
+                    return TinyHttp.Answer.jsonError(400, "bad json");
+                }
+            }
+            HashSet<String> targets = new HashSet<String>();
+            if (body != null && body.has("targets")) {
+                Object value = body.opt("targets");
+                if (!(value instanceof JSONArray)) {
+                    return TinyHttp.Answer.jsonError(400, "targets must be a list");
+                }
+                JSONArray arr = (JSONArray) value;
+                for (int i = 0; i < arr.length(); i++) {
+                    Object item = arr.opt(i);
+                    if (item instanceof String) {
+                        targets.add((String) item);
+                    }
+                }
+            } else {
+                targets.add("raw_redundant");
+                targets.add("dit_w8_dup");
+                targets.add("vk_dit_unused");
+            }
+            long freed = 0L;
+            String activeCkpt = vkStore.activeCheckpointId();
+            String activeVariant = activeDitW8Variant();
+            if (targets.contains("raw_redundant")) {
+                freed += vkStore.clearRawRedundant();
+            }
+            if (targets.contains("dit_w8_dup")) {
+                freed += vkStore.cleanupDuplicateDitW8(activeCkpt, activeVariant);
+            }
+            if (targets.contains("vk_dit_unused") && fastDitReadyNow()) {
+                freed += vkStore.cleanupVkDitUnused();
+            }
+            JSONObject out = new JSONObject();
+            out.put("ok", true);
+            out.put("freed_bytes", freed);
+            out.put("storage", storageJson());
+            return TinyHttp.Answer.json(out.toString());
+        } catch (Exception error) {
+            return TinyHttp.Answer.jsonError(400, String.valueOf(error.getMessage()));
+        }
+    }
+
+    private TinyHttp.Answer vendorAsset(String name) {
+        try {
+            InputStream in = context.getAssets().open("vendor/" + name);
+            byte[] body;
+            try {
+                body = readAll(in);
+            } finally {
+                in.close();
+            }
+            TinyHttp.Answer answer = new TinyHttp.Answer();
+            answer.type = "application/javascript; charset=utf-8";
+            answer.body = body;
+            return answer;
+        } catch (Exception missing) {
+            TinyHttp.Answer notFound = TinyHttp.Answer.json("{\"error\":\"not found\"}");
+            notFound.code = 404;
+            return notFound;
+        }
+    }
+
     private TinyHttp.Answer generate(TinyHttp.Request incoming) throws Exception {
         if (!BUSY.compareAndSet(false, true)) {
             TinyHttp.Answer busy = TinyHttp.Answer.json("{\"error\":\"another generation is already running\"}");
@@ -2350,7 +2616,8 @@ public class NodeServer {
             final boolean wantB64 = body.optBoolean("include_b64", false) || text.contains("\"b64_json\"");
 
             String resolvedCkpt = (reqCheckpoint == null || reqCheckpoint.isEmpty()) ? vkStore.activeCheckpointId() : reqCheckpoint;
-            boolean fastDitReady = NativeFastDit.isAvailable() && vkStore.rawDitFile(resolvedCkpt) != null;
+            boolean fastDitReady = NativeFastDit.isAvailable() && vkStore.rawDitFile(resolvedCkpt) != null
+                    && !vkStore.fastDitDisabledForMode();
             if (stagedReq && !fastDitReady) {
                 throw new IllegalStateException("staged 采样需要 NNAPI FastDiT 与可用的原始 DiT 权重");
             }

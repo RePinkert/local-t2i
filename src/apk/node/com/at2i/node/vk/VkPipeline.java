@@ -321,7 +321,8 @@ public final class VkPipeline {
         if (!store.isTeReady(quant)) {
             throw new IOException("内核 " + quant + " 的文本编码器尚未预编译，请先在「模型准备」里预编译该内核");
         }
-        if (!store.isDitReady(ckptId, quant)) {
+        final boolean useFastDit = NativeFastDit.isAvailable() && store.rawDitFile(ckptId) != null && !store.fastDitDisabledForMode();
+        if (!store.isDitReady(ckptId, quant) && !(!useFastDit && store.hasDitStemHead(ckptId, quant))) {
             throw new IOException("当前底座模型尚未针对 " + quant + " 内核完成本地预编译，请先在「模型准备」里预编译该内核");
         }
 
@@ -406,7 +407,6 @@ public final class VkPipeline {
 
         checkCancel(cancel);
         final boolean useLoraOverlay = req.loras != null && !req.loras.isEmpty();
-        final boolean useFastDit = NativeFastDit.isAvailable() && store.rawDitFile(ckptId) != null;
         final int reqBaseSteps = req.baseSteps;
         final int reqTailSteps = req.tailSteps;
         if (reqBaseSteps < 0 || reqTailSteps < 0) {
@@ -422,6 +422,7 @@ public final class VkPipeline {
                 ? new ArrayList<CompiledStore.LoraItem>() : req.loras;
         final String baseVariant = CompiledStore.W8_VARIANT_BASE;
         final String tailVariant = staged ? store.ditW8VariantFor(tailLoras) : null;
+        final String currentVariant = store.ditW8VariantFor(tailLoras);
         samplerPhase[0] = "repack";
         long repack0 = System.nanoTime();
         store.ensureDitTier(ckptId, quant, tier, new CompiledStore.ProgressCb() {
@@ -448,9 +449,11 @@ public final class VkPipeline {
                         store.ensureDitW8Cache(ckptId, tailLoras, tailVariant, mergeCb, cancel);
                     }
                 } else {
+                    store.cleanupDitW8Variants(ckptId, currentVariant, baseVariant);
                     store.ensureDitW8Cache(ckptId, req.loras, mergeCb, cancel);
                 }
             } else {
+                store.cleanupDitW8Variants(ckptId, currentVariant, baseVariant);
                 store.ensureDitW8Cache(ckptId, req.loras, mergeCb, cancel);
             }
         } else if (useLoraOverlay) {
@@ -473,7 +476,7 @@ public final class VkPipeline {
                             ? baseW8File : store.ditW8File(ckptId, tailVariant);
                 }
             } else if (tailSteps > 0) {
-                tailW8File = store.ditW8File(ckptId);
+                tailW8File = store.ditW8File(ckptId, tailVariant);
             }
         }
 
@@ -719,7 +722,7 @@ public final class VkPipeline {
                         store.markDitW8InUse(tailW8File.getAbsolutePath(), true);
                     }
                 } else {
-                    openW8Path = store.ditW8File(ckptId).getAbsolutePath();
+                    openW8Path = store.ditW8File(ckptId, currentVariant).getAbsolutePath();
                 }
                 fastDitHandle = NativeFastDit.nativeOpen(openW8Path);
                 if (fastDitHandle <= 0L) {
@@ -1033,7 +1036,7 @@ public final class VkPipeline {
             }
             cfgObj.put("tail_lora_names", tailNames);
             cfgObj.put("w8_base_variant", baseSteps > 0 ? baseVariant : "");
-            cfgObj.put("w8_tail_variant", baseSteps > 0 ? (tailSteps > 0 ? tailVariant : "") : "legacy");
+            cfgObj.put("w8_tail_variant", baseSteps > 0 ? (tailSteps > 0 ? tailVariant : "") : currentVariant);
             if (baseW8File != null) {
                 cfgObj.put("w8_base_path", baseW8File.getAbsolutePath());
                 cfgObj.put("w8_base_bytes", baseW8File.length());
