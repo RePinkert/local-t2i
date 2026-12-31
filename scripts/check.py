@@ -1,5 +1,6 @@
 import ast
 import io
+import json
 import os
 import re
 import shutil
@@ -30,7 +31,17 @@ CODE_EXTENSIONS = {
     ".html": "html",
     ".htm": "html",
     ".css": "css",
-    ".java": "hashline",
+    ".java": "cstyle",
+    ".c": "cstyle",
+    ".cc": "cstyle",
+    ".cpp": "cstyle",
+    ".h": "cstyle",
+    ".hpp": "cstyle",
+    ".xml": "xml",
+    ".yaml": "hashline",
+    ".yml": "hashline",
+    ".toml": "hashline",
+    ".ipynb": "ipynb",
     ".r": "hashline",
     ".fish": "hashline",
     ".sh": "hashline",
@@ -152,8 +163,13 @@ def iter_files(root, patterns):
             yield full, rel
 
 
-def python_docstring_spans(text, spans):
-    tree = ast.parse(text)
+def python_docstring_spans(text, spans, rewrite=False):
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        if not rewrite:
+            raise
+        return
     lines = text.splitlines(keepends=True)
     starts = []
     total = 0
@@ -182,10 +198,10 @@ def python_docstring_spans(text, spans):
             continue
         start = to_offset(first.lineno, first.col_offset)
         end = to_offset(first.end_lineno, first.end_col_offset)
-        spans.append((start, end, "pass" if len(body) == 1 else ""))
+        spans.append((start, end, "pass" if rewrite and len(body) == 1 else ""))
 
 
-def python_spans(text):
+def python_spans(text, rewrite=False):
     spans = []
     stream = io.StringIO(text)
     for tok in tokenize.generate_tokens(stream.readline):
@@ -193,7 +209,7 @@ def python_spans(text):
             start = _offset(text, tok.start)
             end = _offset(text, tok.end)
             spans.append((start, end, ""))
-    python_docstring_spans(text, spans)
+    python_docstring_spans(text, spans, rewrite)
     return spans
 
 
@@ -330,7 +346,11 @@ def js_spans(text):
             i = j
             continue
         c = text[i]
-        if c == "/" and i + 1 < n and text[i + 1] == "/":
+        if c == "/" and i > 0 and text[i - 1] == "<":
+            i += 1
+            regex_ok = False
+            continue
+        if c == "/" and i + 1 < n and text[i + 1] == "/" and not (i > 0 and text[i - 1] == ":"):
             return_mode = mode
             mode = "line"
             continue
@@ -466,7 +486,7 @@ def powershell_spans(text):
         if c == "@" and i + 1 < n and text[i + 1] in "'\"" and i + 2 < n and text[i + 2] in "\r\n" and at_here_start(text, i):
             end = scan_here(i)
             if end is not None:
-                spans.append((i, end, "pass"))
+                spans.append((i, end, "keep"))
                 i = end
                 continue
         if c == "'":
@@ -622,6 +642,78 @@ def hashline_spans(text):
     return spans
 
 
+def cstyle_spans(text):
+    n = len(text)
+    i = 0
+    spans = []
+    while i < n:
+        c = text[i]
+        if text.startswith('"""', i):
+            end = text.find('"""', i + 3)
+            i = n if end < 0 else end + 3
+            continue
+        if c == '"':
+            j = i + 1
+            while j < n:
+                if text[j] == "\\":
+                    j += 2
+                    continue
+                if text[j] == '"':
+                    j += 1
+                    break
+                if text[j] == "\n":
+                    break
+                j += 1
+            i = j
+            continue
+        if c == "'":
+            if i > 0 and text[i - 1].isdigit() and i + 1 < n and text[i + 1].isdigit():
+                i += 1
+                continue
+            j = i + 1
+            while j < n:
+                if text[j] == "\\":
+                    j += 2
+                    continue
+                if text[j] == "'":
+                    j += 1
+                    break
+                if text[j] == "\n":
+                    break
+                j += 1
+            i = j
+            continue
+        if c == "/" and i + 1 < n and text[i + 1] == "/":
+            end = text.find("\n", i)
+            end = n if end < 0 else end
+            spans.append((i, end, ""))
+            i = end
+            continue
+        if c == "/" and i + 1 < n and text[i + 1] == "*":
+            end = text.find("*/", i + 2)
+            end = n if end < 0 else end + 2
+            spans.append((i, end, ""))
+            i = end
+            continue
+        i += 1
+    return spans
+
+
+def xml_spans(text):
+    n = len(text)
+    i = 0
+    spans = []
+    while i < n:
+        start = text.find("<!--", i)
+        if start < 0:
+            break
+        end = text.find("-->", start + 4)
+        end = n if end < 0 else end + 3
+        spans.append((start, end, ""))
+        i = end
+    return spans
+
+
 def css_spans(text):
     n = len(text)
     i = 0
@@ -695,6 +787,8 @@ DISPATCH = {
     "vbs": vbs_spans,
     "cmd": cmd_spans,
     "hashline": hashline_spans,
+    "cstyle": cstyle_spans,
+    "xml": xml_spans,
     "css": css_spans,
     "html": html_spans,
 }
@@ -718,22 +812,27 @@ def is_shebang(text, start):
     return text[start:].startswith("#!") and not text[:start].strip()
 
 
-def find_spans(path, text):
+def find_spans(path, text, rewrite=False):
+    if code_kind(path) == "ipynb":
+        return []
     entry = is_entry(path)
-    spans = DISPATCH[code_kind(path)](text)
+    kind = code_kind(path)
+    spans = python_spans(text, rewrite) if kind == "python" else DISPATCH[kind](text)
     spans = [
         s
         for s in spans
-        if not is_directive(text, s[0]) and not (entry and is_shebang(text, s[0]))
+        if not is_directive(path, text, s[0]) and not (entry and is_shebang(text, s[0]))
     ]
     return merge_spans(spans)
 
 
 def is_neutral(span):
-    return span[2] == "pass"
+    return span[2] in ("pass", "keep")
 
 
-def is_directive(text, start):
+def is_directive(path, text, start):
+    if path.suffix.lower() not in {".ps1", ".psm1"}:
+        return False
     body = text[start:].lstrip().lower()
     return any(body.startswith(prefix) for prefix in DIRECTIVE_PREFIXES)
 
@@ -853,6 +952,41 @@ def report(path, spans, text, limit=4):
         print(f"  {path}  (+{len(spans) - limit} more)")
 
 
+def python_cell_spans(code):
+    try:
+        spans = python_spans(code)
+    except (SyntaxError, tokenize.TokenError):
+        spans = []
+        try:
+            for tok in tokenize.generate_tokens(io.StringIO(code).readline):
+                if tok.type == tokenize.COMMENT:
+                    spans.append((_offset(code, tok.start), _offset(code, tok.end), ""))
+        except tokenize.TokenError:
+            pass
+    return merge_spans([s for s in spans if not is_neutral(s)])
+
+
+def ipynb_hits(text):
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError("notebook root is not an object")
+    hits = []
+    for idx, cell in enumerate(data.get("cells", []), 1):
+        if not isinstance(cell, dict) or cell.get("cell_type") != "code":
+            continue
+        src = cell.get("source", [])
+        if isinstance(src, str):
+            src = [src]
+        code = "".join(part for part in src if isinstance(part, str))
+        for start, end, _repl in python_cell_spans(code):
+            lineno = code.count("\n", 0, start) + 1
+            body = code[start:end].strip().replace("\n", " ")
+            if len(body) > 70:
+                body = body[:70] + "..."
+            hits.append((idx, lineno, body))
+    return hits
+
+
 def run_code_check(root, patterns):
     bad = 0
     total_files = 0
@@ -861,6 +995,23 @@ def run_code_check(root, patterns):
         try:
             text = read_text(full)
         except OSError:
+            continue
+        if full.suffix.lower() == ".ipynb":
+            total_files += 1
+            try:
+                hits = ipynb_hits(text)
+            except (ValueError, SyntaxError, tokenize.TokenError) as exc:
+                print(f"  {rel}  UNPARSEABLE: {exc}")
+                bad += 1
+                continue
+            if hits:
+                bad += 1
+                total_spans += len(hits)
+                print(f"{rel}  ({len(hits)})")
+                for idx, lineno, body in hits[:4]:
+                    print(f"  {rel}:cell{idx}:{lineno}  {body}")
+                if len(hits) > 4:
+                    print(f"  {rel}  (+{len(hits) - 4} more)")
             continue
         try:
             spans = find_spans(full, text)
@@ -889,10 +1040,9 @@ INSTRUCTION_BUDGETS = {
     "handover.md": 2048,
 }
 INSTRUCTION_FILES = set(INSTRUCTION_BUDGETS)
-DOC_BUDGET_BYTES = INSTRUCTION_BUDGETS["agents.md"]
 VERIFY_SKILL_DOC = re.compile(r"^\.agents/skills/verify-[^/]+/(SKILL\.md|features/[^/]+\.md)$")
-SKILL_BUDGET_BYTES = 8192
-FEATURE_BUDGET_BYTES = 4096
+SKILL_BUDGET_CHARS = 8192
+FEATURE_BUDGET_CHARS = 4096
 FEATURE_SECTIONS = ("## Sub-features", "## How to get to it", "## Driving it", "## Gotchas")
 
 
@@ -900,7 +1050,7 @@ def is_verify_skill_doc(rel):
     return bool(VERIFY_SKILL_DOC.match(rel))
 
 
-REPORT_BUDGET_BYTES = 65536
+REPORT_BUDGET_CHARS = 65536
 REPORT_DIR = "report/"
 
 
@@ -909,11 +1059,18 @@ def report_markdown(rel, name):
 
 
 HYGIENE_PATTERNS = (
-    ("checkmark marker", re.compile(r"[✓✗]")),
-    ("hardcoded local path", re.compile(r"(?i)[a-z]:\\(?:users|yet)\\")),
+    ("checkmark marker", re.compile(r"[✓✗✅❌]")),
+    (
+        "hardcoded local path",
+        re.compile(
+            r"(?i)(?<![a-z0-9])[a-z]:[\\/](?![\\/])|(?<![A-Za-z0-9])/(?:Users|home|mnt/[a-z])/[A-Za-z0-9]"
+        ),
+    ),
     (
         "device private fact",
-        re.compile(r"(?i)\b(?:this|that) (?:tablet|phone|device|host|machine|gpu)\b|这台"),
+        re.compile(
+            r"(?i)\b(?:this|that) (?:tablet|phone)\b|这台|\b(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}\b"
+        ),
     ),
 )
 
@@ -921,6 +1078,7 @@ TRACKED_TOP_DIRS = frozenset(
     {
         "artifacts",
         "runs",
+        "out",
         ".scratch",
         "tools",
         "models",
@@ -932,12 +1090,16 @@ TRACKED_TOP_DIRS = frozenset(
         ".ruff_cache",
     }
 )
+TRACKED_PREFIXES = ("public/captures/", "public/audio/")
 TRACKED_ALLOW = frozenset({"models/models.manifest.json"})
 SECRET_NAME = re.compile(
     r"(?i)(^|[^a-z])(cookies?|tokens?|secrets?|credentials?)([^a-z]|$)"
     r"|keystore|adbkey|id_rsa|\.pem$|\.key$"
 )
-HOOK_HINTS = ("test", "pytest", "check-all", "ruff", "node --check")
+SECRET_ALLOW = re.compile(
+    r"(?i)^tokens?(?:[_-](?:count|counts|analysis|stats|statistics|usage|metrics|vocab|vocabulary|ids|map|table|report)s?)\.(?:json|csv|tsv|txt|parquet)$"
+)
+HOOK_HINTS = ("test", "pytest", "check-all")
 
 
 def run_budget_check(root, patterns):
@@ -947,20 +1109,20 @@ def run_budget_check(root, patterns):
         key = full.name.lower()
         limit = None
         if report_markdown(rel, full.name):
-            limit = REPORT_BUDGET_BYTES
+            limit = REPORT_BUDGET_CHARS
         elif "/" not in rel and key in INSTRUCTION_BUDGETS and not matches_any(rel, patterns):
             limit = INSTRUCTION_BUDGETS[key]
         if limit is None:
             continue
         try:
-            size = len(read_text(full).encode("utf-8"))
+            size = len(read_text(full))
         except OSError:
             continue
         checked += 1
         if size > limit:
             bad += 1
             over = size - limit
-            print(f"  {rel}  {over} bytes over the {limit} byte budget")
+            print(f"  {rel}  {over} characters over the {limit} character budget")
     if bad:
         print()
         print(
@@ -981,8 +1143,6 @@ def run_hygiene_check(root, patterns, doc_patterns=None):
             "/" not in rel and full.name.lower() in INSTRUCTION_FILES and not matches_any(rel, patterns)
         )
         if not keep:
-            continue
-        if matches_any(rel, patterns):
             continue
         try:
             text = read_text(full)
@@ -1032,7 +1192,11 @@ def tracked_violation(rel):
         return None
     if parts[0] in TRACKED_TOP_DIRS:
         return "generated output and vendored trees stay out of the repo"
-    if not name.endswith(".example") and SECRET_NAME.search(name):
+    if rel.startswith(TRACKED_PREFIXES):
+        return "generated output stays out of the repo"
+    if name.lower().endswith((".log", ".pid")):
+        return "logs and pid files stay out of the repo"
+    if not name.endswith(".example") and SECRET_NAME.search(name) and not SECRET_ALLOW.match(name):
         return "credentials live in .secrets, repo copies are .example templates"
     return None
 
@@ -1042,6 +1206,9 @@ def run_tracked_check(root):
     if names is None:
         print("TRACKED SKIP: not a git repository")
         return 0
+    if not names:
+        print("TRACKED FAILED: no tracked files; make the first commit")
+        return 1
     bad = 0
     for rel in sorted(names):
         reason = tracked_violation(rel)
@@ -1056,17 +1223,83 @@ def run_tracked_check(root):
     return 0
 
 
+def git_check_ignore(root, rel):
+    proc = subprocess.run(
+        ["git", "-C", str(root), "check-ignore", "-q", "--no-index", rel],
+        capture_output=True,
+        check=False,
+    )
+    return proc.returncode == 0
+
+
+def run_gitignore_check(root):
+    ignore = root / ".gitignore"
+    if not ignore.is_file():
+        print("GITIGNORE FAILED: .gitignore is missing")
+        return 1
+    if not (root / ".git").exists():
+        print("GITIGNORE SKIP: not a git repository")
+        return 0
+    bad = 0
+    if git_check_ignore(root, "probe.example"):
+        print("  .gitignore must not ignore *.example templates")
+        bad += 1
+    docs = [root / name for name in ("README.md", "AGENTS.md") if (root / name).is_file()]
+    mentions = (root / ".secrets").exists() or any(".secrets" in read_text(path) for path in docs)
+    if mentions and not git_check_ignore(root, ".secrets/probe"):
+        print("  .gitignore must ignore .secrets/")
+        bad += 1
+    if bad:
+        print()
+        print(f"GITIGNORE FAILED: {bad} finding(s)")
+        return 1
+    print("GITIGNORE OK: credential and template rules keep")
+    return 0
+
+
 def run_hook_check(root):
     hook = root / "hooks" / "pre-commit"
     if not hook.is_file():
         print("HOOK FAILED: hooks/pre-commit is missing")
         return 1
     text = read_text(hook)
+    lines = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        first = re.split(r"\s+", line, maxsplit=1)[0].lower()
+        if first in {"echo", "printf", "true", ":", "exit", "set"}:
+            continue
+        lines.append(line)
     missing = []
-    if "check.py" not in text:
+    if not any("check.py" in line for line in lines):
         missing.append("scripts/check.py")
-    if not any(hint in text for hint in HOOK_HINTS):
+    if not any(any(hint in line.lower() for hint in HOOK_HINTS) for line in lines):
         missing.append("one test command")
+    if (root / ".git").exists():
+        try:
+            proc = subprocess.run(
+                ["git", "-C", str(root), "config", "--get", "core.hooksPath"],
+                capture_output=True,
+                check=False,
+            )
+        except OSError:
+            proc = None
+        if proc is None or proc.stdout.decode("utf-8", "replace").strip() != "hooks":
+            missing.append("git core.hooksPath=hooks")
+        try:
+            proc = subprocess.run(
+                ["git", "-C", str(root), "ls-files", "-s", "--", "hooks/pre-commit"],
+                capture_output=True,
+                check=False,
+            )
+        except OSError:
+            proc = None
+        if proc is not None and proc.returncode == 0:
+            fields = proc.stdout.decode("utf-8", "replace").strip().split()
+            if fields and fields[0] != "100755":
+                missing.append("executable hook mode 100755")
     if missing:
         print(f"HOOK FAILED: hooks/pre-commit must run {' and '.join(missing)}")
         return 1
@@ -1080,9 +1313,10 @@ def run_docs_check(root, patterns, doc_patterns):
     for full, rel in collect_files(root):
         if not full.name.lower().endswith(".md"):
             continue
-        if matches_any(rel, patterns):
-            continue
         if "/" not in rel and full.name.lower() in {"readme.md", "agents.md", "handover.md"}:
+            kept += 1
+            continue
+        if report_markdown(rel, full.name):
             kept += 1
             continue
         if is_verify_skill_doc(rel):
@@ -1130,8 +1364,8 @@ def run_skills_check(root):
         ):
             print(f"  {skill.relative_to(root).as_posix()}: front matter needs name and description")
             bad += 1
-        if len(text.encode("utf-8")) > SKILL_BUDGET_BYTES:
-            print(f"  {skill.relative_to(root).as_posix()}: over {SKILL_BUDGET_BYTES} byte budget")
+        if len(text) > SKILL_BUDGET_CHARS:
+            print(f"  {skill.relative_to(root).as_posix()}: over {SKILL_BUDGET_CHARS} character budget")
             bad += 1
         features = skill_dir / "features"
         index = features / "README.md"
@@ -1145,10 +1379,11 @@ def run_skills_check(root):
             if feature.name.lower() == "readme.md":
                 continue
             actual.add(feature.name)
-            if feature.stat().st_size > FEATURE_BUDGET_BYTES:
-                print(f"  {feature.relative_to(root).as_posix()}: over {FEATURE_BUDGET_BYTES} byte budget")
+            feature_text = read_text(feature)
+            if len(feature_text) > FEATURE_BUDGET_CHARS:
+                print(f"  {feature.relative_to(root).as_posix()}: over {FEATURE_BUDGET_CHARS} character budget")
                 bad += 1
-            body = read_text(feature)
+            body = feature_text
             for heading in FEATURE_SECTIONS:
                 if heading not in body:
                     print(f"  {feature.relative_to(root).as_posix()}: missing section {heading}")
@@ -1182,10 +1417,11 @@ def run_strip(root, patterns):
         except OSError:
             continue
         try:
-            spans = find_spans(full, original)
+            spans = find_spans(full, original, rewrite=True)
         except (SyntaxError, tokenize.TokenError, ValueError) as exc:
             skipped.append(f"{rel} ({exc})")
             continue
+        spans = [s for s in spans if s[2] != "keep"]
         if not spans:
             continue
         cleaned = strip_spans(original, spans)
@@ -1220,6 +1456,7 @@ def main(argv):
         "hygiene",
         "skills",
         "tracked",
+        "gitignore",
         "hook",
         "all",
     }:
@@ -1242,6 +1479,8 @@ def main(argv):
         return run_skills_check(root)
     if mode == "tracked":
         return run_tracked_check(root)
+    if mode == "gitignore":
+        return run_gitignore_check(root)
     if mode == "hook":
         return run_hook_check(root)
     code = run_code_check(root, patterns)
@@ -1249,9 +1488,10 @@ def main(argv):
     budget = run_budget_check(root, patterns)
     hygiene = run_hygiene_check(root, patterns, doc_patterns)
     tracked = run_tracked_check(root)
+    gitignore = run_gitignore_check(root)
     skills = run_skills_check(root)
     hook = run_hook_check(root) if git_tracked(root) is not None else 0
-    if code or docs or budget or hygiene or tracked or skills or hook:
+    if code or docs or budget or hygiene or tracked or gitignore or skills or hook:
         return 1
     return 0
 

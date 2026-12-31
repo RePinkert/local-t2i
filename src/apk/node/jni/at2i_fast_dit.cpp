@@ -608,6 +608,52 @@ static double now_ms() {
     return std::chrono::duration<double, std::milli>(clock::now().time_since_epoch()).count();
 }
 
+struct AttentionAffinityMasks {
+    cpu_set_t little{};
+    cpu_set_t big{};
+    int little_count = 0;
+    int big_count = 0;
+    bool valid = false;
+};
+
+static AttentionAffinityMasks detect_attention_affinity_masks() {
+    AttentionAffinityMasks masks;
+    CPU_ZERO(&masks.little);
+    CPU_ZERO(&masks.big);
+    cpu_set_t allowed{};
+    if (sched_getaffinity(0, sizeof(allowed), &allowed) != 0) return masks;
+    long long freq[CPU_SETSIZE] = {};
+    long long min_freq = -1;
+    long long max_freq = 0;
+    for (int c = 0; c < CPU_SETSIZE; ++c) {
+        if (!CPU_ISSET(c, &allowed)) continue;
+        char path[128];
+        std::snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", c);
+        FILE* file = std::fopen(path, "r");
+        if (!file) return masks;
+        long long value = 0;
+        int scanned = std::fscanf(file, "%lld", &value);
+        std::fclose(file);
+        if (scanned != 1 || value <= 0) return masks;
+        freq[c] = value;
+        if (min_freq < 0 || value < min_freq) min_freq = value;
+        if (value > max_freq) max_freq = value;
+    }
+    if (min_freq <= 0 || max_freq * 10 <= min_freq * 12) return masks;
+    for (int c = 0; c < CPU_SETSIZE; ++c) {
+        if (!CPU_ISSET(c, &allowed) || freq[c] <= 0) continue;
+        if (freq[c] * 10 <= min_freq * 12) {
+            CPU_SET(c, &masks.little);
+            ++masks.little_count;
+        } else {
+            CPU_SET(c, &masks.big);
+            ++masks.big_count;
+        }
+    }
+    masks.valid = masks.little_count > 0 && masks.big_count > 0;
+    return masks;
+}
+
 static inline float32x4_t fast_exp_neg_neon(float32x4_t x) {
     x = vmaxq_f32(x, vdupq_n_f32(-16.0f));
     float32x4_t z = vmulq_n_f32(x, 1.44269504f);
@@ -1097,33 +1143,47 @@ static void softmax_tile_to_u8(
     int64_t* qkt_clip_cnt) {
     float32x4_t vmx0 = vdupq_n_f32(-1e30f);
     float32x4_t vmx1 = vdupq_n_f32(-1e30f);
-    const uint8x16_t v126 = vdupq_n_u8(126);
-    int64_t local_clips = 0;
     int k = 0;
-    for (; k + 16 <= len; k += 16) {
-        int8x16_t s16 = vld1q_s8(sp + k);
-        if (qkt_clip_cnt) {
+    if (qkt_clip_cnt) {
+        const uint8x16_t v126 = vdupq_n_u8(126);
+        int64_t local_clips = 0;
+        for (; k + 16 <= len; k += 16) {
+            int8x16_t s16 = vld1q_s8(sp + k);
             uint8x16_t hi = vcgeq_u8(vreinterpretq_u8_s8(vqabsq_s8(s16)), v126);
             if (vmaxvq_u8(hi) != 0) {
                 local_clips += vaddlvq_u8(vshrq_n_u8(hi, 7));
             }
+            int16x8_t lo16 = vmovl_s8(vget_low_s8(s16));
+            int16x8_t hi16 = vmovl_s8(vget_high_s8(s16));
+            float32x4_t f0 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(lo16))), vld1q_f32(kp + k));
+            float32x4_t f1 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(lo16))), vld1q_f32(kp + k + 4));
+            float32x4_t f2 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(hi16))), vld1q_f32(kp + k + 8));
+            float32x4_t f3 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(hi16))), vld1q_f32(kp + k + 12));
+            vmx0 = vmaxq_f32(vmx0, vmaxq_f32(f0, f1));
+            vmx1 = vmaxq_f32(vmx1, vmaxq_f32(f2, f3));
         }
-        int16x8_t lo16 = vmovl_s8(vget_low_s8(s16));
-        int16x8_t hi16 = vmovl_s8(vget_high_s8(s16));
-        float32x4_t f0 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(lo16))), vld1q_f32(kp + k));
-        float32x4_t f1 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(lo16))), vld1q_f32(kp + k + 4));
-        float32x4_t f2 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(hi16))), vld1q_f32(kp + k + 8));
-        float32x4_t f3 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(hi16))), vld1q_f32(kp + k + 12));
-        vmx0 = vmaxq_f32(vmx0, vmaxq_f32(f0, f1));
-        vmx1 = vmaxq_f32(vmx1, vmaxq_f32(f2, f3));
+        *qkt_clip_cnt += local_clips;
+    } else {
+        for (; k + 16 <= len; k += 16) {
+            int8x16_t s16 = vld1q_s8(sp + k);
+            int16x8_t lo16 = vmovl_s8(vget_low_s8(s16));
+            int16x8_t hi16 = vmovl_s8(vget_high_s8(s16));
+            float32x4_t f0 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(lo16))), vld1q_f32(kp + k));
+            float32x4_t f1 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(lo16))), vld1q_f32(kp + k + 4));
+            float32x4_t f2 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(hi16))), vld1q_f32(kp + k + 8));
+            float32x4_t f3 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(hi16))), vld1q_f32(kp + k + 12));
+            vmx0 = vmaxq_f32(vmx0, vmaxq_f32(f0, f1));
+            vmx1 = vmaxq_f32(vmx1, vmaxq_f32(f2, f3));
+        }
     }
     float mx_raw = vmaxvq_f32(vmaxq_f32(vmx0, vmx1));
+    int64_t tail_clips = 0;
     for (; k < len; ++k) {
-        if (qkt_clip_cnt && std::abs(static_cast<int>(sp[k])) >= 126) ++local_clips;
+        if (qkt_clip_cnt && std::abs(static_cast<int>(sp[k])) >= 126) ++tail_clips;
         float v = static_cast<float>(sp[k]) * kp[k];
         if (v > mx_raw) mx_raw = v;
     }
-    if (qkt_clip_cnt) *qkt_clip_cnt += local_clips;
+    if (qkt_clip_cnt) *qkt_clip_cnt += tail_clips;
     lm = mx_raw * qs;
 
     const float32x4_t vmxr = vdupq_n_f32(mx_raw);
@@ -1133,6 +1193,29 @@ static void softmax_tile_to_u8(
     float32x4_t vsum0 = vdupq_n_f32(0.0f);
     float32x4_t vsum1 = vdupq_n_f32(0.0f);
     k = 0;
+    for (; k + 16 <= len; k += 16) {
+        int8x16_t s16 = vld1q_s8(sp + k);
+        int16x8_t lo16 = vmovl_s8(vget_low_s8(s16));
+        int16x8_t hi16 = vmovl_s8(vget_high_s8(s16));
+        float32x4_t r0 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(lo16))), vld1q_f32(kp + k));
+        float32x4_t r1 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(lo16))), vld1q_f32(kp + k + 4));
+        float32x4_t r2 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(hi16))), vld1q_f32(kp + k + 8));
+        float32x4_t r3 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(hi16))), vld1q_f32(kp + k + 12));
+        float32x4_t d0 = vmulq_f32(vsubq_f32(r0, vmxr), vqs);
+        float32x4_t d1 = vmulq_f32(vsubq_f32(r1, vmxr), vqs);
+        float32x4_t d2 = vmulq_f32(vsubq_f32(r2, vmxr), vqs);
+        float32x4_t d3 = vmulq_f32(vsubq_f32(r3, vmxr), vqs);
+        float32x4_t e0 = vbslq_f32(vcgeq_f32(d0, vmin16), fast_exp_neg_neon(d0), vzero_f);
+        float32x4_t e1 = vbslq_f32(vcgeq_f32(d1, vmin16), fast_exp_neg_neon(d1), vzero_f);
+        float32x4_t e2 = vbslq_f32(vcgeq_f32(d2, vmin16), fast_exp_neg_neon(d2), vzero_f);
+        float32x4_t e3 = vbslq_f32(vcgeq_f32(d3, vmin16), fast_exp_neg_neon(d3), vzero_f);
+        vsum0 = vaddq_f32(vsum0, e0);
+        vsum1 = vaddq_f32(vsum1, e1);
+        vsum0 = vaddq_f32(vsum0, e2);
+        vsum1 = vaddq_f32(vsum1, e3);
+        vst1q_f16(tmp_f16 + k, vcombine_f16(vcvt_f16_f32(e0), vcvt_f16_f32(e1)));
+        vst1q_f16(tmp_f16 + k + 8, vcombine_f16(vcvt_f16_f32(e2), vcvt_f16_f32(e3)));
+    }
     for (; k + 8 <= len; k += 8) {
         int16x8_t q16 = vmovl_s8(vld1_s8(sp + k));
         float32x4_t r0 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(q16))), vld1q_f32(kp + k));
@@ -1157,6 +1240,17 @@ static void softmax_tile_to_u8(
     const float qf = 255.0f / rsc;
     const float32x4_t vqf = vdupq_n_f32(qf);
     k = 0;
+    for (; k + 16 <= len; k += 16) {
+        float16x8_t h0 = vld1q_f16(tmp_f16 + k);
+        float16x8_t h1 = vld1q_f16(tmp_f16 + k + 8);
+        uint32x4_t q0 = vcvtnq_u32_f32(vmulq_f32(vcvt_f32_f16(vget_low_f16(h0)), vqf));
+        uint32x4_t q1 = vcvtnq_u32_f32(vmulq_f32(vcvt_f32_f16(vget_high_f16(h0)), vqf));
+        uint32x4_t q2 = vcvtnq_u32_f32(vmulq_f32(vcvt_f32_f16(vget_low_f16(h1)), vqf));
+        uint32x4_t q3 = vcvtnq_u32_f32(vmulq_f32(vcvt_f32_f16(vget_high_f16(h1)), vqf));
+        uint8x8_t p0 = vqmovn_u16(vcombine_u16(vqmovn_u32(q0), vqmovn_u32(q1)));
+        uint8x8_t p1 = vqmovn_u16(vcombine_u16(vqmovn_u32(q2), vqmovn_u32(q3)));
+        vst1q_u8(pp + k, vcombine_u8(p0, p1));
+    }
     for (; k + 8 <= len; k += 8) {
         float16x8_t h = vld1q_f16(tmp_f16 + k);
         uint32x4_t q0 = vcvtnq_u32_f32(vmaxq_f32(vmulq_f32(vcvt_f32_f16(vget_low_f16(h)), vqf), vzero_f));
@@ -1264,7 +1358,7 @@ struct FastDitCtx {
 
     static constexpr int kThreads = 12;
     static constexpr int kNpuAttnThreads = 4;
-    static constexpr int kCpuAttnThreads = 8;
+    static constexpr int kCpuAttnThreads = 6;
     static constexpr int kLinThreads = 4;
     uint32_t cur_m_img = 0;
     uint32_t cur_mq = 0;
@@ -1782,7 +1876,20 @@ bool fast_dit_run_pass(
     const int FFN = static_cast<int>(ctx->ffn_dim);
     const int n_lin_target = std::max(1, (S + 2175) / 2176);
     uint32_t m_img = static_cast<uint32_t>(((S + n_lin_target - 1) / n_lin_target + 127) & ~127);
-    const int n_lin_chunks = (S + static_cast<int>(m_img) - 1) / static_cast<int>(m_img);
+    int n_lin_chunks = (S + static_cast<int>(m_img) - 1) / static_cast<int>(m_img);
+    if (ctx->cur_m_img >= m_img && ctx->cur_m_img <= m_img + 256u) {
+        const int cur_chunks = (S + static_cast<int>(ctx->cur_m_img) - 1) / static_cast<int>(ctx->cur_m_img);
+        if (cur_chunks == n_lin_chunks) {
+            m_img = ctx->cur_m_img;
+        }
+    } else if (ctx->cur_m_img > 0u && ctx->cur_m_img < m_img) {
+        const int cur_chunks = (S + static_cast<int>(ctx->cur_m_img) - 1) / static_cast<int>(ctx->cur_m_img);
+        if (cur_chunks <= n_lin_chunks + 1
+            && static_cast<size_t>(cur_chunks) * ctx->cur_m_img <= static_cast<size_t>(n_lin_chunks) * m_img + 640u) {
+            m_img = ctx->cur_m_img;
+            n_lin_chunks = cur_chunks;
+        }
+    }
     const size_t s_pad_lin = static_cast<size_t>(n_lin_chunks) * m_img;
     const int n_img_tiles = (hw + 2879) / 2880;
     if (n_img_tiles > 8) {
@@ -1791,10 +1898,13 @@ bool fast_dit_run_pass(
     }
     const uint32_t kt_img = std::min<uint32_t>(2880u, static_cast<uint32_t>(((hw + n_img_tiles - 1) / n_img_tiles + 63) & ~63));
     const bool has_txt_tile = (valid_text > 0);
-    const uint32_t kt_txt = has_txt_tile ? static_cast<uint32_t>((valid_text + 63) & ~63) : 0u;
+    uint32_t kt_txt = has_txt_tile ? static_cast<uint32_t>((valid_text + 63) & ~63) : 0u;
     if (kt_txt > 2880u) {
         err = "text sequence length exceeds 2880";
         return false;
+    }
+    if (has_txt_tile && ctx->cur_kt_img == kt_img && ctx->cur_kt_txt >= kt_txt && ctx->cur_kt_txt <= 384u) {
+        kt_txt = ctx->cur_kt_txt;
     }
     const int n_total_tiles = n_img_tiles + (has_txt_tile ? 1 : 0);
     const int s_pad = hw + static_cast<int>(kt_txt);
@@ -1807,6 +1917,13 @@ bool fast_dit_run_pass(
         const int64_t cap = static_cast<int64_t>((S + 2879) / 2880) * 2880;
         if (mq < 2880u && static_cast<int64_t>(S) * 10 >= cap * 9) {
             mq = 2880u;
+        }
+    }
+    if (ctx->cur_kt_img == kt_img && ctx->cur_mq >= mq && ctx->cur_mq <= mq + 256u) {
+        const int cur_qchunks = (S + static_cast<int>(ctx->cur_mq) - 1) / static_cast<int>(ctx->cur_mq);
+        const int want_qchunks = (S + static_cast<int>(mq) - 1) / static_cast<int>(mq);
+        if (cur_qchunks == want_qchunks) {
+            mq = ctx->cur_mq;
         }
     }
     double pools_ms = 0.0;
@@ -1922,6 +2039,7 @@ bool fast_dit_run_pass(
         attn_slots[s].o_acc.resize(static_cast<size_t>(mq) * HD);
     }
 
+    const AttentionAffinityMasks pass_affinity = detect_attention_affinity_masks();
     const int n_pipe_threads = FastDitCtx::kLinThreads * 2;
 
     auto fused_rmsnorm_prequant = [&](const float* nw, const float* shift, const float* scale) {
@@ -2223,7 +2341,7 @@ bool fast_dit_run_pass(
             struct NpuTask { int slot; bool is_pv; bool is_txt; };
             struct CpuTask { int slot; int kind; };
             std::mutex npu_mu;
-            std::condition_variable npu_cv[FastDitCtx::kNpuAttnThreads];
+            std::condition_variable npu_cv;
             std::deque<NpuTask> npu_q[FastDitCtx::kNpuAttnThreads];
             std::mutex cpu_mu;
             std::condition_variable cpu_cv;
@@ -2233,6 +2351,8 @@ bool fast_dit_run_pass(
             std::atomic<int> next_job{0};
             std::atomic<int> jobs_done{0};
             std::atomic<int64_t> l_qkt_clip{0}, l_qkt_tot{0}, l_pv_clip{0}, l_pv_tot{0};
+            const AttentionAffinityMasks& affinity = pass_affinity;
+            const int little_cpu_threads = affinity.valid ? std::min(affinity.little_count, FastDitCtx::kCpuAttnThreads) : 0;
 
             const int init_lanes = std::min(kAttnLanes, total_jobs);
             for (int s = 0; s < init_lanes; ++s) {
@@ -2245,7 +2365,7 @@ bool fast_dit_run_pass(
                     std::lock_guard<std::mutex> lk(npu_mu);
                     npu_q[owner].push_back(NpuTask{slot, is_pv, is_txt});
                 }
-                npu_cv[owner].notify_one();
+                npu_cv.notify_one();
             };
 
             auto push_cpu = [&](int slot, int kind) {
@@ -2261,7 +2381,7 @@ bool fast_dit_run_pass(
                     std::lock_guard<std::mutex> lk(npu_mu);
                     npu_done = true;
                 }
-                for (int t = 0; t < FastDitCtx::kNpuAttnThreads; ++t) npu_cv[t].notify_all();
+                npu_cv.notify_all();
                 {
                     std::lock_guard<std::mutex> lk(cpu_mu);
                     cpu_done = true;
@@ -2270,6 +2390,14 @@ bool fast_dit_run_pass(
             };
 
             ctx->pool.run_n(FastDitCtx::kNpuAttnThreads + FastDitCtx::kCpuAttnThreads, [&](int tid) {
+                cpu_set_t saved_affinity{};
+                bool affinity_saved = false;
+                if (affinity.valid && sched_getaffinity(0, sizeof(saved_affinity), &saved_affinity) == 0) {
+                    const bool pin_little = tid >= FastDitCtx::kNpuAttnThreads
+                        && tid < FastDitCtx::kNpuAttnThreads + little_cpu_threads;
+                    const cpu_set_t& target = pin_little ? affinity.little : affinity.big;
+                    affinity_saved = sched_setaffinity(0, sizeof(target), &target) == 0;
+                }
                 if (tid < FastDitCtx::kNpuAttnThreads) {
                     double l_qkt = 0.0;
                     double l_pv = 0.0;
@@ -2278,7 +2406,7 @@ bool fast_dit_run_pass(
                         bool got = false;
                         {
                             std::unique_lock<std::mutex> lk(npu_mu);
-                            npu_cv[tid].wait(lk, [&]() {
+                            npu_cv.wait(lk, [&]() {
                                 if (npu_done) return true;
                                 for (int k = 0; k < FastDitCtx::kNpuAttnThreads; ++k) {
                                     if (!npu_q[(tid + k) % FastDitCtx::kNpuAttnThreads].empty()) return true;
@@ -2501,6 +2629,9 @@ bool fast_dit_run_pass(
                         l_pv_tot.fetch_add(t_pv_t);
                     }
                 }
+                if (affinity_saved) {
+                    sched_setaffinity(0, sizeof(saved_affinity), &saved_affinity);
+                }
             });
             attn_core_ms += now_ms() - tcore0;
             for (int t = 0; t < FastDitCtx::kNpuAttnThreads; ++t) {
@@ -2642,20 +2773,30 @@ bool fast_dit_run_pass(
                 if (tid >= 4) return;
                 std::memcpy(ctx->fc_up4k[tid].si[0].ptr, y_q_img.data(), static_cast<size_t>(m_img) * D);
             });
-            for (int j = 0; j <= n_lin_chunks; ++j) {
+            for (int j = 0; j < n_lin_chunks; ++j) {
                 double tj0 = now_ms();
                 double tnpu[4] = {};
-                ctx->pool.run_n(12, [&](int tid) {
+                ctx->pool.run_n(8, [&](int tid) {
+                    cpu_set_t saved_aff{};
+                    bool aff_saved = false;
+                    if (pass_affinity.valid && sched_getaffinity(0, sizeof(saved_aff), &saved_aff) == 0) {
+                        const cpu_set_t& target = (tid < 4) ? pass_affinity.big : pass_affinity.little;
+                        aff_saved = sched_setaffinity(0, sizeof(target), &target) == 0;
+                    }
                     if (tid < 4) {
-                        if (j < n_lin_chunks) {
-                            double tn = now_ms();
-                            note_rc(ctx->fc_up4k[tid].run(j & 1));
-                            tnpu[tid] += now_ms() - tn;
+                        double tn = now_ms();
+                        note_rc(ctx->fc_up4k[tid].run(j & 1));
+                        tnpu[tid] += now_ms() - tn;
+                    } else {
+                        const int task = tid - 4;
+                        if (j + 1 < n_lin_chunks) {
+                            const int r0 = (j + 1) * static_cast<int>(m_img);
+                            std::memcpy(ctx->fc_up4k[task].si[(j + 1) & 1].ptr,
+                                y_q_img.data() + static_cast<size_t>(r0) * D,
+                                static_cast<size_t>(m_img) * D);
                         }
-                    } else if (tid < 8) {
                         const int c = j - 1;
                         if (c >= 0) {
-                            const int task = tid - 4;
                             const int hk = task & 1;
                             const int part = task >> 1;
                             const int a = (static_cast<int>(m_img) * part) / 2;
@@ -2685,18 +2826,49 @@ bool fast_dit_run_pass(
                                 }
                             }
                         }
-                    } else {
-                        const int sl = tid - 8;
-                        if (j + 1 < n_lin_chunks) {
-                            const int r0 = (j + 1) * static_cast<int>(m_img);
-                            std::memcpy(ctx->fc_up4k[sl].si[(j + 1) & 1].ptr,
-                                y_q_img.data() + static_cast<size_t>(r0) * D,
-                                static_cast<size_t>(m_img) * D);
-                        }
+                    }
+                    if (aff_saved) {
+                        sched_setaffinity(0, sizeof(saved_aff), &saved_aff);
                     }
                 });
                 for (int t = 0; t < 4; ++t) lin_npu_ms += tnpu[t];
                 lin_cpu_ms += now_ms() - tj0;
+                if (stage_failed()) break;
+            }
+            if (!stage_failed() && n_lin_chunks > 0) {
+                const int c = n_lin_chunks - 1;
+                double ttail0 = now_ms();
+                ctx->pool.run_n(8, [&](int tid) {
+                    const int hk = tid & 1;
+                    const int part = tid >> 1;
+                    const int a = (static_cast<int>(m_img) * part) / 4;
+                    const int b = (static_cast<int>(m_img) * (part + 1)) / 4;
+                    const int cnt = b - a;
+                    const int r0 = c * static_cast<int>(m_img);
+                    const int real = std::max(0, std::min(cnt, S - (r0 + a)));
+                    const int8_t* hid = static_cast<const int8_t*>(ctx->fc_up4k[hk].so[c & 1].ptr);
+                    const int8_t* gate = static_cast<const int8_t*>(ctx->fc_up4k[hk + 2].so[c & 1].ptr);
+                    const float* hsc = lv.up_sc + hk * 4096;
+                    const float* gsc = lv.up_sc + (hk + 2) * 4096;
+                    std::vector<float> tmp(4096);
+                    int8_t* dst_base = ws.dn_q_img[hk].data() + static_cast<size_t>(r0 + a) * 4096;
+                    float* sx_base = ws.dn_sx_img[hk].data() + r0 + a;
+                    for (int r = 0; r < cnt; ++r) {
+                        if (r < real) {
+                            const int ra = r0 + a + r;
+                            const float ms = out_mul * y_sx_img[ra];
+                            moss_situ_quant_half_chunk_i8_row(
+                                hid + static_cast<size_t>(a + r) * 4096,
+                                gate + static_cast<size_t>(a + r) * 4096,
+                                hsc, gsc, ms,
+                                dst_base + static_cast<size_t>(r) * 4096,
+                                sx_base + r, tmp.data(), 4096);
+                        } else {
+                            std::memset(dst_base + static_cast<size_t>(r) * 4096, 0, 4096);
+                        }
+                    }
+                });
+                lin_cpu_ms += now_ms() - ttail0;
             }
             consume_weight_job(wjob);
         }
