@@ -639,30 +639,41 @@ body.no-dock .viewport {
 }
 .composer {
   background: var(--surface-raised);
-  border: 1px solid var(--border-subtle);
+  border: none;
   border-radius: var(--radius);
   padding: var(--space-3);
   box-shadow: var(--shadow-1);
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
+  gap: var(--space-3);
 }
 .param-strip {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+.param-group {
+  display: flex;
+  align-items: center;
   gap: var(--space-1);
+  flex-wrap: nowrap;
+  min-width: 0;
 }
 .param-pill {
   display: inline-flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: center;
   gap: var(--space-1);
+  flex: 0 0 auto;
   min-width: 0;
   min-height: var(--space-6);
   padding: var(--space-1) var(--space-2);
   border-radius: var(--radius);
   background: var(--surface-sunken);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid transparent;
   color: var(--text-secondary);
   font-family: inherit;
   font-size: var(--text-xs);
@@ -671,23 +682,26 @@ body.no-dock .viewport {
   white-space: nowrap;
   cursor: pointer;
 }
-.param-pill-text {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  text-align: left;
+.param-pill-adv {
+  background: transparent;
+  color: var(--text-tertiary);
+}
+.param-pill-svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--text-tertiary);
 }
 .param-pill strong {
   color: var(--text-primary);
   font-weight: var(--weight-bold);
 }
 .param-pill.has-accent {
-  border-color: var(--action);
+  border-color: transparent;
   background: var(--surface-tint);
   color: var(--action);
 }
-.param-pill.has-accent strong {
+.param-pill.has-accent strong, .param-pill.has-accent .param-pill-svg {
   color: var(--action);
 }
 .param-pill.is-open {
@@ -695,15 +709,17 @@ body.no-dock .viewport {
   background: var(--surface-tint);
   color: var(--action);
 }
-.param-pill.is-open strong {
+.param-pill.is-open strong, .param-pill.is-open .param-pill-svg {
   color: var(--action);
 }
-.param-caret, .param-icon {
+.param-caret {
   display: inline-block;
   flex-shrink: 0;
+  color: var(--text-tertiary);
   transition: transform .18s ease;
 }
 .param-pill.is-open .param-caret {
+  color: var(--action);
   transform: rotate(180deg);
 }
 .param-dropdown-backdrop {
@@ -716,7 +732,7 @@ body.no-dock .viewport {
   position: fixed;
   z-index: 70;
   background: var(--surface-raised);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius);
   box-shadow: var(--shadow-2);
   padding: var(--space-2);
@@ -798,7 +814,7 @@ body.no-dock .viewport {
   align-items: center;
   padding: var(--space-1);
   background: var(--surface-sunken);
-  border: 1px solid var(--border-subtle);
+  border: none;
   border-radius: var(--radius);
 }
 #gearChips {
@@ -861,7 +877,7 @@ textarea, input[type="text"], input[type="number"] {
   line-height: var(--leading-normal);
   color: var(--text-primary);
   background: var(--surface-sunken);
-  border: 1px solid var(--border-strong);
+  border: 1px solid transparent;
   border-radius: var(--radius);
   padding: var(--space-2) var(--space-3);
   outline: none;
@@ -1740,12 +1756,7 @@ button:focus-visible, .chip:focus-visible, .tab:focus-visible, a.save:focus-visi
 
       <div class="controls-col">
         <div class="composer">
-          <div class="param-strip" id="paramStrip">
-            <button class="param-pill" id="paramAspectBtn" data-dropdown="aspect" aria-haspopup="listbox" aria-expanded="false" type="button"><span class="param-pill-text">比例 <strong id="paramAspectVal">1:1</strong></span><span class="param-caret" aria-hidden="true">▾</span></button>
-            <button class="param-pill" id="paramTierBtn" data-dropdown="tier" aria-haspopup="listbox" aria-expanded="false" type="button"><span class="param-pill-text">像素 <strong id="paramTierVal">1K</strong></span><span class="param-caret" aria-hidden="true">▾</span></button>
-            <button class="param-pill" id="paramCountBtn" data-dropdown="count" aria-haspopup="listbox" aria-expanded="false" type="button"><span class="param-pill-text"><strong id="paramCountVal">×1</strong></span><span class="param-caret" aria-hidden="true">▾</span></button>
-            <button class="param-pill" id="paramAdvBtn" data-sheet-section="advanced" type="button"><span class="param-pill-text">进阶 <strong id="paramAdvBadge"></strong></span><span class="param-icon" aria-hidden="true">⚙</span></button>
-          </div>
+          <textarea id="prompt" rows="2" placeholder="写一句想看什么：黄昏的海边灯塔，电影感逆光" aria-label="提示词"></textarea>
 
           <div class="preset-row">
             <div class="gear-track" id="gearTrack">
@@ -1759,7 +1770,14 @@ button:focus-visible, .chip:focus-visible, .tab:focus-visible, a.save:focus-visi
             </div>
           </div>
 
-          <textarea id="prompt" rows="2" placeholder="写一句想看什么：黄昏的海边灯塔，电影感逆光" aria-label="提示词"></textarea>
+          <div class="param-strip" id="paramStrip">
+            <div class="param-group">
+              <button class="param-pill" id="paramAspectBtn" data-dropdown="aspect" aria-label="画面比例" aria-haspopup="listbox" aria-expanded="false" type="button"><svg class="param-pill-svg" id="paramAspectIcon" viewBox="0 0 16 16" aria-hidden="true"><rect id="paramAspectRect" x="2.5" y="2.5" width="11" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/></svg><strong id="paramAspectVal">1:1</strong><span class="param-caret" aria-hidden="true">▾</span></button>
+              <button class="param-pill" id="paramTierBtn" data-dropdown="tier" aria-label="清晰度档位" aria-haspopup="listbox" aria-expanded="false" type="button"><svg class="param-pill-svg" id="paramTierIcon" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="1.5" width="3.5" height="3.5" rx="0.8" fill="currentColor"/><rect x="6.25" y="1.5" width="3.5" height="3.5" rx="0.8" fill="currentColor" opacity="0.35"/><rect x="11" y="1.5" width="3.5" height="3.5" rx="0.8" fill="currentColor" opacity="0.85"/><rect x="1.5" y="6.25" width="3.5" height="3.5" rx="0.8" fill="currentColor" opacity="0.35"/><rect x="6.25" y="6.25" width="3.5" height="3.5" rx="0.8" fill="currentColor"/><rect x="11" y="6.25" width="3.5" height="3.5" rx="0.8" fill="currentColor" opacity="0.35"/><rect x="1.5" y="11" width="3.5" height="3.5" rx="0.8" fill="currentColor" opacity="0.85"/><rect x="6.25" y="11" width="3.5" height="3.5" rx="0.8" fill="currentColor" opacity="0.35"/><rect x="11" y="11" width="3.5" height="3.5" rx="0.8" fill="currentColor"/></svg><strong id="paramTierVal">1K</strong><span class="param-caret" aria-hidden="true">▾</span></button>
+              <button class="param-pill" id="paramCountBtn" data-dropdown="count" aria-label="单批出图张数" aria-haspopup="listbox" aria-expanded="false" type="button"><svg class="param-pill-svg" id="paramCountIcon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="4.5" width="8.5" height="9" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5.5 2.5h6.7a1.8 1.8 0 0 1 1.8 1.8v6.7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><strong id="paramCountVal">×1</strong><span class="param-caret" aria-hidden="true">▾</span></button>
+            </div>
+            <button class="param-pill param-pill-adv" id="paramAdvBtn" data-sheet-section="advanced" aria-label="进阶与风格设置" type="button"><svg class="param-pill-svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="5.5" cy="4.5" r="1.6" fill="currentColor"/><circle cx="10.5" cy="8" r="1.6" fill="currentColor"/><circle cx="6.5" cy="11.5" r="1.6" fill="currentColor"/></svg><span>进阶</span><strong id="paramAdvBadge"></strong></button>
+          </div>
           <span class="hint" id="settingsNote" hidden></span>
         </div>
       </div>
@@ -2678,8 +2696,8 @@ function showSeedError(text) {
 }
 
 const TIER_SHORT = {
-  '512': '512',
-  '768': '768',
+  '512': '512p',
+  '768': '768p',
   '1024': '1K',
   'hd': '1K',
   'fhd': 'FHD',
@@ -2691,12 +2709,31 @@ const TIER_SUBS = {
   '768': '均衡',
   '1024': '高清',
   'hd': '高清',
-  'fhd': '全高清',
+  'fhd': '壁纸',
   '2k': '仅加速'
 };
 
+const ASPECT_RECT_SHAPES = {
+  '1:1': [2.5, 2.5, 11, 11],
+  '4:3': [1.5, 3, 13, 10],
+  '3:4': [3, 1.5, 10, 13],
+  '16:9': [1, 4, 14, 8],
+  '9:16': [4, 1, 8, 14],
+  '3:2': [1.5, 3.5, 13, 9],
+  '2:3': [3.5, 1.5, 9, 13]
+};
+
 function syncParamStrip() {
-  if (paramAspectVal) { paramAspectVal.textContent = currentState.aspect || '1:1'; }
+  const aspectVal = currentState.aspect || '1:1';
+  if (paramAspectVal) { paramAspectVal.textContent = aspectVal; }
+  const rectEl = document.getElementById('paramAspectRect');
+  if (rectEl) {
+    const shape = ASPECT_RECT_SHAPES[aspectVal] || ASPECT_RECT_SHAPES['1:1'];
+    rectEl.setAttribute('x', String(shape[0]));
+    rectEl.setAttribute('y', String(shape[1]));
+    rectEl.setAttribute('width', String(shape[2]));
+    rectEl.setAttribute('height', String(shape[3]));
+  }
   if (paramTierVal) { paramTierVal.textContent = TIER_SHORT[currentState.tier] || TIER_LABELS[currentState.tier] || currentState.tier || '1K'; }
   if (paramCountVal) { paramCountVal.textContent = '×' + drawCount; }
   if (sheetCountLabel) { sheetCountLabel.textContent = drawCount + ' 张'; }
@@ -2989,7 +3026,11 @@ function openParamDropdown(key, anchorBtn) {
       if (chipEng && chipEng !== eng) { continue; }
       const val = chips[i].getAttribute('data-tier');
       const codeText = TIER_SHORT[val] || chips[i].textContent.trim();
-      const subText = TIER_SUBS[val] || '';
+      const subBase = TIER_SUBS[val] || '';
+      const d = computeDims(currentState.aspect || '1:1', val);
+      const subText = val === '2k'
+        ? (subBase + ' · ' + d.w + '×' + d.h)
+        : (subBase ? (subBase + ' · ' + d.w + '×' + d.h) : (d.w + '×' + d.h));
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'param-dropdown-item' + (val === cur ? ' active' : '');

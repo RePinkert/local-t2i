@@ -149,12 +149,13 @@ def test_motion_helpers_cover_all_four_signature_moments():
     assert 'data-dropdown="tier"' in text
     assert 'data-dropdown="count"' in text
     assert 'id="paramAdvBtn" data-sheet-section="advanced"' in text
-    assert 'class="param-pill-text"' in text
+    assert 'id="paramTierIcon"' in text
+    assert 'id="paramAspectRect"' in text
     assert "'param-dropdown-code'" in s
     assert "'param-dropdown-check'" in s
-    pill_css_start = text.index(".param-pill {")
-    pill_css = text[pill_css_start:text.index("}", pill_css_start)]
-    assert "justify-content: space-between" in pill_css
+    strip_css_start = text.index(".param-strip {")
+    strip_css = text[strip_css_start:text.index("}", strip_css_start)]
+    assert "display: flex" in strip_css
     assert "window.at2iHandleBack = function" in s
     for fn in ("function movePillIndicator(", "function setGeneratingMotion(", "function animateShotReveal(", "function openParamDropdown(", "function closeParamDropdown(", "function openParamSheet(", "function closeParamSheet(", "function layoutWaterfall(", "function openLightbox(", "function closeLightbox("):
         assert fn in s, fn
@@ -326,7 +327,7 @@ def test_create_layout_has_hero_canvas_batch_overlay_three_control_rows_and_bott
     assert 'id="batchStrip"' in stage_box
     assert 'class="batch-overlay"' in stage_box
     composer = text[text.index('<div class="composer">'):text.index('<section class="gallery-pane"')]
-    order = ['id="paramStrip"', 'id="gearTrack"', 'id="accelHint"', 'id="prompt"']
+    order = ['id="prompt"', 'id="gearTrack"', 'id="accelHint"', 'id="paramStrip"']
     positions = [composer.index(tok) for tok in order]
     assert positions == sorted(positions)
     for token in ('id="aspectChips"', 'id="tierChips"', 'id="stepChips"', 'id="accelChips"', 'id="checkpointGroup"', 'id="loraGroup"', 'id="seedGroup"'):
