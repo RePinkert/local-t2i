@@ -14,11 +14,24 @@ PAYLOAD = ROOT / "artifacts" / "payload"
 MANIFEST = ROOT / "models" / "models.manifest.json"
 
 
+def find_bash():
+    found = shutil.which("bash")
+    if found:
+        return found
+    for candidate in (r"C:\Program Files\Git\bin\bash.exe", r"C:\Program Files\Git\usr\bin\bash.exe"):
+        if Path(candidate).is_file():
+            return candidate
+    return None
+
+
 def bash_path(path):
     text = Path(path).resolve().as_posix()
     if os.name != "nt":
         return text
-    probe = subprocess.run([shutil.which("bash") or "bash", "-c", "uname -r"], capture_output=True, text=True)
+    bash = find_bash()
+    if not bash:
+        return text
+    probe = subprocess.run([bash, "-c", "uname -r"], capture_output=True, text=True)
     if "microsoft" not in probe.stdout.lower():
         return text
     return "/mnt/" + text[0].lower() + text[2:]
@@ -74,12 +87,7 @@ def test_the_lan_service_speaks_the_openai_shape(tmp_path):
 
 def test_the_device_script_passes_the_shell_syntax_check(tmp_path):
     build(tmp_path)
-    bash = shutil.which("bash")
-    if not bash:
-        for candidate in (r"C:\Program Files\Git\bin\bash.exe", r"C:\Program Files\Git\usr\bin\bash.exe"):
-            if Path(candidate).is_file():
-                bash = candidate
-                break
+    bash = find_bash()
     if not bash:
         return
     check = subprocess.run([bash, "-n", bash_path(tmp_path / "standalone.sh")], capture_output=True)
