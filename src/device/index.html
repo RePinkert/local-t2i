@@ -877,10 +877,17 @@ textarea, input[type="text"], input[type="number"] {
   line-height: var(--leading-normal);
   color: var(--text-primary);
   background: var(--surface-sunken);
-  border: 1px solid transparent;
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius);
   padding: var(--space-2) var(--space-3);
   outline: none;
+}
+input[type="text"], input[type="number"] {
+  border-color: var(--border-strong);
+}
+.sheet-section input[type="text"], .sheet-section input[type="number"] {
+  background: var(--surface-raised);
+  border-color: var(--border-strong);
 }
 textarea {
   min-height: var(--space-7);
@@ -4347,19 +4354,36 @@ async function pollTelemetry() {
     if (devActiveEngine) { devActiveEngine.textContent = engDisplay; }
     if (simpleEngine) { simpleEngine.textContent = engDisplay; }
     if (simplePhase) { simplePhase.textContent = phaseText; }
-    const pwrW = d.battery && d.battery.power_mw > 0 ? (d.battery.power_mw / 1000) : 0;
-    const tempC = d.battery && d.battery.temp_c > 0 ? Number(d.battery.temp_c) : 0;
+    const bat = d.battery || {};
+    const hasPowerReading = typeof bat.power_mw === 'number' && bat.power_mw >= 0;
+    const pwrW = hasPowerReading ? (bat.power_mw / 1000) : 0;
+    const tempC = bat.temp_c > 0 ? Number(bat.temp_c) : 0;
     pushHist(histPower, pwrW, 20);
     pushHist(histTemp, tempC, 60);
+    const isPluggedZero = (bat.power_mw === 0 || (bat.plugged && !(bat.power_mw > 0)));
     if (simplePowerTemp) {
-      const pTxt = pwrW > 0 ? pwrW.toFixed(1) + ' W' : '--';
+      let pTxt = '--';
+      if (bat.power_mw > 0) {
+        pTxt = pwrW.toFixed(1) + ' W';
+      } else if (isPluggedZero) {
+        pTxt = bat.status === 'full' ? '0.0 W 满电外接' : '0.0 W 外接';
+      } else if (hasPowerReading) {
+        pTxt = '0.0 W';
+      }
       const tTxt = tempC > 0 ? tempC.toFixed(1) + ' ℃' : '--';
       simplePowerTemp.textContent = pTxt + ' · ' + tTxt;
     }
     if (perfNpuPower) {
-      perfNpuPower.textContent = pwrW > 0
-        ? pwrW.toFixed(2) + ' W · ' + (d.battery.current_ma || 0) + ' mA'
-        : '--';
+      if (bat.power_mw > 0) {
+        const ma = Math.abs(bat.current_ma || 0);
+        perfNpuPower.textContent = pwrW.toFixed(2) + ' W · ' + ma + ' mA' + (bat.plugged ? '（外接）' : '');
+      } else if (isPluggedZero) {
+        perfNpuPower.textContent = '0.00 W · 0 mA（' + (bat.status === 'full' ? '满电外接供电' : '外接供电') + '）';
+      } else if (hasPowerReading) {
+        perfNpuPower.textContent = '0.00 W · 0 mA';
+      } else {
+        perfNpuPower.textContent = '--';
+      }
     }
     if (devTempThermal) {
       const heat = [];

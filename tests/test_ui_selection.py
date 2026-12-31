@@ -561,6 +561,8 @@ def test_developer_telemetry_replaces_cpu_cores_with_real_npu_breakdown_and_stor
     assert 'id="devTeCacheBadge"' in text
     assert 'id="powerTempChart"' in text
     assert 'id="storageCard"' in text
+    assert ".sheet-section input[type=\"text\"]" in text
+    assert "满电外接供电" in text
     assert 'id="storageCleanupBtn"' in text
     s = script()
     assert "'/dev/runs'" in s

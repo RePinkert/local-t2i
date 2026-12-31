@@ -146,6 +146,8 @@ public class SystemTelemetry {
         sb.append(",\"power_mw\":").append(battery.powerMw);
         sb.append(",\"temp_c\":").append(battery.tempC);
         sb.append(",\"capacity_pct\":").append(battery.capacityPct);
+        sb.append(",\"plugged\":").append(battery.plugged ? "true" : "false");
+        sb.append(",\"status\":\"").append(battery.status).append("\"");
         sb.append(",\"source\":\"").append(battery.source).append("\"");
         sb.append('}');
 
@@ -442,16 +444,48 @@ public class SystemTelemetry {
         info.powerMw = -1;
         info.tempC = -1.0;
         info.capacityPct = -1;
+        info.plugged = false;
+        info.status = "unknown";
         info.source = "unavailable";
         try {
+            boolean hasCurrent = false;
             BatteryManager manager = (BatteryManager) context.getSystemService(Context.BATTERY_SERVICE);
             if (manager != null) {
-                info.currentMa = manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) / 1000;
-                info.capacityPct = manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+                int rawNow = manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
+                int rawAvg = manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE);
+                int chosen = Integer.MIN_VALUE;
+                if (rawNow != Integer.MIN_VALUE && rawNow != 0) {
+                    chosen = rawNow;
+                } else if (rawAvg != Integer.MIN_VALUE && rawAvg != 0) {
+                    chosen = rawAvg;
+                } else if (rawNow == 0 || rawAvg == 0) {
+                    chosen = 0;
+                }
+                if (chosen != Integer.MIN_VALUE) {
+                    info.currentMa = (int) Math.round(chosen / 1000.0);
+                    if (info.currentMa == 0 && chosen != 0) {
+                        info.currentMa = chosen > 0 ? 1 : -1;
+                    }
+                    hasCurrent = true;
+                }
+                int cap = manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+                if (cap >= 0 && cap <= 100) {
+                    info.capacityPct = cap;
+                }
             }
             Intent intent = context.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
             if (intent != null) {
                 info.voltageMv = intent.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1);
+                int plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
+                info.plugged = plugged != 0;
+                int st = intent.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN);
+                if (st == BatteryManager.BATTERY_STATUS_FULL) {
+                    info.status = "full";
+                } else if (st == BatteryManager.BATTERY_STATUS_CHARGING) {
+                    info.status = "charging";
+                } else if (st == BatteryManager.BATTERY_STATUS_DISCHARGING || st == BatteryManager.BATTERY_STATUS_NOT_CHARGING) {
+                    info.status = "discharging";
+                }
                 int tenths = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1);
                 if (tenths > 0) {
                     info.tempC = tenths / 10.0;
@@ -464,11 +498,15 @@ public class SystemTelemetry {
                     }
                 }
             }
-            if (info.currentMa != 0 && info.voltageMv > 0) {
-                long powerMw = Math.abs((long) info.currentMa) * info.voltageMv / 1000L;
-                info.powerMw = powerMw > 0 ? powerMw : -1;
+            if (hasCurrent && info.voltageMv > 0) {
+                if (info.currentMa != 0) {
+                    long powerMw = Math.abs((long) info.currentMa) * info.voltageMv / 1000L;
+                    info.powerMw = powerMw > 0 ? powerMw : 1L;
+                } else {
+                    info.powerMw = 0L;
+                }
             }
-            if (info.currentMa != 0 || info.voltageMv > 0) {
+            if (hasCurrent || info.voltageMv > 0) {
                 info.source = "battery_manager";
             }
         } catch (Exception ignored) {
@@ -739,6 +777,8 @@ public class SystemTelemetry {
         long powerMw;
         double tempC;
         int capacityPct;
+        boolean plugged;
+        String status;
         String source;
     }
 

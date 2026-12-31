@@ -50,6 +50,9 @@ def test_qnn_vae_url_return_and_async_album_are_wired():
     assert "confirmExitOnBack()" in activity
     assert "notifyConnectResult(" in activity
     assert 'candidate + "health"' in activity
+    tel = read("SystemTelemetry.java")
+    assert "BATTERY_PROPERTY_CURRENT_AVERAGE" in tel
+    assert r'\"plugged\"' in tel
     assert "AlbumStore.save(" in server
     assert "resolveSeed(" in server
     assert "SecureRandom" in server
