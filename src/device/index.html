@@ -1201,6 +1201,35 @@ button:disabled {
   flex-wrap: wrap;
   gap: var(--space-2);
 }
+.accel-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+.chip.accel-card {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  text-align: left;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  width: 100%;
+}
+.accel-card-title {
+  font-size: var(--text-xs);
+  font-weight: var(--weight-bold);
+  color: var(--text-primary);
+  line-height: var(--leading-tight);
+}
+.chip.active .accel-card-title {
+  color: var(--action);
+}
+.accel-card-desc {
+  font-size: var(--text-xs);
+  font-weight: var(--weight-normal);
+  color: var(--text-tertiary);
+  line-height: var(--leading-tight);
+}
 .chip {
   display: inline-flex;
   align-items: center;
@@ -2139,12 +2168,13 @@ button:focus-visible, .chip:focus-visible, .tab:focus-visible, a.save:focus-visi
         </div>
         <div class="group">
           <span class="group-label">引导方式</span>
-          <div class="chips" id="accelChips">
-            <button class="chip" data-accel="turbo" type="button">极速直出</button>
-            <button class="chip" data-accel="hybrid" type="button">分段精修</button>
-            <button class="chip" data-accel="guided" type="button">均衡引导</button>
-            <button class="chip" data-accel="full" type="button">精细画质</button>
+          <div class="chips accel-grid" id="accelChips">
+            <button class="chip accel-card" data-accel="turbo" type="button"><span class="accel-card-title">极速直出</span><span class="accel-card-desc">无 CFG · 1× 耗时 · 需加速 LoRA</span></button>
+            <button class="chip accel-card" data-accel="hybrid" type="button"><span class="accel-card-title">分段精修</span><span class="accel-card-desc">前 1/3 步 CFG · 约 1.3× 耗时</span></button>
+            <button class="chip accel-card" data-accel="guided" type="button"><span class="accel-card-title">均衡引导</span><span class="accel-card-desc">前 60% 步 CFG · 约 1.6× 耗时</span></button>
+            <button class="chip accel-card" data-accel="full" type="button"><span class="accel-card-title">精细画质</span><span class="accel-card-desc">全程双路 CFG · 2× 耗时最稳</span></button>
           </div>
+          <span class="hint" id="customAccelGuide"></span>
         </div>
       </div>
 
@@ -2395,6 +2425,7 @@ const backendHint = document.getElementById('backendHint');
 const accelHint = document.getElementById('accelHint');
 const gearChips = document.getElementById('gearChips');
 const customGearGroup = document.getElementById('customGearGroup');
+const customAccelGuide = document.getElementById('customAccelGuide');
 const modelStatus = document.getElementById('modelStatus');
 const nodeAddr = document.getElementById('nodeAddr');
 const nodeHint = document.getElementById('nodeHint');
@@ -4147,7 +4178,7 @@ function renderNodePipeline(nodeInfo) {
     items[i].classList.toggle('active', idx === activeIdx);
   }
   if (nodeCounter) {
-    nodeCounter.textContent = nodeInfo.counter ? (nodeInfo.counter + ' · ' + nodeInfo.pct + '%') : '';
+    nodeCounter.textContent = nodeInfo.counter || '';
   }
 }
 
@@ -4664,6 +4695,19 @@ function renderGear(instant) {
     accelHint.textContent = summary;
     accelHint.title = summary;
     accelHint.setAttribute('data-gear-hint', active);
+  }
+  if (customAccelGuide) {
+    const acc = currentState.accel || 'turbo';
+    const hasLora = activeNamesFrom(currentState).length > 0;
+    const passes = passCountFor(acc, steps, { engine: engine, loraOverlay: hasLora, fastDit: fastDitCapable(currentState) });
+    const ratio = (passes / 4).toFixed(1).replace(/\.0$/, '');
+    const accNotes = {
+      'turbo': '全程单路直出（无 CFG），需配合 4 步加速 LoRA',
+      'hybrid': '前段双路 CFG 定构图，后段单路提速',
+      'guided': '前 60% 步双路 CFG 强控细节，尾段单路收尾',
+      'full': '每步双路 CFG 完整引导，不依赖加速 LoRA'
+    };
+    customAccelGuide.textContent = (accNotes[acc] || '') + ' · 当前 ' + steps + ' 步约 ' + passes + ' 次前向（约为 4 步加速的 ' + ratio + '×）';
   }
   updateTierGuardUI();
   setChoicesLocked(choicesLocked);

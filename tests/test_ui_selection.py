@@ -160,6 +160,9 @@ def test_motion_helpers_cover_all_four_signature_moments():
     assert "function computeNodeProgress(" in s
     assert "function renderNodePipeline(" in s
     assert 'id="dockNodes"' in text
+    assert 'id="customAccelGuide"' in text
+    assert 'class="accel-card-desc"' in text
+    assert "nodeInfo.pct + '%'" not in s
     assert "container.clientLeft" in s
     for fn in ("function movePillIndicator(", "function setGeneratingMotion(", "function animateShotReveal(", "function openParamDropdown(", "function closeParamDropdown(", "function openParamSheet(", "function closeParamSheet(", "function layoutWaterfall(", "function openLightbox(", "function closeLightbox("):
         assert fn in s, fn
