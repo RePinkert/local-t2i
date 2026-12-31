@@ -903,6 +903,7 @@ public class NodeServer {
         vkCancelFlag.set(true);
         vkCompileCancel.set(true);
         NativeCompiler.nativeCancel();
+        NativeFastDit.nativeCancel();
         Process proc = activeProcess;
         boolean killed = false;
         if (proc != null && proc.isAlive()) {

@@ -271,16 +271,15 @@ h1 {
   left: 0;
   border-radius: var(--radius);
   background: var(--surface-elevated);
-  border: 1px solid var(--border-subtle);
+  border: none;
   box-shadow: var(--shadow-1);
   pointer-events: none;
-  will-change: transform;
+  will-change: transform, width;
   z-index: 0;
 }
 .seg-indicator.accent {
   background: var(--surface-tint);
-  border-color: var(--action);
-  box-shadow: none;
+  box-shadow: inset 0 0 0 1px var(--action);
 }
 nav.tabbar {
   position: relative;
@@ -295,6 +294,10 @@ nav.tabbar {
 .tab {
   position: relative;
   z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
   flex: 1 1 0;
   min-width: 56px;
   background: transparent;
@@ -826,6 +829,10 @@ body.no-dock .viewport {
   gap: 0;
 }
 .gear-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
   flex: 1 1 0;
   min-width: 0;
   min-height: var(--space-6);
@@ -912,19 +919,67 @@ textarea::placeholder, input::placeholder { color: var(--text-tertiary); }
   display: flex;
   flex-direction: column;
 }
+.dock-node-box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius);
+  background: var(--surface-sunken);
+}
+.dock-nodes {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: nowrap;
+  min-width: 0;
+  overflow: hidden;
+}
+.node-step {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-normal);
+  color: var(--text-disabled);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.node-step-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--border-strong);
+  flex-shrink: 0;
+}
+.node-step.done {
+  color: var(--text-tertiary);
+}
+.node-step.done .node-step-dot {
+  background: var(--bar-vae);
+}
+.node-step.active {
+  color: var(--text-primary);
+  font-weight: var(--weight-bold);
+}
+.node-step.active .node-step-dot {
+  background: var(--bar-vae);
+}
 .dock-progress {
   position: relative;
   width: 100%;
-  height: 4px;
-  background: var(--surface-sunken);
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--surface-raised);
   overflow: hidden;
 }
 .dock-progress .bar {
   position: relative;
   height: 100%;
   width: 0;
-  background: var(--action-solid);
-  transition: width 0.35s ease;
+  border-radius: var(--radius-full);
+  background: var(--bar-vae);
+  transition: width 0.28s ease;
   overflow: hidden;
 }
 .dock-shimmer {
@@ -932,7 +987,7 @@ textarea::placeholder, input::placeholder { color: var(--text-tertiary); }
   top: 0;
   bottom: 0;
   left: 0;
-  width: 42%;
+  width: 30%;
   background: linear-gradient(90deg, transparent, var(--shimmer-edge), transparent);
   will-change: transform;
   opacity: 0;
@@ -943,7 +998,7 @@ textarea::placeholder, input::placeholder { color: var(--text-tertiary); }
   align-self: center;
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
+  gap: var(--space-2);
   padding: var(--space-2) var(--space-4);
 }
 .dock-live {
@@ -954,6 +1009,7 @@ textarea::placeholder, input::placeholder { color: var(--text-tertiary); }
   font-size: var(--text-xs);
   color: var(--text-secondary);
   line-height: var(--leading-tight);
+  font-variant-numeric: tabular-nums;
 }
 .dock-live-step {
   min-width: 0;
@@ -962,10 +1018,11 @@ textarea::placeholder, input::placeholder { color: var(--text-tertiary); }
   text-overflow: ellipsis;
 }
 .dock-live-eta {
-  color: var(--action);
-  font-weight: var(--weight-bold);
+  color: var(--text-tertiary);
+  font-weight: var(--weight-normal);
   white-space: nowrap;
   flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
 }
 .dock-actions {
   display: flex;
@@ -1975,13 +2032,23 @@ button:focus-visible, .chip:focus-visible, .tab:focus-visible, a.save:focus-visi
   </main>
 
   <div class="action-dock" id="actionDock">
-    <div class="dock-progress" id="meter" hidden>
-      <div class="bar" id="bar"><div class="dock-shimmer" id="dockShimmer"></div></div>
-    </div>
     <div class="dock-inner">
-      <div class="dock-live" id="dockLive" hidden>
-        <span class="dock-live-step" id="meterStep">准备中…</span>
-        <span class="dock-live-eta" id="meterEta">计算中…</span>
+      <div class="dock-node-box" id="meter" hidden>
+        <div class="dock-live" id="dockLive" hidden>
+          <div class="dock-nodes" id="dockNodes">
+            <span class="node-step" data-node="te"><span class="node-step-dot"></span>文本编码</span>
+            <span class="node-step" data-node="dit"><span class="node-step-dot"></span>去噪采样</span>
+            <span class="node-step" data-node="vae"><span class="node-step-dot"></span>VAE 解码</span>
+          </div>
+          <span class="dock-live-eta" id="meterEta">计算中…</span>
+        </div>
+        <div class="dock-progress">
+          <div class="bar" id="bar"><div class="dock-shimmer" id="dockShimmer"></div></div>
+        </div>
+        <div class="dock-live">
+          <span class="dock-live-step" id="meterStep">准备中…</span>
+          <span class="dock-live-eta" id="nodeCounter"></span>
+        </div>
       </div>
       <div class="dock-actions">
         <button class="primary" id="go" type="button">出图</button>
@@ -2207,6 +2274,8 @@ const meter = document.getElementById('meter');
 const bar = document.getElementById('bar');
 const dockShimmer = document.getElementById('dockShimmer');
 const dockLive = document.getElementById('dockLive');
+const dockNodes = document.getElementById('dockNodes');
+const nodeCounter = document.getElementById('nodeCounter');
 const meterStep = document.getElementById('meterStep');
 const meterEta = document.getElementById('meterEta');
 const meterMem = document.getElementById('meterMem');
@@ -2410,11 +2479,12 @@ function movePillIndicator(indicator, container, activeSelector, instant) {
   const cRect = container.getBoundingClientRect();
   const aRect = active.getBoundingClientRect();
   if (!(aRect.width > 0)) { return; }
-  const x = Math.round(aRect.left - cRect.left);
-  const w = Math.round(aRect.width);
-  indicator.style.width = w + 'px';
+  const borderLeft = container.clientLeft || 0;
+  const x = Math.round((aRect.left - cRect.left - borderLeft) * 10) / 10;
+  const w = Math.round(aRect.width * 10) / 10;
   indicator.style.opacity = '1';
   if (instant || !hasAnime() || !indicator.dataset.placed) {
+    indicator.style.width = w + 'px';
     indicator.style.transform = 'translateX(' + x + 'px)';
     indicator.dataset.placed = '1';
     return;
@@ -2423,22 +2493,30 @@ function movePillIndicator(indicator, container, activeSelector, instant) {
   window.anime({
     targets: indicator,
     translateX: x,
-    duration: 380,
+    width: w,
+    duration: 340,
     easing: 'spring(1, 90, 15, 0)'
   });
+}
+
+function syncAllPillIndicators(instant) {
+  movePillIndicator(tabIndicator, document.getElementById('tabbar'), '.tab.active', instant);
+  movePillIndicator(gearIndicator, document.getElementById('gearTrack'), '.gear-chip.active', instant);
+  movePillIndicator(galleryFilterIndicator, document.getElementById('galleryFilterTrack'), '.chip.active', instant);
+  movePillIndicator(perfModeIndicator, document.getElementById('perfModeTrack'), '.chip.active', instant);
 }
 
 function setGeneratingMotion(active) {
   if (stageFrame) { stageFrame.classList.toggle('generating', !!active); }
   if (active) {
     if (dockShimmer) {
-      dockShimmer.style.opacity = '1';
+      dockShimmer.style.opacity = '0.28';
       if (hasAnime()) {
         if (shimmerAnim) { shimmerAnim.pause(); }
         shimmerAnim = window.anime({
           targets: dockShimmer,
-          translateX: ['-100%', '260%'],
-          duration: 1350,
+          translateX: ['-100%', '360%'],
+          duration: 1900,
           easing: 'linear',
           loop: true
         });
@@ -2920,7 +2998,9 @@ function switchTab(name) {
   for (const t of tabs) {
     t.classList.toggle('active', t.getAttribute('data-tab') === target);
   }
-  movePillIndicator(tabIndicator, document.getElementById('tabbar'), '.tab.active', false);
+  requestAnimationFrame(function () {
+    movePillIndicator(tabIndicator, document.getElementById('tabbar'), '.tab.active', false);
+  });
   if (target === 'gallery') {
     if (name === 'fav') {
       galleryFilter = 'fav';
@@ -4022,6 +4102,55 @@ function formatProgressStage(lp) {
   return '去噪 ' + Math.min(done + 1, total) + '/' + total;
 }
 
+function computeNodeProgress(data) {
+  const ph = String((data && data.phase) || '').toLowerCase();
+  const detail = String((data && data.vk_detail) || '');
+  const pair = detail.match(/(\d+)\s*\/\s*(\d+)/);
+  let nodeKey = 'te';
+  if (ph === 'denoise' || ph === 'diffusion' || ph === 'sampling') {
+    nodeKey = 'dit';
+  } else if (ph === 'vae' || ph === 'vae_decode' || ph === 'decode' || ph === 'done') {
+    nodeKey = 'vae';
+  }
+  if (nodeKey === 'dit') {
+    const total = Math.max(1, Number((data && data.steps) || (pair ? pair[2] : 1) || 1));
+    const done = Math.max(0, Math.min(total, Number((data && data.done) || 0)));
+    const cur = pair ? Math.max(done, Math.min(total, Number(pair[1]))) : Math.min(total, done + 1);
+    const pct = done > 0 ? Math.min(100, Math.round((done / total) * 100)) : Math.min(14, Math.max(4, Math.round(50 / total)));
+    return { nodeKey: 'dit', pct: pct, counter: cur + '/' + total };
+  }
+  if (nodeKey === 'vae') {
+    if (pair && Number(pair[2]) > 0) {
+      const d = Math.min(Number(pair[2]), Number(pair[1]));
+      const t = Number(pair[2]);
+      return { nodeKey: 'vae', pct: Math.max(4, Math.round((d / t) * 100)), counter: d + '/' + t };
+    }
+    return { nodeKey: 'vae', pct: ph === 'done' ? 100 : 18, counter: ph === 'done' ? '完成' : '解码中' };
+  }
+  if (pair && Number(pair[2]) > 0) {
+    const d = Math.min(Number(pair[2]), Number(pair[1]));
+    const t = Number(pair[2]);
+    return { nodeKey: 'te', pct: Math.max(4, Math.round((d / t) * 100)), counter: d + '/' + t };
+  }
+  return { nodeKey: 'te', pct: 16, counter: '编码中' };
+}
+
+function renderNodePipeline(nodeInfo) {
+  if (!dockNodes || !nodeInfo) { return; }
+  const order = ['te', 'dit', 'vae'];
+  const activeIdx = order.indexOf(nodeInfo.nodeKey);
+  const items = dockNodes.querySelectorAll('.node-step');
+  for (let i = 0; i < items.length; i++) {
+    const key = items[i].getAttribute('data-node');
+    const idx = order.indexOf(key);
+    items[i].classList.toggle('done', idx >= 0 && idx < activeIdx);
+    items[i].classList.toggle('active', idx === activeIdx);
+  }
+  if (nodeCounter) {
+    nodeCounter.textContent = nodeInfo.counter ? (nodeInfo.counter + ' · ' + nodeInfo.pct + '%') : '';
+  }
+}
+
 function renderProgressClock() {
   if (!liveProgress.running) { return; }
   const now = Date.now();
@@ -4082,7 +4211,9 @@ function setPerfMode(mode) {
   perfSimple.hidden = dev;
   perfDev.hidden = !dev;
   setActive('perfModeChips', 'data-perf-mode', dev ? 'dev' : 'simple');
-  movePillIndicator(perfModeIndicator, document.getElementById('perfModeTrack'), '.chip.active', false);
+  requestAnimationFrame(function () {
+    movePillIndicator(perfModeIndicator, document.getElementById('perfModeTrack'), '.chip.active', false);
+  });
   try { localStorage.setItem('at2i_perf_mode', dev ? 'dev' : 'simple'); } catch (e) { }
   if (currentTab === 'perf' && dev) {
     drawDualSparkline(powerTempChart, histPower, histTemp);
@@ -5530,9 +5661,9 @@ async function watchProgress() {
       const vkPct = Math.min(99, Math.max(0, Number(data.vk_percent || 0)));
       meter.hidden = false;
       if (dockLive) { dockLive.hidden = false; }
-      const stepPct = Math.min(99, Math.round((done / total) * 100));
-      const pct = (isVkRun && vkPct > 0) ? vkPct : stepPct;
-      bar.style.width = Math.max(6, pct) + '%';
+      const nodeInfo = computeNodeProgress(data);
+      renderNodePipeline(nodeInfo);
+      bar.style.width = Math.max(4, Math.min(100, nodeInfo.pct)) + '%';
       const rssTag = data.rss_mb > 0 ? 'RSS ' + (data.rss_mb / 1024).toFixed(2) + 'GB' : '';
       const freeTag = data.free_mb > 0 ? '剩余 ' + (data.free_mb / 1024).toFixed(2) + 'GB' : '';
       if (!liveProgress.running || liveProgress.startedAt <= 0) {
@@ -5947,6 +6078,7 @@ if (paramDropdownBackdrop) {
 
 window.addEventListener('resize', function () {
   closeParamDropdown(true);
+  syncAllPillIndicators(true);
 });
 
 window.at2iHandleBack = function () {
@@ -6706,9 +6838,11 @@ renderEngineChips();
 renderPerfNote();
 showRatioPreview(true);
 requestAnimationFrame(function () {
-  movePillIndicator(tabIndicator, document.getElementById('tabbar'), '.tab.active', true);
-  movePillIndicator(gearIndicator, document.getElementById('gearTrack'), '.gear-chip.active', true);
+  syncAllPillIndicators(true);
 });
+if (document.fonts && document.fonts.ready) {
+  document.fonts.ready.then(function () { syncAllPillIndicators(true); });
+}
 fetchSettings();
 refreshStrip();
 watchProgress();

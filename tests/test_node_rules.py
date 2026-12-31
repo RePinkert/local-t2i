@@ -53,6 +53,11 @@ def test_qnn_vae_url_return_and_async_album_are_wired():
     tel = read("SystemTelemetry.java")
     assert "BATTERY_PROPERTY_CURRENT_AVERAGE" in tel
     assert r'\"plugged\"' in tel
+    cancel_body = method_body(server, "private TinyHttp.Answer cancelActive()")
+    assert "NativeFastDit.nativeCancel();" in cancel_body
+    pipe = (NODE / "com" / "at2i" / "node" / "vk" / "VkPipeline.java").read_text(encoding="utf-8")
+    assert pipe.count("NativeFastDit.nativeRunPass(") == 2
+    assert "checkCancel(cancel);" in pipe[pipe.index("NativeFastDit.nativeRunPass("):pipe.index("NPU FastDiT 执行失败")]
     assert "AlbumStore.save(" in server
     assert "resolveSeed(" in server
     assert "SecureRandom" in server

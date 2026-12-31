@@ -1211,6 +1211,7 @@ public final class VkPipeline {
             long f0 = System.nanoTime();
             String resC = NativeFastDit.nativeRunPass(fastDitHandle, xBufC, paddedPosRope, modBufC, hw, posValid, null);
             long fMsC = Math.round((System.nanoTime() - f0) / 1e6);
+            checkCancel(cancel);
             if (resC == null || resC.startsWith("ERR:")) {
                 throw new IOException("NPU FastDiT 执行失败：" + resC);
             }
@@ -1232,6 +1233,7 @@ public final class VkPipeline {
                 long u0 = System.nanoTime();
                 String resU = NativeFastDit.nativeRunPass(fastDitHandle, xBufU, paddedNegRope, modBufU, hw, negValid, null);
                 long fMsU = Math.round((System.nanoTime() - u0) / 1e6);
+                checkCancel(cancel);
                 if (resU == null || resU.startsWith("ERR:")) {
                     throw new IOException("NPU FastDiT Uncond 执行失败：" + resU);
                 }

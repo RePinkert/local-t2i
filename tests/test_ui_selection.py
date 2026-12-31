@@ -157,6 +157,10 @@ def test_motion_helpers_cover_all_four_signature_moments():
     strip_css = text[strip_css_start:text.index("}", strip_css_start)]
     assert "display: flex" in strip_css
     assert "window.at2iHandleBack = function" in s
+    assert "function computeNodeProgress(" in s
+    assert "function renderNodePipeline(" in s
+    assert 'id="dockNodes"' in text
+    assert "container.clientLeft" in s
     for fn in ("function movePillIndicator(", "function setGeneratingMotion(", "function animateShotReveal(", "function openParamDropdown(", "function closeParamDropdown(", "function openParamSheet(", "function closeParamSheet(", "function layoutWaterfall(", "function openLightbox(", "function closeLightbox("):
         assert fn in s, fn
 
