@@ -8,7 +8,7 @@
 powershell -File scripts\check-all.ps1
 ```
 
-依次执行 `python scripts/check.py` 与离线单元测试 `python -m pytest -q tests`（461 例，不碰真机；Fast DiT 量化仿真用例使用 numpy，档位逻辑用例需 PATH 内有 node，脚本语法检查需 PATH 内有 bash）。
+依次执行 `python scripts/check.py` 与离线单元测试 `python -m pytest -q tests`（461 例，不碰真机；Fast DiT 量化仿真用例使用 numpy，档位逻辑用例需 PATH 内有 node，脚本语法检查在检测到 Git Bash 时执行）。
 
 ## 跑起来
 
@@ -52,7 +52,8 @@ powershell -File scripts\fetch-models.ps1 -Id moss-image-sft-q4-k-gguf,qwen3-5-9
 
 - **比例与等像素预算**：支持 `1:1 / 4:3 / 3:4 / 16:9 / 9:16 / 3:2 / 2:3` 比例与实时比例框示意；NPU 提供 `1K 高清` 与 `FHD 全高清`，Vulkan 提供 `512 / 768 / 1024 / FHD / 2K` 档位。出图请求显式携带界面选择，节点回包与成图尺寸都会核对。
 - **双引擎**：自动模式按设备能力选择 Hexagon NPU 或 Vulkan GPU；NPU 走 `diffusion=HTP0,te=HTP0` 与独立 QNN VAE，Vulkan 走 ExecuTorch 分片管线。运行时注入 `GGML_HEXAGON_MBUF=1G,1G` 与 `SD_RAM_HEADROOM_MB=640`，并允许调用方用 `hex_env` 覆盖默认值。
-- **NPU Fast DiT（W8）**：在具备 MediaTek NNAPI NPU 且存在原始 DiT 权重时，后台构建并缓存 `dit_w8.bin`，以逐 token 激活量化执行 NNAPI int8 linear/attention，支持 LoRA 合并与 8 步加速缓存；否则走原有 Vulkan 路径。8 步加速 LoRA 的 FHD 1088×1920 实测零退化结果为约 412 s。
+- **NPU Fast DiT（W8）**：在具备 MediaTek NNAPI NPU 且存在原始 DiT 权重时，后台构建并缓存 `dit_w8.bin`，以逐 token 激活量化执行 NNAPI int8 linear/attention，支持 LoRA 合并、4 步加速 LoRA 与 8 步加速缓存；否则走原有 Vulkan 路径。
+- **素材库与存储**：生成结果只写入应用画廊并附带 sidecar 元数据，支持收藏、复现、删除、系统分享与显式保存到系统相册；可查看与回收设备存储空间。
 - **风格模型（LoRA）**：支持系统文件选择器原生导入、逐 LoRA 独立强度、触发词持久化与生成时隐式注入、临时停用与移除；可用底座模型亦支持导入其它 MOSS-Image GGUF，导入时校验架构并提示 W8A16 量化兼容性。
 - **不回退 CPU**：`CPU_ALLOWED = false`，失败直接返回错误；另设 diffusion 阶段 CPU 回退看门狗（子进程持续占满多核即中止）与 `VmRSS` / `MemAvailable` 防崩溃保护（安全底线 512 MB），任务状态持久化，异常中断后可一键重试。
 
@@ -78,4 +79,4 @@ android-t2i/
 - 设备端服务只在前台会话或显式前台服务中运行，停止即退出。
 - 局域网接口明文 HTTP 仅限可信内网使用。
 
-项目约定见 [AGENTS.md](AGENTS.md)。当前版本 `3.2.0`（versionCode 18），变更见 [report/release-3.2.0.md](report/release-3.2.0.md)。
+项目约定见 [AGENTS.md](AGENTS.md)。当前版本 `3.3.0`（versionCode 19），变更见 [report/release-3.3.0.md](report/release-3.3.0.md)。

@@ -158,7 +158,7 @@ public class NodeServer {
             o.put("port", port);
             o.put("token", sessionToken);
             o.put("pid", android.os.Process.myPid());
-            o.put("version", "3.2.0");
+            o.put("version", "3.3.0");
             o.put("package", "com.at2i.node");
             o.put("engine", store.effectiveEngine());
             o.put("ts", System.currentTimeMillis());
@@ -426,7 +426,7 @@ public class NodeServer {
             o.put("ok", true);
             o.put("ctx", "app");
             o.put("package", "com.at2i.node");
-            o.put("version", "3.2.0");
+            o.put("version", "3.3.0");
             o.put("port", port);
             o.put("engine_mode", store.engineMode());
             o.put("effective_engine", eng);
