@@ -679,13 +679,22 @@ function presetState(engine, accel, steps, active) {
     loras: [{ name: 'moss_image_sft_4step_v2.0_rank1', ok: true }]
   };
 }
-const out = { vulkan: {}, npu: {} };
+const out = { vulkan: {}, npu: {}, custom: {} };
 for (const id in cases) {
   currentState = presetState('vulkan', id, cases[id][0], cases[id][1]);
   out.vulkan[id] = buildRequest('a cat').request;
   currentState = presetState('htp', id, cases[id][0], cases[id][1]);
   out.npu[id] = buildRequest('a cat').request;
 }
+customGearLocked = true;
+currentState = presetState('vulkan', 'guided', 8, four);
+out.custom.guided8 = buildRequest('a cat').request;
+currentState = presetState('vulkan', 'hybrid', 12, four);
+out.custom.hybrid12 = buildRequest('a cat').request;
+currentState = presetState('vulkan', 'full', 16, four);
+out.custom.full16 = buildRequest('a cat').request;
+currentState = presetState('vulkan', 'guided', 8, []);
+out.custom.guided8_nolora = buildRequest('a cat').request;
 console.log(JSON.stringify(out));
 """)
     assert result["vulkan"]["turbo"]["accel"] == "turbo"
@@ -696,6 +705,16 @@ console.log(JSON.stringify(out));
     assert result["vulkan"]["full"]["accel"] == "staged"
     assert result["vulkan"]["full"]["use_loras"] is False
     assert result["vulkan"]["full"]["base_steps"] == 25 and result["vulkan"]["full"]["tail_steps"] == 0
+    assert result["custom"]["guided8"]["accel"] == "staged"
+    assert result["custom"]["guided8"]["base_steps"] == 5 and result["custom"]["guided8"]["tail_steps"] == 3
+    assert result["custom"]["guided8"]["base_cfg"] == 2.5 and result["custom"]["guided8"]["tail_cfg"] == 1.0
+    assert result["custom"]["hybrid12"]["accel"] == "staged"
+    assert result["custom"]["hybrid12"]["base_steps"] == 4 and result["custom"]["hybrid12"]["tail_steps"] == 8
+    assert result["custom"]["full16"]["accel"] == "staged"
+    assert result["custom"]["full16"]["use_loras"] is False
+    assert result["custom"]["full16"]["base_steps"] == 16 and result["custom"]["full16"]["tail_steps"] == 0
+    assert result["custom"]["guided8_nolora"]["accel"] == "guided"
+    assert "base_steps" not in result["custom"]["guided8_nolora"]
     for body in result["npu"].values():
         for banned in ("base_steps", "tail_steps", "base_cfg", "tail_cfg", "cfg", "use_loras"):
             assert banned not in body

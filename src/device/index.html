@@ -3571,9 +3571,29 @@ function presetRequestForState(state, steps) {
   return preset;
 }
 
+function customStagedPlan(state, steps) {
+  if (!state || state.effective_engine !== 'vulkan' || state.fast_dit_ready === false) { return null; }
+  if (!activeFourStepLoraNames(state).length) { return null; }
+  const n = Math.max(1, Number(steps || stateSteps(state) || 0));
+  const acc = String(state.accel || '');
+  if (acc === 'full') {
+    return { accel: 'full', baseSteps: n, tailSteps: 0, baseCfg: 2.5, tailCfg: 1.0, stagedCfg: 2.5, stagedUseLoras: false };
+  }
+  if (acc === 'hybrid' && n >= 2) {
+    const base = Math.max(1, Math.min(n - 1, Math.floor((n + 2) / 3)));
+    return { accel: 'hybrid', baseSteps: base, tailSteps: n - base, baseCfg: 2.5, tailCfg: 1.0, stagedCfg: 2.5, stagedUseLoras: true };
+  }
+  if (acc === 'guided' && n >= 2) {
+    const base = Math.max(1, Math.min(n - 1, Math.ceil(n * 0.6)));
+    return { accel: 'guided', baseSteps: base, tailSteps: n - base, baseCfg: 2.5, tailCfg: 1.0, stagedCfg: 2.5, stagedUseLoras: true };
+  }
+  return null;
+}
+
 function stagedPresetForState(state, steps) {
   const preset = presetRequestForState(state, steps);
-  return preset && preset.baseSteps !== undefined ? preset : null;
+  if (preset && preset.baseSteps !== undefined) { return preset; }
+  return customStagedPlan(state, steps);
 }
 
 function stagedRequestAllowed(state) {
@@ -3590,6 +3610,8 @@ function legalAccelForItem(item) {
     if (preset.baseSteps === undefined) { continue; }
     if (preset.baseSteps === base && preset.tailSteps === tail) { return preset.accel; }
   }
+  if (base > 0 && tail === 0) { return 'full'; }
+  if (base > 0 && tail > 0) { return (base / (base + tail)) >= 0.5 ? 'guided' : 'hybrid'; }
   return '';
 }
 
@@ -4699,15 +4721,26 @@ function renderGear(instant) {
   if (customAccelGuide) {
     const acc = currentState.accel || 'turbo';
     const hasLora = activeNamesFrom(currentState).length > 0;
-    const passes = passCountFor(acc, steps, { engine: engine, loraOverlay: hasLora, fastDit: fastDitCapable(currentState) });
+    const customPlan = customStagedPlan(currentState, steps);
+    const passes = customPlan
+      ? (customPlan.baseSteps * 2 + customPlan.tailSteps)
+      : passCountFor(acc, steps, { engine: engine, loraOverlay: hasLora, fastDit: fastDitCapable(currentState) });
     const ratio = (passes / 4).toFixed(1).replace(/\.0$/, '');
-    const accNotes = {
-      'turbo': '全程单路直出（无 CFG），需配合 4 步加速 LoRA',
-      'hybrid': '前段双路 CFG 定构图，后段单路提速',
-      'guided': '前 60% 步双路 CFG 强控细节，尾段单路收尾',
-      'full': '每步双路 CFG 完整引导，不依赖加速 LoRA'
-    };
-    customAccelGuide.textContent = (accNotes[acc] || '') + ' · 当前 ' + steps + ' 步约 ' + passes + ' 次前向（约为 4 步加速的 ' + ratio + '×）';
+    let note = '';
+    if (customPlan && customPlan.tailSteps > 0) {
+      note = '自动分段防双倍 CFG：前 ' + customPlan.baseSteps + ' 步纯底模 CFG 2.5，后 ' + customPlan.tailSteps + ' 步加速 LoRA CFG 1.0';
+    } else if (customPlan && customPlan.tailSteps === 0) {
+      note = '自动避开加速 LoRA，全程纯底模 CFG 2.5';
+    } else {
+      const accNotes = {
+        'turbo': '全程单路直出（无 CFG），需配合 4 步加速 LoRA',
+        'hybrid': '前段双路 CFG 定构图，后段单路提速',
+        'guided': '前 60% 步双路 CFG 强控细节，尾段单路收尾',
+        'full': '每步双路 CFG 完整引导，不依赖加速 LoRA'
+      };
+      note = accNotes[acc] || '';
+    }
+    customAccelGuide.textContent = note + ' · 当前 ' + steps + ' 步约 ' + passes + ' 次前向（约为 4 步加速的 ' + ratio + '×）';
   }
   updateTierGuardUI();
   setChoicesLocked(choicesLocked);
