@@ -8,7 +8,7 @@
 powershell -File scripts\check-all.ps1
 ```
 
-依次执行 `python scripts/check.py` 与离线单元测试 `python -m pytest -q tests`（300 例，只依赖 Python 标准库，不碰真机）。
+依次执行 `python scripts/check.py` 与离线单元测试 `python -m pytest -q tests`（452 例，不碰真机；Fast DiT 量化仿真用例使用 numpy，档位逻辑用例需 PATH 内有 node，脚本语法检查需 PATH 内有 bash）。
 
 ## 跑起来
 
@@ -46,7 +46,7 @@ powershell -File scripts\rehearse-spike.ps1
 powershell -File scripts\fetch-models.ps1 -Id moss-image-sft-q4-k-gguf,qwen3-5-9b-iq2-xxs-gguf,flux2-vae-small,moss-image-tokenizer
 ```
 
-权重来源与 SHA-256 校验和定义在 `models\models.manifest.json`。
+权重来源与 SHA-256 校验和定义在 `models\models.manifest.json`。内置 4 步加速 LoRA（`moss-image-sft-4step-v2-rank1`）致谢 [BakaPotatoLord](https://civitai.red/models/3077665/moss-image-sft-mini-turbo-loras-348-steps?modelVersionId=3507917)（基于 `akhaliq/MOSS-Image-SFT-4-steps` v2.0 的 rank-1 SVD 截断，Apache-2.0），通过 GitHub Releases 自托管镜像分发；本地存在并经 SHA-256 校验通过时，由 `scripts\build-apk.ps1` 在构建期打包入 APK 资产目录（权重本身不入库）。
 
 ## 画面比例、像素规模与多引擎执行
 
