@@ -269,7 +269,9 @@ def test_fast_dit_cfg_pool_reuse_and_single_npu_cv_contract():
     assert "std::condition_variable npu_cv;" in cpp
     assert "npu_cv[owner]" not in cpp
     assert "detect_attention_affinity_masks()" in cpp
-    assert "kCpuAttnThreads = 6" in cpp
+    assert "kCpuAttnThreads = 4" in cpp
+    assert "softmax_tile_to_u8_f16(" in cpp
+    assert "fast_exp_neg_f16_neon(" in cpp
     assert "ctx->cur_m_img >= m_img" in cpp
     assert "ctx->cur_kt_txt >= kt_txt" in cpp
     assert "ctx->cur_mq >= mq" in cpp

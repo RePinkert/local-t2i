@@ -666,6 +666,18 @@ static inline float32x4_t fast_exp_neg_neon(float32x4_t x) {
     return vmulq_f32(p, vreinterpretq_f32_s32(e));
 }
 
+static inline float16x8_t fast_exp_neg_f16_neon(float16x8_t x) {
+    x = vmaxq_f16(x, vdupq_n_f16(static_cast<__fp16>(-9.7f)));
+    float16x8_t z = vmulq_n_f16(x, static_cast<__fp16>(1.44269504f));
+    float16x8_t fl = vrndmq_f16(z);
+    float16x8_t f = vsubq_f16(z, fl);
+    float16x8_t p = vfmaq_f16(vdupq_n_f16(static_cast<__fp16>(0.2402265f)), f, vdupq_n_f16(static_cast<__fp16>(0.0555041f)));
+    p = vfmaq_f16(vdupq_n_f16(static_cast<__fp16>(0.6931472f)), f, p);
+    p = vfmaq_f16(vdupq_n_f16(static_cast<__fp16>(1.0f)), f, p);
+    int16x8_t e = vshlq_n_s16(vaddq_s16(vcvtq_s16_f16(fl), vdupq_n_s16(15)), 10);
+    return vmulq_f16(p, vreinterpretq_f16_s16(e));
+}
+
 struct ThreadPool {
     std::vector<std::thread> workers;
     std::mutex mu;
@@ -1270,6 +1282,103 @@ static void softmax_tile_to_u8(
     lt_q = s;
 }
 
+static void softmax_tile_to_u8_f16(
+    const int8_t* sp, const __fp16* kph, float qs,
+    __fp16* tmp_f16, uint8_t* pp, int len, int kt,
+    float& lm, float& lt_q, float& rsc,
+    int64_t* qkt_clip_cnt) {
+    float16x8_t vmx0 = vdupq_n_f16(static_cast<__fp16>(-65000.0f));
+    float16x8_t vmx1 = vdupq_n_f16(static_cast<__fp16>(-65000.0f));
+    int k = 0;
+    if (qkt_clip_cnt) {
+        const uint8x16_t v126 = vdupq_n_u8(126);
+        int64_t local_clips = 0;
+        for (; k + 16 <= len; k += 16) {
+            int8x16_t s16 = vld1q_s8(sp + k);
+            uint8x16_t hi = vcgeq_u8(vreinterpretq_u8_s8(vqabsq_s8(s16)), v126);
+            if (vmaxvq_u8(hi) != 0) {
+                local_clips += vaddlvq_u8(vshrq_n_u8(hi, 7));
+            }
+            float16x8_t f0 = vmulq_f16(vcvtq_f16_s16(vmovl_s8(vget_low_s8(s16))), vld1q_f16(kph + k));
+            float16x8_t f1 = vmulq_f16(vcvtq_f16_s16(vmovl_s8(vget_high_s8(s16))), vld1q_f16(kph + k + 8));
+            vst1q_f16(tmp_f16 + k, f0);
+            vst1q_f16(tmp_f16 + k + 8, f1);
+            vmx0 = vmaxq_f16(vmx0, f0);
+            vmx1 = vmaxq_f16(vmx1, f1);
+        }
+        *qkt_clip_cnt += local_clips;
+    } else {
+        for (; k + 16 <= len; k += 16) {
+            int8x16_t s16 = vld1q_s8(sp + k);
+            float16x8_t f0 = vmulq_f16(vcvtq_f16_s16(vmovl_s8(vget_low_s8(s16))), vld1q_f16(kph + k));
+            float16x8_t f1 = vmulq_f16(vcvtq_f16_s16(vmovl_s8(vget_high_s8(s16))), vld1q_f16(kph + k + 8));
+            vst1q_f16(tmp_f16 + k, f0);
+            vst1q_f16(tmp_f16 + k + 8, f1);
+            vmx0 = vmaxq_f16(vmx0, f0);
+            vmx1 = vmaxq_f16(vmx1, f1);
+        }
+    }
+    float mx_raw = static_cast<float>(vmaxvq_f16(vmaxq_f16(vmx0, vmx1)));
+    int64_t tail_clips = 0;
+    for (; k < len; ++k) {
+        if (qkt_clip_cnt && std::abs(static_cast<int>(sp[k])) >= 126) ++tail_clips;
+        __fp16 v = static_cast<__fp16>(static_cast<float>(sp[k]) * static_cast<float>(kph[k]));
+        tmp_f16[k] = v;
+        if (static_cast<float>(v) > mx_raw) mx_raw = static_cast<float>(v);
+    }
+    if (qkt_clip_cnt) *qkt_clip_cnt += tail_clips;
+    lm = mx_raw * qs;
+
+    const float16x8_t vmxr = vdupq_n_f16(static_cast<__fp16>(mx_raw));
+    const float16x8_t vqs = vdupq_n_f16(static_cast<__fp16>(qs));
+    const float16x8_t vzero_h = vdupq_n_f16(static_cast<__fp16>(0.0f));
+    const float16x8_t vmin_exp = vdupq_n_f16(static_cast<__fp16>(-9.7f));
+    float32x4_t vsum0 = vdupq_n_f32(0.0f);
+    float32x4_t vsum1 = vdupq_n_f32(0.0f);
+    k = 0;
+    for (; k + 16 <= len; k += 16) {
+        float16x8_t d0 = vmulq_f16(vsubq_f16(vld1q_f16(tmp_f16 + k), vmxr), vqs);
+        float16x8_t d1 = vmulq_f16(vsubq_f16(vld1q_f16(tmp_f16 + k + 8), vmxr), vqs);
+        float16x8_t e0 = vbslq_f16(vcgeq_f16(d0, vmin_exp), fast_exp_neg_f16_neon(d0), vzero_h);
+        float16x8_t e1 = vbslq_f16(vcgeq_f16(d1, vmin_exp), fast_exp_neg_f16_neon(d1), vzero_h);
+        vst1q_f16(tmp_f16 + k, e0);
+        vst1q_f16(tmp_f16 + k + 8, e1);
+        float16x8_t es = vaddq_f16(e0, e1);
+        vsum0 = vaddq_f32(vsum0, vcvt_f32_f16(vget_low_f16(es)));
+        vsum1 = vaddq_f32(vsum1, vcvt_f32_f16(vget_high_f16(es)));
+    }
+    float s = vaddvq_f32(vaddq_f32(vsum0, vsum1));
+    for (; k < len; ++k) {
+        float d = (static_cast<float>(tmp_f16[k]) - mx_raw) * qs;
+        float e = (d < -9.7f) ? 0.0f : std::exp(d);
+        tmp_f16[k] = static_cast<__fp16>(e);
+        s += e;
+    }
+
+    rsc = std::max(1.0f, s * 0.25f);
+    const float qf = 255.0f / rsc;
+    const float16x8_t vqf = vdupq_n_f16(static_cast<__fp16>(qf));
+    k = 0;
+    for (; k + 16 <= len; k += 16) {
+        float16x8_t h0 = vld1q_f16(tmp_f16 + k);
+        float16x8_t h1 = vld1q_f16(tmp_f16 + k + 8);
+        uint16x8_t q0 = vcvtnq_u16_f16(vmulq_f16(h0, vqf));
+        uint16x8_t q1 = vcvtnq_u16_f16(vmulq_f16(h1, vqf));
+        vst1q_u8(pp + k, vcombine_u8(vqmovn_u16(q0), vqmovn_u16(q1)));
+    }
+    for (; k < len; ++k) {
+        float v = static_cast<float>(tmp_f16[k]) * qf;
+        int q = static_cast<int>(std::lrintf(v));
+        if (q > 255) q = 255;
+        if (q < 0) q = 0;
+        pp[k] = static_cast<uint8_t>(q);
+    }
+    if (len < kt) {
+        std::memset(pp + len, 0, static_cast<size_t>(kt - len));
+    }
+    lt_q = s;
+}
+
 struct AttnSlotState {
     int h = 0;
     int q0 = 0;
@@ -1358,7 +1467,7 @@ struct FastDitCtx {
 
     static constexpr int kThreads = 12;
     static constexpr int kNpuAttnThreads = 4;
-    static constexpr int kCpuAttnThreads = 6;
+    static constexpr int kCpuAttnThreads = 4;
     static constexpr int kLinThreads = 4;
     uint32_t cur_m_img = 0;
     uint32_t cur_mq = 0;
@@ -2515,6 +2624,19 @@ bool fast_dit_run_pass(
                             uint8_t* p_base = static_cast<uint8_t*>(w.p_shm.ptr);
 
                             double tsm0 = now_ms();
+                            __fp16 kph[3072];
+                            bool kp_f16_ok = (k_valid >= 64 && k_valid <= 3072);
+                            if (kp_f16_ok) {
+                                float kmin = 1e30f;
+                                float kmax = 0.0f;
+                                for (int i = 0; i < k_valid; ++i) {
+                                    float v = kp[i];
+                                    if (v < kmin) kmin = v;
+                                    if (v > kmax) kmax = v;
+                                    kph[i] = static_cast<__fp16>(v);
+                                }
+                                kp_f16_ok = (kmin >= 2e-4f && kmax <= 400.0f);
+                            }
                             for (int m = 0; m < st.q_valid; ++m) {
                                 if (m + 1 < st.q_valid) {
                                     __builtin_prefetch(s_base + static_cast<size_t>(m + 1) * cur_kt, 0, 0);
@@ -2522,13 +2644,24 @@ bool fast_dit_run_pass(
                                 float lm = 0.0f;
                                 float lt_q = 0.0f;
                                 float rsc = 1.0f;
-                                softmax_tile_to_u8(
-                                    s_base + static_cast<size_t>(m) * cur_kt,
-                                    kp, qsc_row[m] * score_mul,
-                                    st.tile_tmp.data(),
-                                    p_base + static_cast<size_t>(m) * cur_kt,
-                                    k_valid, cur_kt, lm, lt_q, rsc,
-                                    track ? &t_qkt_c : nullptr);
+                                const float row_qs = qsc_row[m] * score_mul;
+                                if (kp_f16_ok && row_qs >= 0.05f && row_qs <= 500.0f) {
+                                    softmax_tile_to_u8_f16(
+                                        s_base + static_cast<size_t>(m) * cur_kt,
+                                        kph, row_qs,
+                                        st.tile_tmp.data(),
+                                        p_base + static_cast<size_t>(m) * cur_kt,
+                                        k_valid, cur_kt, lm, lt_q, rsc,
+                                        track ? &t_qkt_c : nullptr);
+                                } else {
+                                    softmax_tile_to_u8(
+                                        s_base + static_cast<size_t>(m) * cur_kt,
+                                        kp, row_qs,
+                                        st.tile_tmp.data(),
+                                        p_base + static_cast<size_t>(m) * cur_kt,
+                                        k_valid, cur_kt, lm, lt_q, rsc,
+                                        track ? &t_qkt_c : nullptr);
+                                }
                                 float old = st.rmax[m];
                                 float nm = old > lm ? old : lm;
                                 float a = old <= -1e29f ? 0.0f : std::exp(old - nm);
