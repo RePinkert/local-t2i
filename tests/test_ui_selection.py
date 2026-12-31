@@ -521,11 +521,19 @@ console.log(JSON.stringify(computeWaterfallLayout(items, 370, { gap: 10, padX: 0
 def test_lightbox_supports_universal_reproduce_and_gallery_delete():
     text = page()
     lb = text[text.index('id="lightbox"'):text.index('<script>')]
-    for token in ('id="lbReproBtn"', 'id="lbFavBtn"', 'id="lbAlbumBtn"', 'id="lbShareBtn"', 'id="lbDeleteBtn"', 'id="lbCloseBtn"', 'id="lightboxPrompt"', 'id="lightboxMeta"'):
+    for token in ('id="lbReproBtn"', 'id="lbFavBtn"', 'id="lbAlbumBtn"', 'id="lbShareBtn"', 'id="lbDeleteBtn"', 'id="lbCloseBtn"', 'id="lbCopyPromptBtn"', 'id="lightboxPrompt"', 'id="lightboxMeta"'):
         assert token in lb, token
+    prompt_css_start = text.index(".lightbox-prompt {")
+    prompt_css = text[prompt_css_start:text.index("}", prompt_css_start)]
+    assert "-webkit-line-clamp" not in prompt_css
+    assert "overflow-y: auto" in prompt_css
+    assert "user-select: text" in prompt_css
+    assert "white-space: pre-wrap" in prompt_css
     s = script()
     assert "'/gallery/delete'" in s
     assert "function deleteGalleryItem(item)" in s
+    assert "async function copyPromptText(text)" in s
+    assert "window.android.copyText" in s
     assert "deleteArmedName" in s
     assert "reproduceItem(activeLightboxItem)" in s
 

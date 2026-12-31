@@ -1260,16 +1260,40 @@ a.save {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
+  max-height: 48vh;
+  overflow-y: auto;
+}
+.lightbox-prompt-wrap {
+  background: var(--surface-sunken);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  padding: var(--space-2) var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.lightbox-prompt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.lightbox-copy-btn {
+  min-height: var(--space-6);
+  padding: 0 var(--space-3);
+  font-size: var(--text-xs);
 }
 .lightbox-prompt {
   margin: 0;
   font-size: var(--text-sm);
   color: var(--text-primary);
   line-height: var(--leading-normal);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
+  max-height: 22vh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  white-space: pre-wrap;
+  user-select: text;
+  -webkit-user-select: text;
 }
 .lightbox-meta-row {
   display: flex;
@@ -2006,7 +2030,13 @@ button:focus-visible, .chip:focus-visible, .tab:focus-visible, a.save:focus-visi
     <img id="lightboxImg" alt="放大预览">
   </div>
   <div class="lightbox-bar">
-    <p class="lightbox-prompt" id="lightboxPrompt"></p>
+    <div class="lightbox-prompt-wrap">
+      <div class="lightbox-prompt-head">
+        <span class="group-label">提示词</span>
+        <button class="pill-btn lightbox-copy-btn" id="lbCopyPromptBtn" type="button">复制提示词</button>
+      </div>
+      <p class="lightbox-prompt" id="lightboxPrompt"></p>
+    </div>
     <div class="lightbox-meta-row" id="lightboxMeta"></div>
     <div class="lightbox-actions">
       <div class="row">
@@ -2180,6 +2210,7 @@ const lightboxStage = document.getElementById('lightboxStage');
 const lightboxImg = document.getElementById('lightboxImg');
 const lightboxName = document.getElementById('lightboxName');
 const lightboxPrompt = document.getElementById('lightboxPrompt');
+const lbCopyPromptBtn = document.getElementById('lbCopyPromptBtn');
 const lightboxMeta = document.getElementById('lightboxMeta');
 const lbReproBtn = document.getElementById('lbReproBtn');
 const lbAlbumBtn = document.getElementById('lbAlbumBtn');
@@ -4673,13 +4704,55 @@ function buildLightboxMeta(item) {
   }
 }
 
+let lbCopyResetTimer = null;
+
+async function copyPromptText(text) {
+  const value = String(text || '');
+  if (!value) { return false; }
+  if (window.android && typeof window.android.copyText === 'function') {
+    window.android.copyText(value);
+    return true;
+  }
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(value);
+      return true;
+    } catch (e) { }
+  }
+  try {
+    const area = document.createElement('textarea');
+    area.value = value;
+    area.setAttribute('readonly', 'readonly');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    area.setSelectionRange(0, value.length);
+    const ok = document.execCommand('copy');
+    document.body.removeChild(area);
+    return !!ok;
+  } catch (e) {
+    return false;
+  }
+}
+
 function openLightbox(url, name, item) {
   resetDeleteConfirm();
+  if (lbCopyResetTimer) { clearTimeout(lbCopyResetTimer); lbCopyResetTimer = null; }
   activeLightboxUrl = url;
   activeLightboxItem = item || { name: name || '', url: url };
   lightboxImg.src = url;
   if (lightboxName) { lightboxName.textContent = name || ''; }
-  if (lightboxPrompt) { lightboxPrompt.textContent = (item && item.prompt) ? item.prompt : (name || '未记录提示词'); }
+  const promptText = (item && item.prompt) ? String(item.prompt).trim() : '';
+  if (lightboxPrompt) {
+    lightboxPrompt.textContent = promptText || (name || '未记录提示词');
+    lightboxPrompt.scrollTop = 0;
+  }
+  if (lbCopyPromptBtn) {
+    lbCopyPromptBtn.textContent = '复制提示词';
+    lbCopyPromptBtn.disabled = !promptText;
+    lbCopyPromptBtn.hidden = !promptText;
+  }
   buildLightboxMeta(activeLightboxItem);
   if (lbReproBtn) { lbReproBtn.disabled = inFlightGenerate || batchRunning; }
   if (lbDeleteBtn) { lbDeleteBtn.hidden = !activeLightboxItem.name; }
@@ -5792,6 +5865,24 @@ shareBtn.addEventListener('click', async function () {
   if (window.android && window.android.share) { window.android.share(encoded); }
   else { say('当前环境不支持系统分享', true); }
 });
+
+if (lbCopyPromptBtn) {
+  lbCopyPromptBtn.addEventListener('click', async function () {
+    const promptText = (activeLightboxItem && activeLightboxItem.prompt) ? String(activeLightboxItem.prompt).trim() : '';
+    if (!promptText) { return; }
+    const ok = await copyPromptText(promptText);
+    if (!ok) { say('复制失败，可长按上方提示词手动选中复制', true); return; }
+    lbCopyPromptBtn.textContent = '已复制';
+    if (lbCopyResetTimer) { clearTimeout(lbCopyResetTimer); }
+    lbCopyResetTimer = setTimeout(function () {
+      if (lbCopyPromptBtn) { lbCopyPromptBtn.textContent = '复制提示词'; }
+      lbCopyResetTimer = null;
+    }, 1600);
+    if (!(window.android && typeof window.android.copyText === 'function')) {
+      say('已复制提示词');
+    }
+  });
+}
 
 lbReproBtn.addEventListener('click', function () {
   if (activeLightboxItem) { reproduceItem(activeLightboxItem); }
