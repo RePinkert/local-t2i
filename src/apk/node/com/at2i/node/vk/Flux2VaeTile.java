@@ -1,8 +1,44 @@
 package com.at2i.node.vk;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
+
 public final class Flux2VaeTile {
 
+    public static final int DEFAULT_TILE_UNP = 32;
+    public static final int DEFAULT_STRIDE_UNP = 16;
+    public static final int DEFAULT_TILE_PX = 256;
+    public static final int DEFAULT_OVERLAP_PX = (DEFAULT_TILE_UNP - DEFAULT_STRIDE_UNP) * 8;
+
+    private static final int FEATHER_CACHE_MAX = 64;
+    private static final int FINALIZE_PARALLEL_MIN_PIXELS = 262144;
+    private static final int FINALIZE_MAX_THREADS = 4;
+
+    private static final LinkedHashMap<String, float[]> FEATHER_CACHE =
+            new LinkedHashMap<String, float[]>(32, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, float[]> eldest) {
+                    return size() > FEATHER_CACHE_MAX;
+                }
+            };
+
     private Flux2VaeTile() {
+    }
+
+    public static int overlapPxFor(int tileUnp, int strideUnp) {
+        return Math.max(0, (tileUnp - strideUnp) * 8);
+    }
+
+    public static int featherCacheSize() {
+        synchronized (FEATHER_CACHE) {
+            return FEATHER_CACHE.size();
+        }
+    }
+
+    public static void clearFeatherCache() {
+        synchronized (FEATHER_CACHE) {
+            FEATHER_CACHE.clear();
+        }
     }
 
     public static float[] denormAndUnpatchify(
@@ -56,6 +92,10 @@ public final class Flux2VaeTile {
         return tile;
     }
 
+    public static int[] computeStarts(int total) {
+        return computeStarts(total, DEFAULT_TILE_UNP, DEFAULT_STRIDE_UNP);
+    }
+
     public static int[] computeStarts(int total, int tile, int stride) {
         if (total <= tile) {
             return new int[]{0};
@@ -71,25 +111,68 @@ public final class Flux2VaeTile {
     }
 
     public static float[] buildFeatherWeights(int tilePx, int overlapPx, boolean top, boolean bottom, boolean left, boolean right) {
-        float[] w = new float[tilePx * tilePx];
-        for (int y = 0; y < tilePx; y++) {
+        int topOv = top ? overlapPx : 0;
+        int bottomOv = bottom ? overlapPx : 0;
+        int leftOv = left ? overlapPx : 0;
+        int rightOv = right ? overlapPx : 0;
+        return buildFeatherWeights(tilePx, tilePx, topOv, bottomOv, leftOv, rightOv);
+    }
+
+    public static float[] buildFeatherWeights(
+            int tileH,
+            int tileW,
+            int topOverlap,
+            int bottomOverlap,
+            int leftOverlap,
+            int rightOverlap) {
+        int topOv = Math.max(0, topOverlap);
+        int botOv = Math.max(0, bottomOverlap);
+        int leftOv = Math.max(0, leftOverlap);
+        int rightOv = Math.max(0, rightOverlap);
+        String key = tileH + ":" + tileW + ":" + topOv + ":" + botOv + ":" + leftOv + ":" + rightOv;
+        synchronized (FEATHER_CACHE) {
+            float[] cached = FEATHER_CACHE.get(key);
+            if (cached != null) {
+                return cached;
+            }
+        }
+        float[] wyArr = new float[tileH];
+        for (int y = 0; y < tileH; y++) {
             float wy = 1.0f;
-            if (top && y < overlapPx) {
-                wy = Math.min(wy, (y + 0.5f) / (float) overlapPx);
+            if (topOv > 0 && y < topOv) {
+                wy = Math.min(wy, (y + 0.5f) / (float) topOv);
             }
-            if (bottom && y >= tilePx - overlapPx) {
-                wy = Math.min(wy, ((tilePx - y) - 0.5f) / (float) overlapPx);
+            if (botOv > 0 && y >= tileH - botOv) {
+                wy = Math.min(wy, ((tileH - y) - 0.5f) / (float) botOv);
             }
-            for (int x = 0; x < tilePx; x++) {
-                float wx = 1.0f;
-                if (left && x < overlapPx) {
-                    wx = Math.min(wx, (x + 0.5f) / (float) overlapPx);
-                }
-                if (right && x >= tilePx - overlapPx) {
-                    wx = Math.min(wx, ((tilePx - x) - 0.5f) / (float) overlapPx);
-                }
-                w[y * tilePx + x] = Math.max(wx * wy, 1e-4f);
+            wyArr[y] = wy;
+        }
+        float[] wxArr = new float[tileW];
+        for (int x = 0; x < tileW; x++) {
+            float wx = 1.0f;
+            if (leftOv > 0 && x < leftOv) {
+                wx = Math.min(wx, (x + 0.5f) / (float) leftOv);
             }
+            if (rightOv > 0 && x >= tileW - rightOv) {
+                wx = Math.min(wx, ((tileW - x) - 0.5f) / (float) rightOv);
+            }
+            wxArr[x] = wx;
+        }
+        float[] w = new float[tileH * tileW];
+        for (int y = 0; y < tileH; y++) {
+            float wy = wyArr[y];
+            int row = y * tileW;
+            for (int x = 0; x < tileW; x++) {
+                float val = wxArr[x] * wy;
+                w[row + x] = val > 1e-4f ? val : 1e-4f;
+            }
+        }
+        synchronized (FEATHER_CACHE) {
+            float[] existing = FEATHER_CACHE.get(key);
+            if (existing != null) {
+                return existing;
+            }
+            FEATHER_CACHE.put(key, w);
         }
         return w;
     }
@@ -105,41 +188,105 @@ public final class Flux2VaeTile {
             int x0Px,
             float[] weights) {
         int outHw = outH * outW;
+        int outHw2 = outHw << 1;
         int tileHw = tilePx * tilePx;
-        for (int y = 0; y < tilePx; y++) {
-            int oy = y0Px + y;
-            if (oy >= outH) {
-                continue;
-            }
-            int rowDst = oy * outW;
+        int tileHw2 = tileHw << 1;
+        int yStart = y0Px < 0 ? -y0Px : 0;
+        int yEnd = Math.min(tilePx, outH - y0Px);
+        int xStart = x0Px < 0 ? -x0Px : 0;
+        int xEnd = Math.min(tilePx, outW - x0Px);
+        for (int y = yStart; y < yEnd; y++) {
+            int rowDst = (y0Px + y) * outW + x0Px;
             int rowSrc = y * tilePx;
-            for (int x = 0; x < tilePx; x++) {
-                int ox = x0Px + x;
-                if (ox >= outW) {
-                    continue;
-                }
-                float wt = weights[rowSrc + x];
-                int dIdx = rowDst + ox;
+            for (int x = xStart; x < xEnd; x++) {
                 int sIdx = rowSrc + x;
+                float wt = weights[sIdx];
+                int dIdx = rowDst + x;
                 wAcc[dIdx] += wt;
                 rgbAcc[dIdx] += tileChw[sIdx] * wt;
                 rgbAcc[outHw + dIdx] += tileChw[tileHw + sIdx] * wt;
-                rgbAcc[2 * outHw + dIdx] += tileChw[2 * tileHw + sIdx] * wt;
+                rgbAcc[outHw2 + dIdx] += tileChw[tileHw2 + sIdx] * wt;
             }
         }
     }
 
-    public static int[] finalizeArgb(float[] rgbAcc, float[] wAcc, int outH, int outW) {
-        int hw = outH * outW;
-        int[] argb = new int[hw];
-        for (int i = 0; i < hw; i++) {
-            float inv = wAcc[i] > 0.0f ? (1.0f / wAcc[i]) : 1.0f;
-            int r = clampByte((rgbAcc[i] * inv + 1.0f) * 127.5f);
-            int g = clampByte((rgbAcc[hw + i] * inv + 1.0f) * 127.5f);
-            int b = clampByte((rgbAcc[2 * hw + i] * inv + 1.0f) * 127.5f);
-            argb[i] = 0xFF000000 | (r << 16) | (g << 8) | b;
+    public static int[] finalizeArgb(final float[] rgbAcc, final float[] wAcc, int outH, int outW) {
+        final int hw = outH * outW;
+        final int[] argb = new int[hw];
+        int workers = Math.min(FINALIZE_MAX_THREADS, Math.max(1, Runtime.getRuntime().availableProcessors()));
+        if (hw < FINALIZE_PARALLEL_MIN_PIXELS || workers <= 1 || outH < workers) {
+            finalizeRange(rgbAcc, wAcc, argb, hw, 0, hw);
+            return argb;
+        }
+        final int rowsPerBand = (outH + workers - 1) / workers;
+        Thread[] threads = new Thread[workers - 1];
+        final int[] starts = new int[workers - 1];
+        final int[] ends = new int[workers - 1];
+        final boolean[] completed = new boolean[workers - 1];
+        for (int t = 0; t < workers - 1; t++) {
+            final int bandIdx = t;
+            final int y0 = t * rowsPerBand;
+            final int y1 = Math.min(outH, y0 + rowsPerBand);
+            final int startIdx = y0 * outW;
+            final int endIdx = y1 * outW;
+            starts[bandIdx] = startIdx;
+            ends[bandIdx] = endIdx;
+            threads[bandIdx] = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    finalizeRange(rgbAcc, wAcc, argb, hw, startIdx, endIdx);
+                    completed[bandIdx] = true;
+                }
+            });
+            threads[bandIdx].start();
+        }
+        int lastY0 = (workers - 1) * rowsPerBand;
+        if (lastY0 < outH) {
+            finalizeRange(rgbAcc, wAcc, argb, hw, lastY0 * outW, hw);
+        }
+        boolean interrupted = false;
+        for (int t = 0; t < threads.length; t++) {
+            try {
+                threads[t].join();
+            } catch (InterruptedException ie) {
+                interrupted = true;
+            }
+            if (!completed[t]) {
+                finalizeRange(rgbAcc, wAcc, argb, hw, starts[t], ends[t]);
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
         }
         return argb;
+    }
+
+    private static void finalizeRange(float[] rgbAcc, float[] wAcc, int[] argb, int hw, int start, int end) {
+        int gOff = hw;
+        int bOff = hw << 1;
+        for (int i = start; i < end; i++) {
+            float w = wAcc[i];
+            float inv = w > 0.0f ? (1.0f / w) : 1.0f;
+            int r = Math.round((rgbAcc[i] * inv + 1.0f) * 127.5f);
+            if (r < 0) {
+                r = 0;
+            } else if (r > 255) {
+                r = 255;
+            }
+            int g = Math.round((rgbAcc[gOff + i] * inv + 1.0f) * 127.5f);
+            if (g < 0) {
+                g = 0;
+            } else if (g > 255) {
+                g = 255;
+            }
+            int b = Math.round((rgbAcc[bOff + i] * inv + 1.0f) * 127.5f);
+            if (b < 0) {
+                b = 0;
+            } else if (b > 255) {
+                b = 255;
+            }
+            argb[i] = 0xFF000000 | (r << 16) | (g << 8) | b;
+        }
     }
 
     public static int clampByte(float v) {

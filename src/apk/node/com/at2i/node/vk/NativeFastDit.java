@@ -55,6 +55,10 @@ public final class NativeFastDit {
 
     public static native void nativeClose(long handle);
 
+    public static native String nativeSwitchWeights(long handle, String w8Path);
+
+    public static native String nativePrepare(long handle, int hw, int validText);
+
     public static native String nativeRunPass(
             long handle,
             Buffer xDirectBuf,

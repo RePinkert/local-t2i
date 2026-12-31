@@ -14,6 +14,19 @@ public class PictureCheck {
     private PictureCheck() {
     }
 
+    public static boolean looksWrong(int[] argb, int width, int height) {
+        if (argb == null || width < 64 || height < 64) {
+            return false;
+        }
+        if ((long) width * (long) height > (long) argb.length) {
+            return false;
+        }
+        if (looksLikeNoise(argb, width, height)) {
+            return true;
+        }
+        return tooFewColors(argb, width, height);
+    }
+
     public static boolean looksWrong(File file) {
         Bitmap bitmap = BitmapFactory.decodeFile(file.getAbsolutePath());
         if (bitmap == null) {
@@ -27,10 +40,7 @@ public class PictureCheck {
             }
             int[] pixels = new int[width * height];
             bitmap.getPixels(pixels, 0, width, 0, 0, width, height);
-            if (looksLikeNoise(pixels, width, height)) {
-                return true;
-            }
-            return tooFewColors(pixels, width, height);
+            return looksWrong(pixels, width, height);
         } finally {
             bitmap.recycle();
         }

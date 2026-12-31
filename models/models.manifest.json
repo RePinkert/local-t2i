@@ -46,6 +46,26 @@
       "license": "apache-2.0",
       "note": "the qwen 3.5 vocabulary moss image refuses to run without",
       "device_file": "models/tokenizer.json"
+    },
+    {
+      "id": "moss-image-sft-4step-v2-rank1",
+      "role": "lora",
+      "type": "lora",
+      "file": "moss_image_sft_4step_v2.0_rank1.safetensors",
+      "url": "https://github.com/RePinkert/local-t2i/releases/download/assets-lora-v1/moss_image_sft_4step_v2.0_rank1.safetensors",
+      "size_bytes": 9377240,
+      "sha256": "766d7696ac7b5c17775c9a82a18b8469521c0da155d31728427faae2aec1fbf8",
+      "steps": 4,
+      "rank": 1,
+      "dtype": "F32",
+      "tensor_count": 756,
+      "bundle_in_apk": true,
+      "credit": "BakaPotatoLord (Civitai: MOSS-Image-SFT Mini Turbo LoRAs, rank-1 SVD truncation of akhaliq/MOSS-Image-SFT-4-steps v2.0)",
+      "source_url": "https://civitai.red/models/3077665/moss-image-sft-mini-turbo-loras-348-steps?modelVersionId=3507917",
+      "upstream_model": "akhaliq/MOSS-Image-SFT-4-steps",
+      "license": "apache-2.0",
+      "note": "4-step rank-1 SVD turbo LoRA for MOSS-Image-SFT v2.0, self-hosted mirror for offline/APK bundling",
+      "device_file": "models/loras/moss_image_sft_4step_v2.0_rank1.safetensors"
     }
   ]
 }

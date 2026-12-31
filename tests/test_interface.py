@@ -100,7 +100,7 @@ def test_a_picture_can_be_fetched_back_from_the_gallery(tmp_path):
         server.shutdown()
 
 
-def test_saving_a_picture_writes_it_into_the_gallery_folder(tmp_path):
+def test_saving_a_picture_exports_it_to_the_shared_album_folder_without_copying_the_gallery(tmp_path):
     server, port = start_device_service(tmp_path)
     raw = base64.b64encode(b"\x89PNG\r\n\x1a\nthree").decode("ascii")
     try:
@@ -112,9 +112,18 @@ def test_saving_a_picture_writes_it_into_the_gallery_folder(tmp_path):
             port=port,
         )
         answer = json.loads(body.decode("utf-8"))
+        assert status == 200
+        assert answer["ok"] is True
         assert answer["path"].endswith(".png")
-        written = list((tmp_path / "gallery").glob("at2i-*.png"))
-        assert len(written) == 1
+        assert answer["folder"] == str(tmp_path / "shared")
+        assert answer["display_name"] == answer["path"].replace("\\", "/").split("/")[-1]
+        assert answer["display_name"].startswith("at2i-")
+        assert answer["display_name"].endswith(".png")
+        assert answer["bytes"] == len(base64.b64decode(raw))
+        assert answer["already_existed"] is False
+        assert answer["uri"].startswith("file://")
+        assert len(list((tmp_path / "shared").glob("at2i-*.png"))) == 1
+        assert list((tmp_path / "gallery").glob("*.png")) == []
     finally:
         server.shutdown()
 
@@ -123,13 +132,26 @@ def test_a_saved_picture_also_lands_in_the_shared_album_folder(tmp_path):
     server, port = start_device_service(tmp_path)
     raw = base64.b64encode(b"\x89PNG\r\n\x1a\nshared").decode("ascii")
     try:
-        client.request(
+        first, _ = client.request(
             "127.0.0.1",
             "/save",
             method="POST",
             payload={"b64": raw, "prompt": "a bird"},
             port=port,
         )
+        second, _ = client.request(
+            "127.0.0.1",
+            "/save",
+            method="POST",
+            payload={"b64": raw, "prompt": "a bird"},
+            port=port,
+        )
+        first_answer = json.loads(first.decode("utf-8"))
+        second_answer = json.loads(second.decode("utf-8"))
+        assert first_answer["already_existed"] is False
+        assert second_answer["already_existed"] is True
+        assert second_answer["display_name"] == first_answer["display_name"]
+        assert second_answer["path"] == first_answer["path"]
         shared = list((tmp_path / "shared").glob("at2i-*.png"))
         assert len(shared) == 1
     finally:
@@ -155,6 +177,14 @@ def test_a_saved_picture_is_announced_to_the_media_scanner(tmp_path, monkeypatch
         assert "shared" in answer["path"]
         assert seen and seen[0][0] == "am"
         assert "MEDIA_SCANNER_SCAN_FILE" in " ".join(seen[0])
+        client.request(
+            "127.0.0.1",
+            "/save",
+            method="POST",
+            payload={"b64": raw, "prompt": "a bird"},
+            port=port,
+        )
+        assert len(seen) == 1
     finally:
         server.shutdown()
 
@@ -162,6 +192,8 @@ def test_a_saved_picture_is_announced_to_the_media_scanner(tmp_path, monkeypatch
 def test_a_generated_picture_lands_in_the_gallery_by_itself(tmp_path, monkeypatch):
     server, port = start_device_service(tmp_path)
     module = load_device_service()
+    scans = []
+    monkeypatch.setattr(module, "scan_media", lambda path: scans.append(path))
 
     def fake_generate(root, prompt, steps, seed, width, height):
         return base64.b64encode(b"\x89PNG\r\n\x1a\ngenerated").decode("ascii"), None
@@ -177,10 +209,17 @@ def test_a_generated_picture_lands_in_the_gallery_by_itself(tmp_path, monkeypatc
         )
         answer = json.loads(body.decode("utf-8"))
         assert answer["saved"].endswith(".png")
+        assert answer["name"] == answer["saved"].replace("\\", "/").split("/")[-1]
+        assert answer["seed"] == answer["data"][0]["seed"]
         written = list((tmp_path / "gallery").glob("at2i-*.png"))
         assert len(written) == 1
-        sidecar = list((tmp_path / "gallery").glob("at2i-*.txt"))
-        assert sidecar[0].read_text(encoding="utf-8") == "a dog"
+        sidecar = list((tmp_path / "gallery").glob("at2i-*.png.json"))
+        assert len(sidecar) == 1
+        stored = json.loads(sidecar[0].read_text(encoding="utf-8"))
+        assert stored["prompt"] == "a dog"
+        assert stored["seed"] == answer["seed"]
+        assert list((tmp_path / "shared").glob("*")) == []
+        assert scans == []
     finally:
         server.shutdown()
 

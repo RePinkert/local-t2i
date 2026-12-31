@@ -89,6 +89,19 @@ def test_the_vulkan_trace_serializes_telemetry_under_its_lock():
     assert "activePassSumMs" in pipeline
     assert "estVaeSec" in pipeline
     assert "elapsedMs / (double) si" not in pipeline
+    assert "VAE_STRIDE_UNP = Flux2VaeTile.DEFAULT_STRIDE_UNP;" in pipeline
+    assert "VAE_OVERLAP_PX = Flux2VaeTile.DEFAULT_OVERLAP_PX;" in pipeline
+    assert "PictureCheck.looksWrong(argb, req.width, req.height)" in pipeline
+    assert "PictureCheck.looksWrong(checkTmp)" not in pipeline
+    cs = (VK_JAVA / "CompiledStore.java").read_text(encoding="utf-8")
+    assert '"AT2W8V02|"' in cs
+    ms = (ROOT / "src" / "apk" / "node" / "com" / "at2i" / "node" / "ModelStore.java").read_text(encoding="utf-8")
+    assert "extractBundledLoras()" in ms
+    assert "loras/bundled_loras.json" in ms
+    assert '\\"credit\\"' in ms
+    html = (ROOT / "src" / "device" / "index.html").read_text(encoding="utf-8")
+    assert "moss_image_sft_4step_v2.0_rank1" in html
+    assert "BakaPotatoLord" in html
 
 
 def test_aesthetic_alignment_prompt_rope_and_full_layers():
@@ -123,7 +136,7 @@ def test_runtime_lora_bypass_and_default_accel_wiring():
     assert "hasLoraBypassTemplate(" in cs
     assert "nativeCompileDitLoraBypassFromPte" in cs
     ms = (ROOT / "src" / "apk" / "node" / "com" / "at2i" / "node" / "ModelStore.java").read_text(encoding="utf-8")
-    assert "DEFAULT_ACCEL_LORA = \"moss_accel_default\"" in ms
+    assert "DEFAULT_ACCEL_LORA = \"moss_image_sft_4step_v2.0_rank1\"" in ms
     assert "isAccelLoraName(" in ms
     idx = json.loads((ASSETS / "templates" / "templates_index.json").read_text(encoding="utf-8"))
     templates = idx.get("templates") or {}

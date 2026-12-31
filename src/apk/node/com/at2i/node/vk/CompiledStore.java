@@ -23,8 +23,10 @@ import java.net.URL;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
@@ -40,6 +42,9 @@ public final class CompiledStore {
     public static final int TE_LAYERS = 32;
     public static final int[] DIT_CHUNK_COUNTS = new int[]{11, 11, 1, 11, 8};
     public static final int[] DIT_CHUNK_BASES = new int[]{0, 11, 22, 23, 34};
+    public static final String W8_VARIANT_BASE = "base";
+    private static final long DIT_W8_EXPECTED_BYTES = 4762550272L;
+    private static final long DIT_W8_DISK_MARGIN_BYTES = 256L * 1024L * 1024L;
 
     public interface ProgressCb {
         void onProgress(String mode, String phase, int percent, String detail, long etaSec);
@@ -76,6 +81,7 @@ public final class CompiledStore {
     private final File rawDir;
     private final File compiledDir;
     private final File stateFile;
+    private final HashSet<String> activeDitW8Paths = new HashSet<String>();
     private final List<OfficialEntry> officialEntries = new ArrayList<OfficialEntry>();
     private JSONObject templatesIndex;
     private JSONObject state;
@@ -249,23 +255,137 @@ public final class CompiledStore {
     }
 
     public File ditW8File(String ckptId) {
-        String cid = ckptId == null ? "default" : ckptId.trim();
-        if (cid.isEmpty()) {
-            cid = "default";
+        return ditW8File(ckptId, null);
+    }
+
+    public File ditW8File(String ckptId, String variant) {
+        File d = ditW8Dir(ckptId);
+        if (variant == null || variant.isEmpty()) {
+            return new File(d, "dit_w8.bin");
         }
-        File d = new File(new File(compiledDir, "dit"), cid);
-        ensureDir(d);
-        return new File(d, "dit_w8.bin");
+        return new File(d, "dit_w8_" + checkW8Variant(variant) + ".bin");
     }
 
     public File ditW8SigFile(String ckptId) {
+        return ditW8SigFile(ckptId, null);
+    }
+
+    public File ditW8SigFile(String ckptId, String variant) {
+        File d = ditW8Dir(ckptId);
+        if (variant == null || variant.isEmpty()) {
+            return new File(d, "dit_w8.sig");
+        }
+        return new File(d, "dit_w8_" + checkW8Variant(variant) + ".sig");
+    }
+
+    private File ditW8Dir(String ckptId) {
         String cid = ckptId == null ? "default" : ckptId.trim();
         if (cid.isEmpty()) {
             cid = "default";
         }
         File d = new File(new File(compiledDir, "dit"), cid);
         ensureDir(d);
-        return new File(d, "dit_w8.sig");
+        return d;
+    }
+
+    private static String checkW8Variant(String variant) {
+        if (variant == null || !variant.matches("[A-Za-z0-9_]+")) {
+            throw new IllegalArgumentException("非法 W8 缓存变体名：" + variant);
+        }
+        return variant;
+    }
+
+    public String ditW8VariantFor(List<LoraItem> loras) {
+        if (loras == null || loras.isEmpty()) {
+            return W8_VARIANT_BASE;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < loras.size(); i++) {
+            LoraItem li = loras.get(i);
+            sb.append('|').append(li.name).append(':').append(li.file.length())
+                    .append(':').append(li.file.lastModified()).append(':')
+                    .append(String.format(Locale.US, "%.3f", li.strength));
+        }
+        return shortHash(sb.toString());
+    }
+
+    private static String shortHash(String text) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(text.getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder();
+            for (int i = 0; i < 8 && i < digest.length; i++) {
+                int v = digest[i] & 0xFF;
+                if (v < 16) {
+                    hex.append('0');
+                }
+                hex.append(Integer.toHexString(v));
+            }
+            return hex.toString();
+        } catch (Exception e) {
+            return String.format(Locale.US, "%016x", Long.valueOf(((long) text.hashCode()) & 0xFFFFFFFFL));
+        }
+    }
+
+    public synchronized void markDitW8InUse(String path, boolean inUse) {
+        if (path == null || path.isEmpty()) {
+            return;
+        }
+        if (inUse) {
+            activeDitW8Paths.add(path);
+        } else {
+            activeDitW8Paths.remove(path);
+        }
+    }
+
+    private synchronized boolean isDitW8PathActive(File file) {
+        return activeDitW8Paths.contains(file.getAbsolutePath());
+    }
+
+    public int cleanupDitW8Variants(String ckptId, String keepVariantA, String keepVariantB) {
+        String cid = ckptId == null ? "default" : ckptId.trim();
+        if (cid.isEmpty()) {
+            cid = "default";
+        }
+        File d = new File(new File(compiledDir, "dit"), cid);
+        File[] files = d.listFiles();
+        if (files == null) {
+            return 0;
+        }
+        int removed = 0;
+        for (int i = 0; i < files.length; i++) {
+            File f = files[i];
+            if (!f.isFile()) {
+                continue;
+            }
+            String n = f.getName();
+            String variant = null;
+            if (n.startsWith("dit_w8_")) {
+                if (n.endsWith(".bin")) {
+                    variant = n.substring(7, n.length() - 4);
+                } else if (n.endsWith(".sig")) {
+                    variant = n.substring(7, n.length() - 4);
+                } else if (n.endsWith(".bin.part")) {
+                    variant = n.substring(7, n.length() - 9);
+                }
+            }
+            if (variant == null || variant.isEmpty()) {
+                continue;
+            }
+            if (variant.equals(keepVariantA) || variant.equals(keepVariantB)) {
+                continue;
+            }
+            if (isDitW8PathActive(f)) {
+                continue;
+            }
+            try {
+                if (f.delete()) {
+                    removed++;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return removed;
     }
 
     public synchronized File rawDitFile(String ckptId) {
@@ -695,7 +815,7 @@ public final class CompiledStore {
             }
             if (patch.has("accel")) {
                 String ac = patch.optString("accel", "full");
-                if ("guided".equals(ac) || "full".equals(ac) || "turbo".equals(ac)) {
+                if ("guided".equals(ac) || "full".equals(ac) || "turbo".equals(ac) || "hybrid".equals(ac)) {
                     state.put("accel", ac);
                 }
             }
@@ -742,8 +862,19 @@ public final class CompiledStore {
     }
 
     public synchronized void dismissLastJob() {
-        state.remove("last_job");
-        saveStateLocked();
+        JSONObject job = state.optJSONObject("last_job");
+        if (job == null) {
+            return;
+        }
+        String status = job.optString("status", "");
+        if ("interrupted".equals(status) || "oom_guard".equals(status)) {
+            try {
+                job.put("status", "dismissed");
+                state.put("last_job", job);
+                saveStateLocked();
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     public synchronized void markRunningJobInterrupted() {
@@ -2039,7 +2170,7 @@ public final class CompiledStore {
 
     private static String ditW8Signature(String ckptId, File raw, List<LoraItem> loras) {
         StringBuilder sigSb = new StringBuilder();
-        sigSb.append("AT2W8V01|").append(ckptId).append('|')
+        sigSb.append("AT2W8V02|").append(ckptId).append('|')
                 .append(raw.getName()).append(':').append(raw.length()).append(':').append(raw.lastModified());
         if (loras == null || loras.isEmpty()) {
             sigSb.append("|base");
@@ -2054,13 +2185,25 @@ public final class CompiledStore {
         return sigSb.toString();
     }
 
+    public String ditW8SignatureFor(String ckptId, List<LoraItem> loras) {
+        File raw = rawDitFile(ckptId);
+        if (raw == null || !raw.isFile()) {
+            return "";
+        }
+        return ditW8Signature(ckptId, raw, loras);
+    }
+
     public boolean isDitW8CacheCurrent(String ckptId, List<LoraItem> loras) {
+        return isDitW8CacheCurrent(ckptId, loras, null);
+    }
+
+    public boolean isDitW8CacheCurrent(String ckptId, List<LoraItem> loras, String variant) {
         File raw = rawDitFile(ckptId);
         if (raw == null || !raw.isFile()) {
             return false;
         }
-        File w8File = ditW8File(ckptId);
-        File sigFile = ditW8SigFile(ckptId);
+        File w8File = ditW8File(ckptId, variant);
+        File sigFile = ditW8SigFile(ckptId, variant);
         if (!sigFile.isFile() || !w8File.isFile() || w8File.length() <= 1024L * 1024L * 1024L) {
             return false;
         }
@@ -2071,9 +2214,37 @@ public final class CompiledStore {
         }
     }
 
+    private static void ensureDitW8DiskSpace(File w8File) throws IOException {
+        File dir = w8File.getParentFile();
+        if (dir == null) {
+            return;
+        }
+        long needed = DIT_W8_EXPECTED_BYTES + DIT_W8_DISK_MARGIN_BYTES;
+        long available;
+        try {
+            StatFs sf = new StatFs(dir.getAbsolutePath());
+            available = sf.getAvailableBytes();
+        } catch (Exception e) {
+            throw new IOException("无法读取 NPU W8 缓存目录剩余空间");
+        }
+        if (available < needed) {
+            throw new IOException("磁盘空间不足：构建 NPU W8 缓存需要约 "
+                    + (needed / (1024L * 1024L)) + " MB，当前可用 " + (available / (1024L * 1024L)) + " MB");
+        }
+    }
+
     public void ensureDitW8Cache(
             String ckptId,
             List<LoraItem> loras,
+            ProgressCb cb,
+            AtomicBoolean cancel) throws Exception {
+        ensureDitW8Cache(ckptId, loras, null, cb, cancel);
+    }
+
+    public void ensureDitW8Cache(
+            String ckptId,
+            List<LoraItem> loras,
+            String variant,
             ProgressCb cb,
             AtomicBoolean cancel) throws Exception {
         File raw = rawDitFile(ckptId);
@@ -2081,8 +2252,8 @@ public final class CompiledStore {
             throw new IOException("缺少原始 DiT 权重文件，无法构建 NPU W8 缓存");
         }
         String wantedSig = ditW8Signature(ckptId, raw, loras);
-        File w8File = ditW8File(ckptId);
-        File sigFile = ditW8SigFile(ckptId);
+        File w8File = ditW8File(ckptId, variant);
+        File sigFile = ditW8SigFile(ckptId, variant);
         if (sigFile.isFile() && w8File.isFile() && w8File.length() > 1024L * 1024L * 1024L) {
             try {
                 if (wantedSig.equals(readUtf8(sigFile).trim())) {
@@ -2091,6 +2262,7 @@ public final class CompiledStore {
             } catch (Exception ignored) {
             }
         }
+        ensureDitW8DiskSpace(w8File);
         NativeCompiler.nativeResetCancel();
         int n = loras == null ? 0 : loras.size();
         ParcelFileDescriptor rawPfd = null;
@@ -2105,7 +2277,7 @@ public final class CompiledStore {
                 fds[i] = pfds[i].getFd();
                 strengths[i] = loras.get(i).strength;
             }
-            String lbl = n > 0 ? "构建 NPU W8+LoRA 加速缓存" : "构建 NPU W8 加速缓存";
+            String lbl = n > 0 ? "构建 LoRA 加速缓存" : "构建加速缓存";
             emitCompile(cb, "lora_merge", 0, 1, lbl, startMs);
             String err = NativeCompiler.nativeCompileDitW8CacheFd(
                     rawPfd.getFd(),
@@ -2122,7 +2294,7 @@ public final class CompiledStore {
             } finally {
                 fos.close();
             }
-            emitCompile(cb, "lora_merge", 1, 1, "NPU W8 缓存就绪", startMs);
+            emitCompile(cb, "lora_merge", 1, 1, "加速缓存就绪", startMs);
         } finally {
             if (rawPfd != null) {
                 try {
@@ -2354,6 +2526,10 @@ public final class CompiledStore {
     }
 
     public void ensureDitTier(String ckptId, String quant, String targetTier, ProgressCb cb, AtomicBoolean cancel) throws Exception {
+        ensureDitTier(ckptId, quant, targetTier, cb, cancel, true);
+    }
+
+    public void ensureDitTier(String ckptId, String quant, String targetTier, ProgressCb cb, AtomicBoolean cancel, boolean repackChunks) throws Exception {
         String q = normalizeQuant(quant);
         String dstTier = normalizeTier(targetTier);
         String srcTier;
@@ -2373,7 +2549,7 @@ public final class CompiledStore {
             String curTplVer = templatesIndex != null ? templatesIndex.optString("version", "3.1.1") : "3.1.1";
             needHeadUpgrade = ckpt.optInt("head_hw_cap", 4224) < 16384
                     || !curTplVer.equals(ckpt.optString("head_tpl_ver", ""));
-            if (!needHeadUpgrade && dstTier.equals(srcTier)) {
+            if (!needHeadUpgrade && (!repackChunks || dstTier.equals(srcTier))) {
                 return;
             }
         }
@@ -2407,7 +2583,7 @@ public final class CompiledStore {
                 }
             }
         }
-        if (dstTier.equals(srcTier)) {
+        if (!repackChunks || dstTier.equals(srcTier)) {
             return;
         }
         for (int i = 0; i < 5; i++) {

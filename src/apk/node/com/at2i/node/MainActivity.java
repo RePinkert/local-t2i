@@ -4,16 +4,13 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
-import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
 import android.provider.DocumentsContract;
-import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.util.Base64;
 import android.view.View;
@@ -30,7 +27,7 @@ import com.at2i.node.vk.CompiledStore;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.OutputStream;
+import java.io.File;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
@@ -56,6 +53,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
         boolean isDark = (getResources().getConfiguration().uiMode
                 & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
@@ -163,29 +161,11 @@ public class MainActivity extends Activity {
         Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
     }
 
-    private Uri writeToAlbum(String encoded) throws Exception {
-        byte[] raw = Base64.decode(encoded, Base64.DEFAULT);
-        String name = "at2i-" + System.currentTimeMillis() + ".png";
-        ContentValues values = new ContentValues();
-        values.put(MediaStore.Images.Media.DISPLAY_NAME, name);
-        values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
-        values.put(MediaStore.Images.Media.RELATIVE_PATH,
-                Environment.DIRECTORY_PICTURES + "/at2i");
-        Uri uri = getContentResolver().insert(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
-        if (uri == null) {
-            return null;
-        }
-        OutputStream out = getContentResolver().openOutputStream(uri);
-        out.write(raw);
-        out.close();
-        return uri;
-    }
-
     private void saveToAlbum(String encoded) {
         try {
-            Uri uri = writeToAlbum(encoded);
-            if (uri == null) {
+            byte[] raw = Base64.decode(encoded, Base64.DEFAULT);
+            JSONObject saved = AlbumStore.save(this, raw);
+            if (!saved.optBoolean("ok", false)) {
                 toast("相册不接受这张图");
                 return;
             }
@@ -195,17 +175,52 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void cleanShareCache(File dir, long now) {
+        File[] files = dir.listFiles();
+        if (files == null) {
+            return;
+        }
+        for (int i = 0; i < files.length; i++) {
+            File file = files[i];
+            if (file.isFile() && now - file.lastModified() > 3600000L) {
+                file.delete();
+            }
+        }
+    }
+
     private void shareToAlbum(String encoded) {
         try {
-            Uri uri = writeToAlbum(encoded);
-            if (uri == null) {
-                toast("相册不接受这张图");
+            byte[] raw = Base64.decode(encoded, Base64.DEFAULT);
+            if (raw.length == 0) {
+                toast("分享失败：没有图片");
                 return;
             }
+            File dir = new File(getCacheDir(), "share");
+            if (!dir.isDirectory() && !dir.mkdirs()) {
+                toast("分享失败：无法创建缓存目录");
+                return;
+            }
+            long now = System.currentTimeMillis();
+            cleanShareCache(dir, now);
+            String fileName = "at2i-share-" + now + ".png";
+            File target = new File(dir, fileName);
+            java.io.FileOutputStream output = new java.io.FileOutputStream(target);
+            try {
+                output.write(raw);
+                output.flush();
+            } finally {
+                output.close();
+            }
+            Uri uri = new Uri.Builder()
+                    .scheme("content")
+                    .authority(ShareProvider.AUTHORITY)
+                    .appendPath(fileName)
+                    .build();
             Intent send = new Intent(Intent.ACTION_SEND);
             send.setType("image/png");
             send.putExtra(Intent.EXTRA_STREAM, uri);
             send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            send.setClipData(ClipData.newRawUri("image", uri));
             startActivity(Intent.createChooser(send, "分享这张图"));
         } catch (Exception error) {
             toast("分享失败：" + error.getMessage());

@@ -134,7 +134,7 @@ def test_the_node_says_what_it_is_downloading_in_readable_chinese():
 
 
 def test_the_node_apk_avoids_what_android_cannot_compile():
-    for name in ("MainActivity.java", "NodeServer.java", "NodeService.java", "ModelStore.java", "TinyHttp.java", "SystemTelemetry.java", "LoraCheck.java", "NpuPlan.java"):
+    for name in ("MainActivity.java", "NodeServer.java", "NodeService.java", "ModelStore.java", "TinyHttp.java", "SystemTelemetry.java", "LoraCheck.java", "NpuPlan.java", "AlbumStore.java", "ShareProvider.java"):
         text = read(name)
         assert "->" not in text, name
         assert ".resolve(" not in text, name
@@ -157,7 +157,12 @@ def test_the_unified_app_supports_discovery_insets_and_sharing():
     assert "getSystemWindowInsetTop" in activity
     assert "ACTION_SEND" in activity
     assert "FLAG_GRANT_READ_URI_PERMISSION" in activity
-    assert "MediaStore.Images.Media.RELATIVE_PATH" in activity
+    assert "ShareProvider.AUTHORITY" in activity
+    assert "ClipData.newRawUri" in activity
+    manifest = (NODE / "AndroidManifest.xml").read_text(encoding="utf-8")
+    assert "com.at2i.node.share" in manifest
+    assert "android:grantUriPermissions=\"true\"" in manifest
+    assert "android:exported=\"false\"" in manifest
 
 
 def test_the_node_answers_the_discovery_broadcast():
@@ -169,9 +174,9 @@ def test_the_node_answers_the_discovery_broadcast():
 
 def test_the_node_reads_the_size_and_the_step_count_from_the_request():
     server = read("NodeServer.java")
-    assert 'number(text, "steps"' in server
-    assert 'number(text, "width"' in server
-    assert 'number(text, "height"' in server
+    assert 'jsonInt(body, "steps"' in server
+    assert 'jsonInt(body, "width"' in server
+    assert 'jsonInt(body, "height"' in server
 
 
 def test_a_number_field_is_not_read_as_a_quoted_string():
@@ -297,23 +302,34 @@ def test_the_step_selector_offers_a_twenty_five_step_iteration():
 def test_the_gallery_serves_the_pictures_it_lists():
     server = read("NodeServer.java")
     assert '"/gallery/"' in server
-    assert '{\\"items\\":[' in server
+    assert 'out.put("items", array)' in server
     assert "image/png" in read("TinyHttp.java")
     assert "at2i-" in server
 
 
-def test_the_node_saves_every_picture_into_the_system_album():
+def test_the_node_only_saves_into_the_system_album_on_explicit_save():
     server = read("NodeServer.java")
-    assert "saveToAlbum(picture)" in server
-    assert "MediaStore.Images.Media.EXTERNAL_CONTENT_URI" in server
-    assert 'Environment.DIRECTORY_PICTURES + "/at2i"' in server
+    album = read("AlbumStore.java")
+    activity = read("MainActivity.java")
+    assert "saveToAlbumAsync" not in server
+    assert "saveToAlbum(" not in server
+    assert server.count("AlbumStore.save(") == 1
+    assert activity.count("AlbumStore.save(") == 1
+    assert "MediaStore.Images.Media.EXTERNAL_CONTENT_URI" in album
+    assert 'Environment.DIRECTORY_PICTURES + "/at2i"' in album
+    assert "MediaStore.Images.Media.DISPLAY_NAME" in album
+    assert "MessageDigest" in album
+    assert "SHA-256" in album
+    assert "synchronized (LOCK)" in album
 
 
 def test_the_node_serves_a_save_route():
     server = read("NodeServer.java")
     assert 'path.equals("/save")' in server
-    assert 'field(text, "b64")' in server
+    assert 'body.opt("b64")' in server
     assert "Base64.decode" in server
+    assert "AlbumStore.save(" in server
+    assert "no image" in server
 
 
 def test_the_web_view_saves_and_shares_through_the_bridge():
@@ -322,6 +338,9 @@ def test_the_web_view_saves_and_shares_through_the_bridge():
     assert "public void share(final String encoded)" in activity
     assert "saveToAlbum(encoded)" in activity
     assert "shareToAlbum(encoded)" in activity
+    assert "ClipData.newRawUri" in activity
+    assert "getCacheDir()" in activity
+    assert "writeToAlbum" not in activity
     page = (ROOT / "src" / "device" / "index.html").read_text(encoding="utf-8")
     assert "window.android.save" in page
     assert "window.android.share" in page

@@ -1,8 +1,10 @@
 import argparse
 import base64
+import hashlib
 import shutil
 import json
 import os
+import secrets
 import socket
 import subprocess
 import sys
@@ -10,6 +12,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 TOKEN_PATH = Path.home() / ".config" / "at2i" / "token"
 
@@ -107,8 +110,157 @@ def gallery_folder():
     return Path(os.path.expanduser("~/.local/at2i/out"))
 
 
-def save_to_gallery(raw, prompt):
+MAX_SEED = 2147483647
+GALLERY_LOCK = threading.RLock()
+ASPECTS = ["1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3"]
+TIER_LABELS = {
+    "512": "512 快速",
+    "768": "768 均衡",
+    "1024": "1K",
+    "hd": "1K",
+    "fhd": "FHD",
+    "2k": "2K",
+}
+
+
+def is_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def aspect_for_size(width, height, fallback="1:1"):
+    if not is_int(width) or not is_int(height) or width <= 0 or height <= 0:
+        return fallback if fallback in ASPECTS else "1:1"
+    target = float(width) / float(height)
+    best = ASPECTS[0]
+    best_err = None
+    for a in ASPECTS:
+        rw, rh = a.split(":")
+        err = abs(float(rw) / float(rh) - target)
+        if best_err is None or err < best_err:
+            best_err = err
+            best = a
+    return best
+
+
+def is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def parse_seed(request):
+    if "seed" not in request or request.get("seed") is None:
+        return secrets.randbelow(MAX_SEED)
+    value = request.get("seed")
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError("seed must be an integer")
+    if value < 0:
+        return secrets.randbelow(MAX_SEED)
+    if value > MAX_SEED:
+        raise ValueError("seed out of range")
+    return value
+
+
+def sidecar_path(png_path):
+    return png_path.with_name(png_path.name + ".json")
+
+
+def legacy_prompt_path(png_path):
+    return png_path.with_suffix(".txt")
+
+
+def write_sidecar(png_path, meta):
+    target = sidecar_path(png_path)
+    payload = dict(meta)
+    payload["name"] = png_path.name
+    tmp = target.with_name(target.name + ".tmp")
+    with GALLERY_LOCK:
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        os.replace(str(tmp), str(target))
+
+
+def read_sidecar(png_path):
+    target = sidecar_path(png_path)
+    if not target.is_file():
+        return None
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def gallery_item(png_path, sidecar=None):
+    data = sidecar if sidecar is not None else read_sidecar(png_path)
+    if not isinstance(data, dict):
+        data = {}
+    prompt = data.get("prompt")
+    if not isinstance(prompt, str) or not prompt:
+        legacy = legacy_prompt_path(png_path)
+        if legacy.is_file():
+            try:
+                prompt = legacy.read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                prompt = ""
+        else:
+            prompt = prompt if isinstance(prompt, str) else ""
+    seed = data.get("seed")
+    if not is_int(seed):
+        seed = None
+    steps = data.get("steps") if is_int(data.get("steps")) else 0
+    accel = data.get("accel") if isinstance(data.get("accel"), str) else ""
+    width = data.get("width") if is_int(data.get("width")) else 0
+    height = data.get("height") if is_int(data.get("height")) else 0
+    tier = data.get("tier") if isinstance(data.get("tier"), str) else ""
+    stored_label = data.get("tier_label") if isinstance(data.get("tier_label"), str) else ""
+    tier_label = TIER_LABELS.get(tier, stored_label)
+    aspect = data.get("aspect") if isinstance(data.get("aspect"), str) else ""
+    if aspect not in ASPECTS:
+        aspect = aspect_for_size(width, height, "1:1")
+    lora = data.get("lora") if isinstance(data.get("lora"), str) else ""
+    favorite = data.get("favorite") if isinstance(data.get("favorite"), bool) else False
+    created = data.get("created")
+    if not is_int(created):
+        try:
+            created = int(png_path.stat().st_mtime * 1000)
+        except OSError:
+            created = 0
+    cfg = data.get("cfg") if is_number(data.get("cfg")) else 1.0
+    use_loras = data.get("use_loras") if isinstance(data.get("use_loras"), bool) else True
+    base_steps = data.get("base_steps") if is_int(data.get("base_steps")) else 0
+    tail_steps = data.get("tail_steps") if is_int(data.get("tail_steps")) else 0
+    base_cfg = data.get("base_cfg") if is_number(data.get("base_cfg")) else 0
+    tail_cfg = data.get("tail_cfg") if is_number(data.get("tail_cfg")) else 1.0
+    try:
+        size = png_path.stat().st_size
+    except OSError:
+        size = 0
+    return {
+        "name": png_path.name,
+        "url": "/gallery/" + png_path.name,
+        "bytes": size,
+        "prompt": prompt,
+        "seed": seed,
+        "steps": steps,
+        "accel": accel,
+        "width": width,
+        "height": height,
+        "tier": tier,
+        "tier_label": tier_label,
+        "aspect": aspect,
+        "lora": lora,
+        "favorite": favorite,
+        "created": created,
+        "cfg": cfg,
+        "use_loras": use_loras,
+        "base_steps": base_steps,
+        "tail_steps": tail_steps,
+        "base_cfg": base_cfg,
+        "tail_cfg": tail_cfg,
+    }
+
+
+def save_to_gallery(raw, prompt, meta=None):
     target = gallery_folder()
+    target.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     path = target / ("at2i-%s.png" % stamp)
     counter = 1
@@ -116,31 +268,131 @@ def save_to_gallery(raw, prompt):
         path = target / ("at2i-%s-%d.png" % (stamp, counter))
         counter += 1
     path.write_bytes(raw)
-    path.with_suffix(".txt").write_text(prompt or "", encoding="utf-8")
-    shared = shared_folder()
-    if shared is not None:
-        try:
-            target = shared / path.name
-            target.write_bytes(raw)
-            scan_media(target)
-            return target
-        except OSError:
-            pass
+    data = {
+        "name": path.name,
+        "prompt": prompt if isinstance(prompt, str) else "",
+        "seed": None,
+        "steps": 0,
+        "accel": "",
+        "width": 0,
+        "height": 0,
+        "tier": "",
+        "tier_label": "",
+        "aspect": "",
+        "lora": "",
+        "favorite": False,
+        "created": int(time.time() * 1000),
+        "cfg": 1.0,
+        "use_loras": True,
+        "base_steps": 0,
+        "tail_steps": 0,
+        "base_cfg": 0,
+        "tail_cfg": 1.0,
+    }
+    if isinstance(meta, dict):
+        data.update(meta)
+    write_sidecar(path, data)
     return path
 
 
-def gallery_items():
+def save_to_album(raw):
+    folder = shared_folder()
+    if folder is None:
+        return None
+    folder.mkdir(parents=True, exist_ok=True)
+    display_name = "at2i-%s.png" % hashlib.sha256(raw).hexdigest()[:16]
+    target = folder / display_name
+    already_existed = target.is_file()
+    if not already_existed:
+        tmp = folder / (display_name + ".tmp")
+        tmp.write_bytes(raw)
+        os.replace(str(tmp), str(target))
+        scan_media(target)
+    return {
+        "ok": True,
+        "path": str(target),
+        "uri": "file://" + str(target),
+        "display_name": display_name,
+        "bytes": len(raw),
+        "already_existed": already_existed,
+        "folder": str(folder),
+    }
+
+
+def gallery_items(favorite=False, limit=24):
     items = []
     try:
-        for item in sorted(gallery_folder().glob("at2i-*.png"), reverse=True)[:24]:
-            prompt = ""
-            sidecar = item.with_suffix(".txt")
-            if sidecar.is_file():
-                prompt = sidecar.read_text(encoding="utf-8", errors="replace").strip()
-            items.append({"name": item.name, "prompt": prompt, "bytes": item.stat().st_size})
+        paths = list(gallery_folder().glob("*.png"))
     except OSError:
-        pass
+        return []
+    for path in paths:
+        if not path.is_file():
+            continue
+        try:
+            items.append(gallery_item(path))
+        except OSError:
+            continue
+    if favorite:
+        items = [item for item in items if item["favorite"]]
+    items.sort(key=lambda item: (item["created"], item["name"]), reverse=True)
+    if limit is not None:
+        items = items[:limit]
     return items
+
+
+def generation_meta(request, prompt, seed, steps, width, height, base_steps, tail_steps):
+    accel = request.get("accel")
+    if not isinstance(accel, str) or not accel:
+        accel = "full"
+    tier = request.get("tier")
+    if not isinstance(tier, str):
+        tier = ""
+    aspect = request.get("aspect")
+    if not isinstance(aspect, str) or aspect not in ASPECTS:
+        aspect = aspect_for_size(width, height, "1:1")
+    lora = request.get("lora")
+    if isinstance(lora, str):
+        names = []
+        for part in lora.split(","):
+            clean = part.strip()
+            if clean.endswith(".safetensors"):
+                clean = clean[:-len(".safetensors")]
+            names.append(clean)
+        lora = ",".join(name for name in names if name)
+    else:
+        lora = ""
+    cfg = request.get("cfg")
+    if not is_number(cfg):
+        cfg = 3.0
+    use_loras = request.get("use_loras")
+    if not isinstance(use_loras, bool):
+        use_loras = True
+    base_cfg = request.get("base_cfg")
+    if not is_number(base_cfg):
+        base_cfg = 0
+    tail_cfg = request.get("tail_cfg")
+    if not is_number(tail_cfg):
+        tail_cfg = 1.0
+    return {
+        "prompt": prompt,
+        "seed": seed,
+        "steps": steps,
+        "accel": accel,
+        "width": width,
+        "height": height,
+        "tier": tier,
+        "tier_label": TIER_LABELS.get(tier, ""),
+        "aspect": aspect,
+        "lora": lora,
+        "favorite": False,
+        "created": int(time.time() * 1000),
+        "cfg": cfg,
+        "use_loras": use_loras,
+        "base_steps": base_steps,
+        "tail_steps": tail_steps,
+        "base_cfg": base_cfg,
+        "tail_cfg": tail_cfg,
+    }
 
 
 def runtime(root):
@@ -264,13 +516,34 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized():
             self.send_json({"error": "unauthorized"}, 401)
             return
-        if self.path == "/gallery":
-            self.send_json({"folder": str(gallery_folder()), "items": gallery_items()})
+        split = urlsplit(self.path)
+        route = split.path
+        query = parse_qs(split.query)
+        if route == "/gallery":
+            favorite = query.get("favorite", [""])[0] in ("1", "true")
+            limit = 24
+            limit_given = False
+            if "limit" in query:
+                try:
+                    candidate = int(query["limit"][0])
+                    if 1 <= candidate <= 500:
+                        limit = candidate
+                        limit_given = True
+                except (ValueError, TypeError):
+                    pass
+            if favorite and not limit_given:
+                items = gallery_items(favorite=True, limit=None)
+            else:
+                items = gallery_items(favorite=favorite, limit=limit)
+            self.send_json({"folder": str(gallery_folder()), "items": items})
             return
-        if self.path.startswith("/gallery/"):
-            name = self.path[len("/gallery/"):]
-            if "/" in name or "\\" in name or name.startswith("."):
+        if route.startswith("/gallery/"):
+            name = route[len("/gallery/"):]
+            if name == "" or "/" in name or "\\" in name or ".." in name or name.startswith("."):
                 self.send_json({"error": "bad name"}, 400)
+                return
+            if not name.endswith(".png"):
+                self.send_json({"error": "no such picture"}, 404)
                 return
             image = gallery_folder() / name
             if not image.is_file():
@@ -307,39 +580,149 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             self.send_json({"error": "bad json"}, 400)
             return
+        if not isinstance(request, dict):
+            self.send_json({"error": "bad json"}, 400)
+            return
         if self.path == "/save":
-            encoded = request.get("b64", "")
-            try:
-                raw = base64.b64decode(encoded)
-            except Exception:
-                self.send_json({"error": "bad image"}, 400)
-                return
+            raw = None
+            if "name" in request and request.get("name") is not None:
+                name = request.get("name")
+                if not isinstance(name, str):
+                    self.send_json({"error": "bad name"}, 400)
+                    return
+                if "/" in name or "\\" in name or ".." in name:
+                    self.send_json({"error": "bad name"}, 400)
+                    return
+                if name:
+                    candidate = gallery_folder() / name
+                    if candidate.is_file():
+                        try:
+                            raw = candidate.read_bytes()
+                        except OSError:
+                            raw = None
+            if not raw:
+                encoded = request.get("b64")
+                if isinstance(encoded, str) and encoded:
+                    try:
+                        raw = base64.b64decode(encoded, validate=True)
+                    except Exception:
+                        raw = None
+                else:
+                    raw = None
             if not raw:
                 self.send_json({"error": "no image"}, 400)
                 return
-            target = save_to_gallery(raw, request.get("prompt", ""))
-            self.send_json({"path": str(target), "folder": str(gallery_folder())})
+            try:
+                result = save_to_album(raw)
+            except OSError as failure:
+                self.send_json({"error": str(failure)}, 500)
+                return
+            if result is None:
+                self.send_json({"error": "shared album folder is not available"}, 503)
+                return
+            self.send_json(result)
+            return
+        if self.path == "/gallery/favorite":
+            name = request.get("name")
+            if not isinstance(name, str) or not name:
+                self.send_json({"error": "bad name"}, 400)
+                return
+            if "/" in name or "\\" in name or ".." in name or not name.endswith(".png"):
+                self.send_json({"error": "bad name"}, 400)
+                return
+            favorite = request.get("favorite")
+            if not isinstance(favorite, bool):
+                self.send_json({"error": "favorite must be a boolean"}, 400)
+                return
+            target = gallery_folder() / name
+            if not target.is_file():
+                self.send_json({"error": "no such picture"}, 404)
+                return
+            with GALLERY_LOCK:
+                side = read_sidecar(target)
+                if not isinstance(side, dict):
+                    side = {"name": name}
+                side["favorite"] = favorite
+                write_sidecar(target, side)
+                item = gallery_item(target)
+            self.send_json({"ok": True, "favorite": favorite, "item": item})
             return
         if self.path != "/v1/images/generations":
             self.send_json({"error": "not found"}, 404)
             return
-        prompt = request.get("prompt", "a lovely cat")
-        steps = int(request.get("steps", 4))
-        seed = int(request.get("seed", 42))
-        width = int(request.get("width", 512))
-        height = int(request.get("height", 512))
+        try:
+            prompt = request.get("prompt", "a lovely cat")
+            if not isinstance(prompt, str) or not prompt:
+                prompt = "a lovely cat"
+            steps = int(request.get("steps", 4))
+            raw_width = request.get("width", 512)
+            raw_height = request.get("height", 512)
+            if not is_int(raw_width) or not is_int(raw_height):
+                raise ValueError("width and height must be integers")
+            width = raw_width
+            height = raw_height
+            if width < 256 or width > 2560 or height < 256 or height > 2560:
+                raise ValueError("width and height out of range")
+            if "tier" in request and request.get("tier") is not None:
+                tier_value = request.get("tier")
+                if not isinstance(tier_value, str) or tier_value not in TIER_LABELS:
+                    raise ValueError("未知的像素档位: %s" % tier_value)
+            if "aspect" in request and request.get("aspect") is not None:
+                aspect_value = request.get("aspect")
+                if not isinstance(aspect_value, str) or aspect_value not in ASPECTS:
+                    raise ValueError("未知的画面比例: %s" % aspect_value)
+            req_base = request.get("base_steps")
+            req_tail = request.get("tail_steps")
+            base_steps = req_base if is_int(req_base) and req_base > 0 else 0
+            tail_steps = req_tail if is_int(req_tail) and req_tail > 0 else 0
+            if base_steps + tail_steps > 0:
+                steps = base_steps + tail_steps
+            seed = parse_seed(request)
+        except (ValueError, TypeError) as failure:
+            self.send_json({"error": str(failure)}, 400)
+            return
         data, error = generate(self.root, prompt, steps, seed, width, height)
         if error:
             self.send_json({"error": error}, 500)
             return
+        meta = generation_meta(request, prompt, seed, steps, width, height, base_steps, tail_steps)
         saved = ""
+        name = ""
+        url = ""
         if self.keep_in_gallery:
             try:
-                saved = str(save_to_gallery(base64.b64decode(data), prompt))
+                png_path = save_to_gallery(base64.b64decode(data), prompt, meta)
+                saved = str(png_path)
+                name = png_path.name
+                url = "/gallery/" + name
             except Exception as failure:
                 saved = ""
                 sys.stderr.write("could not save the picture: %s\n" % failure)
-        self.send_json({"created": 0, "data": [{"b64_json": data}], "saved": saved})
+        item = {"b64_json": data, "seed": seed, "name": name, "url": url}
+        self.send_json({
+            "created": meta["created"],
+            "seed": seed,
+            "name": name,
+            "url": url,
+            "prompt": prompt,
+            "steps": steps,
+            "accel": meta["accel"],
+            "width": width,
+            "height": height,
+            "tier": meta["tier"],
+            "tier_label": meta["tier_label"],
+            "aspect": meta["aspect"],
+            "lora": meta["lora"],
+            "favorite": False,
+            "cfg": meta["cfg"],
+            "use_loras": meta["use_loras"],
+            "base_steps": base_steps,
+            "tail_steps": tail_steps,
+            "base_cfg": meta["base_cfg"],
+            "tail_cfg": meta["tail_cfg"],
+            "data": [item],
+            "saved": saved,
+        })
 
 
 def main(argv):

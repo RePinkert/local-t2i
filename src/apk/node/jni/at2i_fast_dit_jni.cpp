@@ -49,6 +49,35 @@ Java_com_at2i_node_vk_NativeFastDit_nativeClose(JNIEnv*, jclass, jlong handle) {
 }
 
 JNIEXPORT jstring JNICALL
+Java_com_at2i_node_vk_NativeFastDit_nativeSwitchWeights(JNIEnv* env, jclass, jlong handle, jstring w8Path) {
+    std::string err;
+    bool ok = at2i::fast_dit_switch_weights(
+        static_cast<int64_t>(handle),
+        jstr_to_utf8(env, w8Path),
+        err);
+    if (!ok) {
+        std::string msg = "ERR:" + (err.empty() ? "fast dit switch weights failed" : err);
+        return env->NewStringUTF(msg.c_str());
+    }
+    return env->NewStringUTF("OK");
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_at2i_node_vk_NativeFastDit_nativePrepare(JNIEnv* env, jclass, jlong handle, jint hw, jint validText) {
+    std::string err;
+    bool ok = at2i::fast_dit_prepare(
+        static_cast<int64_t>(handle),
+        static_cast<int>(hw),
+        static_cast<int>(validText),
+        err);
+    if (!ok) {
+        std::string msg = "ERR:" + (err.empty() ? "fast dit prepare failed" : err);
+        return env->NewStringUTF(msg.c_str());
+    }
+    return env->NewStringUTF("OK");
+}
+
+JNIEXPORT jstring JNICALL
 Java_com_at2i_node_vk_NativeFastDit_nativeRunPass(
     JNIEnv* env,
     jclass,

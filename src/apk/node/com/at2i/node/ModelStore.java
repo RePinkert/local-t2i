@@ -4,12 +4,17 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.util.Log;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 
 public class ModelStore {
@@ -29,11 +34,35 @@ public class ModelStore {
     public static final int[] STEP_CHOICES = {4, 8, 16, 25};
 
     private static final java.util.Map<String, LoraCheck.Verdict> LORA_CACHE = new java.util.HashMap<String, LoraCheck.Verdict>();
+    private static final java.util.Map<String, BundledLoraMeta> BUNDLED_LORA_META = new java.util.HashMap<String, BundledLoraMeta>();
+    private static volatile boolean bundledLorasChecked = false;
+
+    private static final class BundledLoraMeta {
+        final String filename;
+        final String sha256;
+        final int steps;
+        final String credit;
+        final String sourceUrl;
+        final String license;
+
+        BundledLoraMeta(String filename, String sha256, int steps, String credit, String sourceUrl, String license) {
+            this.filename = filename;
+            this.sha256 = sha256;
+            this.steps = steps;
+            this.credit = credit;
+            this.sourceUrl = sourceUrl;
+            this.license = license;
+        }
+    }
 
     private final Context context;
 
     public ModelStore(Context context) {
         this.context = context;
+        try {
+            extractBundledLoras();
+        } catch (Throwable ignored) {
+        }
     }
 
     public File root() {
@@ -174,9 +203,9 @@ public class ModelStore {
     public String tierLabel() {
         String t = tier();
         if ("hd".equals(t)) {
-            return "1K 高清";
+            return "1K";
         }
-        return "FHD 全高清";
+        return "FHD";
     }
 
     public long targetPixelsFor(String t) {
@@ -320,7 +349,7 @@ public class ModelStore {
         getPreferences().edit().putBoolean("lan_enabled", enabled).apply();
     }
 
-    public static final String DEFAULT_ACCEL_LORA = "moss_accel_default";
+    public static final String DEFAULT_ACCEL_LORA = "moss_image_sft_4step_v2.0_rank1";
 
     public java.util.List<String> activeLoras() {
         java.util.List<String> out = new java.util.ArrayList<String>();
@@ -359,9 +388,6 @@ public class ModelStore {
         }
         String low = stripSafetensors(name.trim()).toLowerCase(java.util.Locale.US);
         return DEFAULT_ACCEL_LORA.equals(low)
-                || low.contains("accel")
-                || low.contains("turbo")
-                || low.contains("dmd")
                 || low.contains("4step")
                 || low.contains("4_step")
                 || low.contains("4-step")
@@ -487,21 +513,49 @@ public class ModelStore {
     }
 
     public void setLora(String name) {
-        if (name == null || name.trim().isEmpty()) {
-            getPreferences().edit()
-                    .putString("lora", "")
-                    .putBoolean("lora_user_configured", true)
-                    .apply();
-            return;
+        String previous = lora();
+        java.util.List<String> cur = new java.util.ArrayList<String>(activeLoras());
+        boolean clear = name == null || name.trim().isEmpty();
+        String chosen = "";
+        if (clear) {
+            if (!previous.isEmpty()) {
+                cur.remove(previous);
+            } else {
+                cur.clear();
+            }
+        } else {
+            chosen = stripSafetensors(name.trim());
+            File target = loraFile(chosen);
+            if (target == null || !target.isFile()) {
+                return;
+            }
+            if (!previous.isEmpty() && !previous.equals(chosen)) {
+                cur.remove(previous);
+            }
+            if (!cur.contains(chosen)) {
+                cur.add(chosen);
+            }
         }
-        String clean = stripSafetensors(name.trim());
-        File file = loraFile(clean);
-        if (file != null && file.isFile()) {
-            getPreferences().edit()
-                    .putString("lora", clean)
-                    .putBoolean("lora_user_configured", true)
-                    .apply();
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < cur.size(); i++) {
+            String clean = stripSafetensors(cur.get(i).trim());
+            if (clean.isEmpty()) {
+                continue;
+            }
+            File f = loraFile(clean);
+            if (f == null || !f.isFile()) {
+                continue;
+            }
+            if (sb.length() > 0) {
+                sb.append('\n');
+            }
+            sb.append(clean);
         }
+        getPreferences().edit()
+                .putString("active_loras_csv", sb.toString())
+                .putString("lora", chosen)
+                .putBoolean("lora_user_configured", true)
+                .apply();
     }
 
     public double loraStrength() {
@@ -664,7 +718,89 @@ public class ModelStore {
         tmp.renameTo(dst);
     }
 
+    public synchronized void extractBundledLoras() {
+        if (bundledLorasChecked) {
+            return;
+        }
+        bundledLorasChecked = true;
+        String rawJson;
+        try {
+            InputStream in = context.getAssets().open("loras/bundled_loras.json");
+            try {
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    baos.write(buf, 0, n);
+                }
+                rawJson = new String(baos.toByteArray(), StandardCharsets.UTF_8);
+            } finally {
+                in.close();
+            }
+        } catch (Exception ignored) {
+            return;
+        }
+        try {
+            JSONArray arr = new JSONArray(rawJson);
+            SharedPreferences prefs = getPreferences();
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject obj = arr.optJSONObject(i);
+                if (obj == null) {
+                    continue;
+                }
+                String filename = obj.optString("filename", "").trim();
+                if (filename.isEmpty() || !filename.endsWith(".safetensors")
+                        || filename.contains("/") || filename.contains("\\") || filename.contains("..")) {
+                    continue;
+                }
+                String name = stripSafetensors(filename);
+                String sha = obj.optString("sha256", "").trim().toLowerCase(java.util.Locale.US);
+                int steps = obj.optInt("steps", 0);
+                String credit = obj.optString("credit", "").trim();
+                String sourceUrl = obj.optString("source_url", "").trim();
+                String license = obj.optString("license", "").trim();
+                BUNDLED_LORA_META.put(name, new BundledLoraMeta(filename, sha, steps, credit, sourceUrl, license));
+                String prefKey = "bundled_lora_extracted_" + (sha.isEmpty() ? name : sha);
+                if (prefs.getBoolean(prefKey, false)) {
+                    continue;
+                }
+                File dst = new File(loras(), filename);
+                if (dst.isFile() && (sha.isEmpty() || sha256(dst, sha))) {
+                    prefs.edit().putBoolean(prefKey, true).apply();
+                    continue;
+                }
+                File part = new File(loras(), filename + ".part");
+                InputStream assetIn = context.getAssets().open("loras/" + filename);
+                OutputStream fileOut = new FileOutputStream(part);
+                try {
+                    byte[] buf = new byte[65536];
+                    int read;
+                    while ((read = assetIn.read(buf)) > 0) {
+                        fileOut.write(buf, 0, read);
+                    }
+                } finally {
+                    fileOut.close();
+                    assetIn.close();
+                }
+                if (!sha.isEmpty() && !sha256(part, sha)) {
+                    part.delete();
+                    Log.w(TAG, "bundled lora sha256 mismatch: " + filename);
+                    continue;
+                }
+                if (dst.isFile()) {
+                    dst.delete();
+                }
+                if (part.renameTo(dst)) {
+                    prefs.edit().putBoolean(prefKey, true).apply();
+                }
+            }
+        } catch (Exception error) {
+            Log.w(TAG, "could not extract bundled loras", error);
+        }
+    }
+
     public String loraListJson() {
+        extractBundledLoras();
         syncExternalLoras();
         StringBuilder out = new StringBuilder("[");
         File[] files = loras().listFiles();
@@ -679,6 +815,7 @@ public class ModelStore {
                 String name = stripSafetensors(f.getName());
                 LoraCheck.Verdict v = checkLora(f);
                 long sizeMb = Math.max(1L, Math.round(f.length() / (1024.0 * 1024.0)));
+                BundledLoraMeta meta = BUNDLED_LORA_META.get(name);
                 if (count > 0) {
                     out.append(',');
                 }
@@ -689,8 +826,22 @@ public class ModelStore {
                         .append(",\"ok\":").append(v.ok ? "true" : "false")
                         .append(",\"reason\":\"").append(escapeJson(v.reason)).append("\"")
                         .append(",\"modules\":").append(v.modules)
-                        .append(",\"rank\":").append(v.rank)
-                        .append('}');
+                        .append(",\"rank\":").append(v.rank);
+                if (meta != null) {
+                    if (!meta.credit.isEmpty()) {
+                        out.append(",\"credit\":\"").append(escapeJson(meta.credit)).append("\"");
+                    }
+                    if (!meta.sourceUrl.isEmpty()) {
+                        out.append(",\"source_url\":\"").append(escapeJson(meta.sourceUrl)).append("\"");
+                    }
+                    if (!meta.license.isEmpty()) {
+                        out.append(",\"license\":\"").append(escapeJson(meta.license)).append("\"");
+                    }
+                    if (meta.steps > 0) {
+                        out.append(",\"steps\":").append(meta.steps);
+                    }
+                }
+                out.append('}');
                 count++;
             }
         }
@@ -718,7 +869,7 @@ public class ModelStore {
         if ("running".equals(prefs.getString("job_status", ""))) {
             prefs.edit()
                     .putString("job_status", "interrupted")
-                    .putString("job_note", "上次渲染因进程中断或设备重启未完成，可一键切回 1K 引导区间重试")
+                    .putString("job_note", "上次渲染因中断未完成，仅恢复提示词（当前设置不变）")
                     .putLong("job_updated", System.currentTimeMillis())
                     .apply();
         }
@@ -744,6 +895,7 @@ public class ModelStore {
                 + ",\"width\":" + prefs.getInt("job_width", width())
                 + ",\"height\":" + prefs.getInt("job_height", height())
                 + ",\"steps\":" + prefs.getInt("job_steps", steps())
+                + ",\"seed\":" + prefs.getInt("job_seed", 0)
                 + ",\"backend\":\"" + escapeJson(prefs.getString("job_backend", backend())) + "\""
                 + ",\"note\":\"" + escapeJson(note) + "\""
                 + "}";

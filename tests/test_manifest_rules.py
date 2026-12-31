@@ -92,3 +92,37 @@ def test_a_local_gguf_matches_its_recorded_fingerprint():
         assert proc.returncode == 0, proc.stdout + proc.stderr
         checked += 1
     assert checked == present
+
+
+def test_every_lora_entry_has_checksum_size_and_credit():
+    import re
+
+    seen = 0
+    for entry in entries():
+        if entry.get("role") != "lora":
+            continue
+        seen += 1
+        assert entry.get("type") == "lora", entry["id"]
+        assert entry["file"].endswith(".safetensors"), entry["id"]
+        assert entry["device_file"] == "models/loras/" + entry["file"], entry["id"]
+        assert entry["url"].startswith("https://"), entry["id"]
+        assert isinstance(entry.get("size_bytes"), int) and entry["size_bytes"] > 0, entry["id"]
+        assert re.fullmatch(r"[0-9a-f]{64}", entry.get("sha256", "")), entry["id"]
+        assert entry.get("credit"), entry["id"]
+        assert entry.get("source_url", "").startswith("https://"), entry["id"]
+        assert entry.get("license"), entry["id"]
+    assert seen >= 1
+
+
+def test_a_local_lora_matches_its_recorded_sha256():
+    import hashlib
+
+    for entry in entries():
+        if entry.get("role") != "lora":
+            continue
+        local = ROOT / "models" / "loras" / entry["file"]
+        if not local.is_file():
+            continue
+        assert local.stat().st_size == entry["size_bytes"], entry["id"]
+        digest = hashlib.sha256(local.read_bytes()).hexdigest()
+        assert digest == entry["sha256"], entry["id"]

@@ -19,7 +19,6 @@ import com.at2i.node.SystemTelemetry;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
@@ -39,10 +38,10 @@ public final class VkPipeline {
     private static final int HEAD_DIM = 128;
     private static final int TE_HIDDEN = 4096;
     private static final int TEXT_LEN = CompiledStore.TEXT_LEN;
-    private static final int VAE_TILE_UNP = 32;
-    private static final int VAE_STRIDE_UNP = 16;
-    private static final int VAE_TILE_PX = 256;
-    private static final int VAE_OVERLAP_PX = 128;
+    private static final int VAE_TILE_UNP = Flux2VaeTile.DEFAULT_TILE_UNP;
+    private static final int VAE_STRIDE_UNP = Flux2VaeTile.DEFAULT_STRIDE_UNP;
+    private static final int VAE_TILE_PX = Flux2VaeTile.DEFAULT_TILE_PX;
+    private static final int VAE_OVERLAP_PX = Flux2VaeTile.DEFAULT_OVERLAP_PX;
     private static final int VAE_WORKERS = 2;
     private static final float VAE_BN_EPS = 1e-4f;
     private static final float SHIFT = 5.0f;
@@ -62,6 +61,7 @@ public final class VkPipeline {
         public int width = 512;
         public int height = 512;
         public String tier = "512";
+        public String aspect = "1:1";
         public int steps = 25;
         public String accel = "full";
         public float cfg = 3.0f;
@@ -71,6 +71,10 @@ public final class VkPipeline {
         public boolean keepDitResident = true;
         public boolean trace = false;
         public List<CompiledStore.LoraItem> loras = new ArrayList<CompiledStore.LoraItem>();
+        public int baseSteps = 0;
+        public int tailSteps = 0;
+        public float baseCfg = 0f;
+        public float tailCfg = 1.0f;
     }
 
     public static final class Result {
@@ -138,6 +142,9 @@ public final class VkPipeline {
     private ByteLevelBpe cachedTokenizer;
     private File cachedTokenizerFile;
     private long cachedTokenizerLen = -1L;
+    private Module cachedStemMod;
+    private Module cachedHeadMod;
+    private String cachedModKey = "";
     private final LinkedHashMap<String, TeCacheEntry> teCache = new LinkedHashMap<String, TeCacheEntry>(4, 0.75f, true) {
         @Override
         protected boolean removeEldestEntry(Map.Entry<String, TeCacheEntry> eldest) {
@@ -216,6 +223,50 @@ public final class VkPipeline {
         cachedTokenizerFile = tokFile;
         cachedTokenizerLen = tokFile.length();
         return cachedTokenizer;
+    }
+
+    private synchronized Module[] acquireFastDitModules(String ckptId, String quant, StringBuilder logBuf) throws IOException {
+        File stemFile = store.ditStemFile(ckptId, quant);
+        File headFile = store.ditHeadFile(ckptId, quant);
+        String key = ckptId + "|" + quant + "|" + stemFile.length() + "|" + stemFile.lastModified()
+                + "|" + headFile.length() + "|" + headFile.lastModified();
+        if (!key.equals(cachedModKey)) {
+            safeDestroy(cachedStemMod);
+            safeDestroy(cachedHeadMod);
+            cachedStemMod = null;
+            cachedHeadMod = null;
+            cachedModKey = key;
+        }
+        if (cachedStemMod == null) {
+            cachedStemMod = loadVulkanModule(stemFile, "moss_stem", logBuf);
+        }
+        if (cachedHeadMod == null) {
+            cachedHeadMod = loadVulkanModule(headFile, "moss_head", logBuf);
+        }
+        return new Module[]{cachedStemMod, cachedHeadMod};
+    }
+
+    private Thread startFastDitPrepare(final String ckptId, final int hw, final int validText, final long[] handleOut, final String[] errOut) {
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                long handle = NativeFastDit.nativeOpen(store.ditW8File(ckptId).getAbsolutePath());
+                if (handle <= 0L) {
+                    errOut[0] = "NPU FastDiT 打开失败";
+                    return;
+                }
+                handleOut[0] = handle;
+                String res = NativeFastDit.nativePrepare(handle, hw, validText);
+                if (res == null || res.startsWith("ERR:")) {
+                    errOut[0] = res == null ? "NPU FastDiT 预编译失败" : res;
+                    return;
+                }
+                errOut[0] = "";
+            }
+        });
+        t.setDaemon(true);
+        t.start();
+        return t;
     }
 
     private Module loadVulkanModule(File pte, String tag, StringBuilder logBuf) {
@@ -354,6 +405,23 @@ public final class VkPipeline {
                 + " adpf=" + (adpfSession != null));
 
         checkCancel(cancel);
+        final boolean useLoraOverlay = req.loras != null && !req.loras.isEmpty();
+        final boolean useFastDit = NativeFastDit.isAvailable() && store.rawDitFile(ckptId) != null;
+        final int reqBaseSteps = req.baseSteps;
+        final int reqTailSteps = req.tailSteps;
+        if (reqBaseSteps < 0 || reqTailSteps < 0) {
+            throw new IOException("baseSteps 与 tailSteps 不能为负数");
+        }
+        final boolean staged = (reqBaseSteps + reqTailSteps) > 0;
+        final int baseSteps = Math.max(0, reqBaseSteps);
+        final int tailSteps = Math.max(0, reqTailSteps);
+        if (staged && !useFastDit) {
+            throw new IOException("staged 采样需要 NNAPI FastDiT 与原始 DiT 权重");
+        }
+        final List<CompiledStore.LoraItem> tailLoras = req.loras == null
+                ? new ArrayList<CompiledStore.LoraItem>() : req.loras;
+        final String baseVariant = CompiledStore.W8_VARIANT_BASE;
+        final String tailVariant = staged ? store.ditW8VariantFor(tailLoras) : null;
         samplerPhase[0] = "repack";
         long repack0 = System.nanoTime();
         store.ensureDitTier(ckptId, quant, tier, new CompiledStore.ProgressCb() {
@@ -361,20 +429,30 @@ public final class VkPipeline {
             public void onProgress(String mode, String phase, int percent, String detail, long etaSec) {
                 emit(listener, "repack", Math.min(4, percent / 25), detail, etaSec);
             }
-        }, cancel);
+        }, cancel, !useFastDit);
         long repackMs = Math.round((System.nanoTime() - repack0) / 1e6);
-
-        final boolean useLoraOverlay = req.loras != null && !req.loras.isEmpty();
-        final boolean useFastDit = NativeFastDit.isAvailable() && store.rawDitFile(ckptId) != null;
         long loraMerge0 = System.nanoTime();
         if (useFastDit) {
             samplerPhase[0] = "lora_merge";
-            store.ensureDitW8Cache(ckptId, req.loras, new CompiledStore.ProgressCb() {
+            CompiledStore.ProgressCb mergeCb = new CompiledStore.ProgressCb() {
                 @Override
                 public void onProgress(String mode, String phase, int percent, String detail, long etaSec) {
                     emit(listener, "lora_merge", Math.min(4, percent / 25), detail, etaSec);
                 }
-            }, cancel);
+            };
+            if (staged) {
+                if (baseSteps > 0) {
+                    store.cleanupDitW8Variants(ckptId, baseVariant, tailSteps > 0 ? tailVariant : null);
+                    store.ensureDitW8Cache(ckptId, new ArrayList<CompiledStore.LoraItem>(), baseVariant, mergeCb, cancel);
+                    if (tailSteps > 0 && !baseVariant.equals(tailVariant)) {
+                        store.ensureDitW8Cache(ckptId, tailLoras, tailVariant, mergeCb, cancel);
+                    }
+                } else {
+                    store.ensureDitW8Cache(ckptId, req.loras, mergeCb, cancel);
+                }
+            } else {
+                store.ensureDitW8Cache(ckptId, req.loras, mergeCb, cancel);
+            }
         } else if (useLoraOverlay) {
             samplerPhase[0] = "lora_merge";
             store.ensureDitLoraOverlay(ckptId, quant, tier, req.loras, new CompiledStore.ProgressCb() {
@@ -385,11 +463,32 @@ public final class VkPipeline {
             }, cancel);
         }
         long loraMergeMs = (useFastDit || useLoraOverlay) ? Math.round((System.nanoTime() - loraMerge0) / 1e6) : 0L;
+        File baseW8File = null;
+        File tailW8File = null;
+        if (staged) {
+            if (baseSteps > 0) {
+                baseW8File = store.ditW8File(ckptId, baseVariant);
+                if (tailSteps > 0) {
+                    tailW8File = baseVariant.equals(tailVariant)
+                            ? baseW8File : store.ditW8File(ckptId, tailVariant);
+                }
+            } else if (tailSteps > 0) {
+                tailW8File = store.ditW8File(ckptId);
+            }
+        }
 
-        int steps = req.steps > 0 ? req.steps : 12;
+        int steps = staged ? (baseSteps + tailSteps) : (req.steps > 0 ? req.steps : 12);
         String accel = req.accel == null ? "full" : req.accel;
         float cfg = req.cfg > 0.0f ? req.cfg : 3.0f;
-        boolean needNeg = !"turbo".equals(accel) && Math.abs(cfg - 1.0f) > 1e-4f;
+        float baseCfg = staged ? (req.baseCfg > 0.0f ? req.baseCfg : cfg) : 0.0f;
+        float tailCfg = staged ? (req.tailCfg > 0.0f ? req.tailCfg : 1.0f) : 1.0f;
+        boolean needNeg;
+        if (staged) {
+            needNeg = (baseSteps > 0 && Math.abs(baseCfg - 1.0f) > 1e-4f)
+                    || (tailSteps > 0 && Math.abs(tailCfg - 1.0f) > 1e-4f);
+        } else {
+            needNeg = !"turbo".equals(accel) && Math.abs(cfg - 1.0f) > 1e-4f;
+        }
         int hLat = req.height / 16;
         int wLat = req.width / 16;
         int hw = hLat * wLat;
@@ -409,9 +508,17 @@ public final class VkPipeline {
         float[] negEmb;
         JSONArray teChunksTrace = new JSONArray();
         JSONObject tensorStatsObj = new JSONObject();
-        String teKey = CompiledStore.teQuantFor(quant) + "\0" + (needNeg ? "1" : "0") + "\0"
-                + (req.prompt == null ? "" : req.prompt) + "\0"
-                + (req.negativePrompt == null ? "" : req.negativePrompt);
+        String teKey = staged
+                ? CompiledStore.teQuantFor(quant) + "\0" + (needNeg ? "1" : "0") + "\0staged\0"
+                        + baseSteps + "\0" + tailSteps + "\0" + baseCfg + "\0" + tailCfg + "\0"
+                        + (req.prompt == null ? "" : req.prompt) + "\0"
+                        + (req.negativePrompt == null ? "" : req.negativePrompt)
+                : CompiledStore.teQuantFor(quant) + "\0" + (needNeg ? "1" : "0") + "\0"
+                        + (req.prompt == null ? "" : req.prompt) + "\0"
+                        + (req.negativePrompt == null ? "" : req.negativePrompt);
+        final long[] fastDitHandleBox = new long[]{0L};
+        final String[] fastDitPrepErr = new String[]{""};
+        Thread fastDitPrepThread = null;
         TeCacheEntry teHit = getTeCache(teKey);
         final boolean teCacheHit = teHit != null;
         if (teCacheHit) {
@@ -585,26 +692,42 @@ public final class VkPipeline {
         int wUnpEst = wLat * 2;
         int estVaeTiles = Flux2VaeTile.computeStarts(hUnpEst, VAE_TILE_UNP, VAE_STRIDE_UNP).length
                 * Flux2VaeTile.computeStarts(wUnpEst, VAE_TILE_UNP, VAE_STRIDE_UNP).length;
-        double estVaeSec = Math.max(4.0, estVaeTiles * 0.45);
+        double estVaeSec = Math.max(3.0, estVaeTiles * 0.45);
         int activePassesDone = 0;
         long activePassSumMs = 0L;
         long ditLoadMs = 0L;
         long ditForwardSumMs = 0L;
         long ditLoadSumMs = 0L;
         long ditCopySumMs = 0L;
+        long w8SwitchMs = 0L;
         JSONArray ditStepsTrace = new JSONArray();
         try {
             if (useFastDit) {
                 samplerPhase[0] = "dit_load";
                 long dl0 = System.nanoTime();
-                emit(listener, "dit_load", 28, "正在加载 DiT (NPU W8 加速)", 0L);
+                emit(listener, "dit_load", 28, staged ? "正在加载 DiT (NPU W8 分步)" : "正在加载 DiT (NPU W8 加速)", 0L);
                 NativeFastDit.nativeResetCancel();
-                fastDitHandle = NativeFastDit.nativeOpen(store.ditW8File(ckptId).getAbsolutePath());
+                String openW8Path;
+                if (staged) {
+                    File openW8File = baseSteps > 0 ? baseW8File : tailW8File;
+                    if (openW8File == null) {
+                        throw new IOException("staged 缺少 W8 权重路径");
+                    }
+                    openW8Path = openW8File.getAbsolutePath();
+                    store.markDitW8InUse(openW8Path, true);
+                    if (tailW8File != null) {
+                        store.markDitW8InUse(tailW8File.getAbsolutePath(), true);
+                    }
+                } else {
+                    openW8Path = store.ditW8File(ckptId).getAbsolutePath();
+                }
+                fastDitHandle = NativeFastDit.nativeOpen(openW8Path);
                 if (fastDitHandle <= 0L) {
                     throw new IOException("NPU FastDiT 打开失败");
                 }
-                stemMod = loadVulkanModule(store.ditStemFile(ckptId, quant), "moss_stem", logBuf);
-                headMod = loadVulkanModule(store.ditHeadFile(ckptId, quant), "moss_head", logBuf);
+                Module[] cachedMods = acquireFastDitModules(ckptId, quant, logBuf);
+                stemMod = cachedMods[0];
+                headMod = cachedMods[1];
                 ditLoadMs = Math.round((System.nanoTime() - dl0) / 1e6);
                 ditLoadSumMs += ditLoadMs;
             } else if (keepResident) {
@@ -636,18 +759,49 @@ public final class VkPipeline {
                 } else {
                     lowMemStrikes = 0;
                 }
-                boolean stepCfg = isStepCfg(accel, needNeg, si, numSteps);
-                boolean reuseStep = isReuseStep(accel, useFastDit, useLoraOverlay, stepCfg, si, numSteps)
+                long switchMsStep = 0L;
+                if (staged && fastDitHandle > 0L && baseSteps > 0 && si == baseSteps && tailSteps > 0
+                        && baseW8File != null && tailW8File != null
+                        && !tailW8File.getAbsolutePath().equals(baseW8File.getAbsolutePath())) {
+                    long sw0 = System.nanoTime();
+                    String swRes = NativeFastDit.nativeSwitchWeights(fastDitHandle, tailW8File.getAbsolutePath());
+                    switchMsStep = Math.round((System.nanoTime() - sw0) / 1e6);
+                    w8SwitchMs += switchMsStep;
+                    if (swRes == null || !"OK".equals(swRes)) {
+                        throw new IOException("NPU FastDiT 切换权重失败：" + swRes);
+                    }
+                    emitLog(logBuf, listener, "switch weights base to tail " + switchMsStep + "ms");
+                }
+                boolean baseStage = staged && si < baseSteps;
+                String stageName = staged ? (baseStage ? "base" : "tail") : null;
+                boolean stepCfg;
+                float stepCfgValue;
+                if (staged) {
+                    stepCfgValue = baseStage ? baseCfg : tailCfg;
+                    stepCfg = needNeg && Math.abs(stepCfgValue - 1.0f) > 1e-4f;
+                } else {
+                    stepCfg = isStepCfg(accel, needNeg, si, numSteps);
+                    stepCfgValue = cfg;
+                }
+                boolean reuseStep = !staged
+                        && isReuseStep(accel, useFastDit, useLoraOverlay, stepCfg, si, numSteps)
                         && prevPred != null;
                 long step0 = System.nanoTime();
                 int pct = 30 + (int) ((si * 58.0) / Math.max(1, numSteps));
                 long etaSec = 0L;
                 if (activePassesDone > 0) {
                     double avgPassSec = (activePassSumMs / (double) activePassesDone) / 1000.0;
-                    int remPasses = remainingActivePasses(accel, needNeg, useFastDit, useLoraOverlay, si, numSteps);
+                    int remPasses = staged
+                            ? remainingStagedPasses(baseSteps, tailSteps, baseCfg, tailCfg, si, numSteps)
+                            : remainingActivePasses(accel, needNeg, useFastDit, useLoraOverlay, si, numSteps);
                     etaSec = Math.max(1L, Math.round(remPasses * avgPassSec + estVaeSec));
                 }
-                emit(listener, "denoise", pct, "去噪步 " + (si + 1) + "/" + numSteps + (reuseStep ? " (缓存复用)" : (stepCfg ? " (CFG)" : " (单路)")), etaSec);
+                String stageTag = staged ? (" [" + stageName + "]") : "";
+                String cfgTag = staged
+                        ? (stepCfg ? " (CFG " + stepCfgValue + ")" : " (单路 " + stepCfgValue + ")")
+                        : (stepCfg ? " (CFG)" : " (单路)");
+                emit(listener, "denoise", pct, "去噪步 " + (si + 1) + "/" + numSteps + stageTag
+                        + (reuseStep ? " (缓存复用)" : cfgTag), etaSec);
                 float tVal = sched.timesteps[si];
                 DitPassStats condStats = new DitPassStats();
                 DitPassStats uncondStats = stepCfg ? new DitPassStats() : null;
@@ -658,7 +812,7 @@ public final class VkPipeline {
                     pred = runDitStep(
                             ckptId, quant, useLoraOverlay, fastDitHandle, stemMod, chunkMods, headMod,
                             keepResident || useFastDit,
-                            latents, hLat, wLat, sCap, posValid, negValid, tVal, stepCfg, cfg,
+                            latents, hLat, wLat, sCap, posValid, negValid, tVal, stepCfg, stepCfgValue,
                             posEmbEval, negEmbEval, posRopeEval, negRopeEval, txtRopeEval,
                             paddedPosRope, paddedNegRope,
                             posMaskEval, posTxtMaskEval, negMaskEval, negTxtMaskEval,
@@ -692,6 +846,11 @@ public final class VkPipeline {
                 stObj.put("step", si + 1);
                 stObj.put("t", tVal);
                 stObj.put("cfg", stepCfg);
+                if (staged) {
+                    stObj.put("stage", stageName);
+                    stObj.put("cfg_value", stepCfgValue);
+                    stObj.put("switch_ms", switchMsStep);
+                }
                 stObj.put("reused", reuseStep);
                 stObj.put("total_ms", stepMs);
                 stObj.put("cond_chunks", condStats.chunks);
@@ -699,15 +858,39 @@ public final class VkPipeline {
                     stObj.put("uncond_chunks", uncondStats.chunks);
                 }
                 ditStepsTrace.put(stObj);
-                emitLog(logBuf, listener, "step " + (si + 1) + "/" + numSteps + " t=" + tVal + " cfg=" + stepCfg + (reuseStep ? " reused" : "") + " " + stepMs + "ms");
+                emitLog(logBuf, listener, "step " + (si + 1) + "/" + numSteps + " t=" + tVal + " cfg=" + stepCfg
+                        + (staged ? (" stage=" + stageName + " cfg_value=" + stepCfgValue + " switch_ms=" + switchMsStep) : "")
+                        + (reuseStep ? " reused" : "") + " " + stepMs + "ms");
             }
         } finally {
+            if (fastDitPrepThread != null) {
+                try {
+                    fastDitPrepThread.join();
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+                fastDitPrepThread = null;
+            }
+            if (fastDitHandle == 0L && fastDitHandleBox[0] > 0L) {
+                NativeFastDit.nativeClose(fastDitHandleBox[0]);
+                fastDitHandleBox[0] = 0L;
+            }
             if (fastDitHandle > 0L) {
                 NativeFastDit.nativeClose(fastDitHandle);
                 fastDitHandle = 0L;
             }
-            safeDestroy(stemMod);
-            safeDestroy(headMod);
+            if (staged) {
+                if (baseW8File != null) {
+                    store.markDitW8InUse(baseW8File.getAbsolutePath(), false);
+                }
+                if (tailW8File != null) {
+                    store.markDitW8InUse(tailW8File.getAbsolutePath(), false);
+                }
+            }
+            if (!useFastDit) {
+                safeDestroy(stemMod);
+                safeDestroy(headMod);
+            }
             for (int i = 0; i < chunkMods.size(); i++) {
                 safeDestroy(chunkMods.get(i));
             }
@@ -800,30 +983,12 @@ public final class VkPipeline {
 
         int[] argb = Flux2VaeTile.finalizeArgb(rgbAcc, wAcc, req.height, req.width);
         boolean basicHealthy = Flux2VaeTile.checkPixelHealth(argb);
+        boolean fullHealthy = basicHealthy && !PictureCheck.looksWrong(argb, req.width, req.height);
         Bitmap bmp = Bitmap.createBitmap(argb, req.width, req.height, Bitmap.Config.ARGB_8888);
         ByteArrayOutputStream pngOut = new ByteArrayOutputStream();
         bmp.compress(Bitmap.CompressFormat.PNG, 100, pngOut);
         bmp.recycle();
         byte[] pngBytes = pngOut.toByteArray();
-
-        boolean fullHealthy = basicHealthy;
-        File checkTmp = new File(store.rootDir(), ".check_" + System.currentTimeMillis() + ".png");
-        try {
-            FileOutputStream fos = new FileOutputStream(checkTmp);
-            try {
-                fos.write(pngBytes);
-            } finally {
-                fos.close();
-            }
-            if (PictureCheck.looksWrong(checkTmp)) {
-                fullHealthy = false;
-            }
-        } catch (Exception ignored) {
-        } finally {
-            if (checkTmp.exists()) {
-                checkTmp.delete();
-            }
-        }
 
         long vaeMs = Math.round((System.nanoTime() - vae0) / 1e6);
         long totalMs = Math.round((System.nanoTime() - tStart) / 1e6);
@@ -844,6 +1009,7 @@ public final class VkPipeline {
         cfgObj.put("engine", useFastDit ? "nnapi_fast_dit" : "vulkan");
         cfgObj.put("quant", quant);
         cfgObj.put("tier", tier);
+        cfgObj.put("aspect", req.aspect);
         cfgObj.put("width", req.width);
         cfgObj.put("height", req.height);
         cfgObj.put("steps", numSteps);
@@ -855,6 +1021,30 @@ public final class VkPipeline {
         cfgObj.put("s_cap", sCap);
         cfgObj.put("actual_seq", actualSeq);
         cfgObj.put("lora_count", req.loras != null ? req.loras.size() : 0);
+        cfgObj.put("staged", staged);
+        cfgObj.put("base_steps", baseSteps);
+        cfgObj.put("tail_steps", tailSteps);
+        cfgObj.put("base_cfg", baseCfg);
+        cfgObj.put("tail_cfg", tailCfg);
+        if (staged) {
+            JSONArray tailNames = new JSONArray();
+            for (int i = 0; i < tailLoras.size(); i++) {
+                tailNames.put(tailLoras.get(i).name);
+            }
+            cfgObj.put("tail_lora_names", tailNames);
+            cfgObj.put("w8_base_variant", baseSteps > 0 ? baseVariant : "");
+            cfgObj.put("w8_tail_variant", baseSteps > 0 ? (tailSteps > 0 ? tailVariant : "") : "legacy");
+            if (baseW8File != null) {
+                cfgObj.put("w8_base_path", baseW8File.getAbsolutePath());
+                cfgObj.put("w8_base_bytes", baseW8File.length());
+                cfgObj.put("w8_base_sig", store.ditW8SignatureFor(ckptId, new ArrayList<CompiledStore.LoraItem>()));
+            }
+            if (tailW8File != null) {
+                cfgObj.put("w8_tail_path", tailW8File.getAbsolutePath());
+                cfgObj.put("w8_tail_bytes", tailW8File.length());
+                cfgObj.put("w8_tail_sig", store.ditW8SignatureFor(ckptId, tailLoras));
+            }
+        }
         traceObj.put("config", cfgObj);
         JSONObject phObj = new JSONObject();
         phObj.put("repack_ms", repackMs);
@@ -866,6 +1056,9 @@ public final class VkPipeline {
         phObj.put("dit_load_ms", ditLoadMs);
         phObj.put("dit_steps", ditStepsTrace);
         phObj.put("vae_total_ms", vaeMs);
+        if (staged) {
+            phObj.put("w8_switch_ms", w8SwitchMs);
+        }
         traceObj.put("phases", phObj);
         traceObj.put("tensor_stats", tensorStatsObj);
         JSONObject sumObj = new JSONObject();
@@ -883,6 +1076,9 @@ public final class VkPipeline {
         sumObj.put("min_mem_avail_kb", minAvailKb[0] == Long.MAX_VALUE ? availAfterKb : minAvailKb[0]);
         sumObj.put("pixel_healthy", fullHealthy);
         sumObj.put("png_bytes", pngBytes.length);
+        if (staged) {
+            sumObj.put("w8_switch_ms", w8SwitchMs);
+        }
         traceObj.put("summary", sumObj);
         String traceJson;
         synchronized (telemetrySeries) {
@@ -1339,7 +1535,7 @@ public final class VkPipeline {
             short[] arr = t.getDataAsShortArray();
             float[] out = new float[arr.length];
             for (int i = 0; i < arr.length; i++) {
-                out[i] = halfToFloat(arr[i]);
+                out[i] = HALF_TABLE[arr[i] & 0xFFFF];
             }
             return out;
         }
@@ -1354,8 +1550,17 @@ public final class VkPipeline {
         throw new IllegalStateException("Unsupported output dtype: " + dt);
     }
 
-    private static float halfToFloat(short hVal) {
-        int h = hVal & 0xFFFF;
+    private static final float[] HALF_TABLE = buildHalfTable();
+
+    private static float[] buildHalfTable() {
+        float[] table = new float[65536];
+        for (int h = 0; h < 65536; h++) {
+            table[h] = halfBitsToFloat(h);
+        }
+        return table;
+    }
+
+    private static float halfBitsToFloat(int h) {
         int sign = (h >>> 15) << 31;
         int exp = (h >>> 10) & 0x1F;
         int mant = h & 0x03FF;
@@ -1378,6 +1583,10 @@ public final class VkPipeline {
             bits = sign | ((exp + 112) << 23) | (mant << 13);
         }
         return Float.intBitsToFloat(bits);
+    }
+
+    private static float halfToFloat(short hVal) {
+        return HALF_TABLE[hVal & 0xFFFF];
     }
 
     private static void safeDestroy(Module m) {
@@ -1434,6 +1643,17 @@ public final class VkPipeline {
             if (!reuse) {
                 passes += cfgStep ? 2 : 1;
             }
+        }
+        return passes;
+    }
+
+    private static int remainingStagedPasses(int baseSteps, int tailSteps, float baseCfg, float tailCfg, int fromSi, int numSteps) {
+        int passes = 0;
+        for (int j = fromSi; j < numSteps; j++) {
+            boolean baseStage = j < baseSteps;
+            float cfgValue = baseStage ? baseCfg : tailCfg;
+            boolean cfgStep = Math.abs(cfgValue - 1.0f) > 1e-4f;
+            passes += cfgStep ? 2 : 1;
         }
         return passes;
     }

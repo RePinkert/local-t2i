@@ -2162,19 +2162,48 @@ bool apply_loras_to_weight(
             }
         }
         const float scale = ll.strength * (alpha / static_cast<float>(rank));
-        parallel_rows(out_d, [&](int r0, int r1) {
-            for (int o = r0; o < r1; ++o) {
-                float* wrow = w.data() + static_cast<size_t>(o) * in_d;
-                const float* urow = up_w.data() + static_cast<size_t>(o) * rank;
-                for (int k = 0; k < rank; ++k) {
-                    float uk = urow[k] * scale;
-                    const float* drow = down_w.data() + static_cast<size_t>(k) * in_d;
-                    for (int i = 0; i < in_d; ++i) {
+        if (rank == 1) {
+            const float* drow = down_w.data();
+            parallel_rows(out_d, [&](int r0, int r1) {
+                for (int o = r0; o < r1; ++o) {
+                    float* wrow = w.data() + static_cast<size_t>(o) * in_d;
+                    const float uk = up_w[static_cast<size_t>(o)] * scale;
+                    int i = 0;
+#if defined(__aarch64__)
+                    const float32x4_t vuk = vdupq_n_f32(uk);
+                    for (; i + 8 <= in_d; i += 8) {
+                        vst1q_f32(wrow + i, vmlaq_f32(vld1q_f32(wrow + i), vld1q_f32(drow + i), vuk));
+                        vst1q_f32(wrow + i + 4, vmlaq_f32(vld1q_f32(wrow + i + 4), vld1q_f32(drow + i + 4), vuk));
+                    }
+#endif
+                    for (; i < in_d; ++i) {
                         wrow[i] += uk * drow[i];
                     }
                 }
-            }
-        });
+            });
+        } else {
+            parallel_rows(out_d, [&](int r0, int r1) {
+                for (int o = r0; o < r1; ++o) {
+                    float* wrow = w.data() + static_cast<size_t>(o) * in_d;
+                    const float* urow = up_w.data() + static_cast<size_t>(o) * rank;
+                    for (int k = 0; k < rank; ++k) {
+                        float uk = urow[k] * scale;
+                        const float* drow = down_w.data() + static_cast<size_t>(k) * in_d;
+                        int i = 0;
+#if defined(__aarch64__)
+                        const float32x4_t vuk = vdupq_n_f32(uk);
+                        for (; i + 8 <= in_d; i += 8) {
+                            vst1q_f32(wrow + i, vmlaq_f32(vld1q_f32(wrow + i), vld1q_f32(drow + i), vuk));
+                            vst1q_f32(wrow + i + 4, vmlaq_f32(vld1q_f32(wrow + i + 4), vld1q_f32(drow + i + 4), vuk));
+                        }
+#endif
+                        for (; i < in_d; ++i) {
+                            wrow[i] += uk * drow[i];
+                        }
+                    }
+                }
+            });
+        }
     }
     return true;
 }
@@ -3260,13 +3289,34 @@ bool compile_dit_w8_cache_from_fd(
     const uint32_t ffn_dim = 8192;
     const uint32_t heads = 24;
     const uint32_t head_dim = 128;
-    const size_t raw_layer_bytes =
-        sizeof(float) * (dim + dim + head_dim + head_dim)
-        + 4 * (sizeof(float) * dim + static_cast<size_t>(dim) * dim)
-        + (sizeof(float) * (2 * ffn_dim) + static_cast<size_t>(2 * ffn_dim) * dim)
-        + (sizeof(float) * dim + static_cast<size_t>(dim) * ffn_dim);
-    const uint64_t layer_stride = ((raw_layer_bytes + 4095ULL) & ~4095ULL);
-    const uint64_t total_size = 4096ULL + static_cast<uint64_t>(num_layers) * layer_stride;
+    constexpr uint64_t kW8Align = 16384ULL;
+    auto align_up = [](uint64_t v) -> uint64_t {
+        return (v + kW8Align - 1ULL) & ~(kW8Align - 1ULL);
+    };
+    const uint64_t off_norm1 = 0ULL;
+    const uint64_t off_norm2 = off_norm1 + sizeof(float) * dim;
+    const uint64_t off_q_norm = off_norm2 + sizeof(float) * dim;
+    const uint64_t off_k_norm = off_q_norm + sizeof(float) * head_dim;
+    const uint64_t off_q_sc = off_k_norm + sizeof(float) * head_dim;
+    const uint64_t off_k_sc = off_q_sc + sizeof(float) * dim;
+    const uint64_t off_v_sc = off_k_sc + sizeof(float) * dim;
+    const uint64_t off_o_sc = off_v_sc + sizeof(float) * dim;
+    const uint64_t off_up_sc = off_o_sc + sizeof(float) * dim;
+    const uint64_t off_dn_sc = off_up_sc + sizeof(float) * (2 * ffn_dim);
+    const uint64_t meta_end = off_dn_sc + sizeof(float) * dim;
+
+    uint64_t rel_offsets[10] = {};
+    uint64_t cur = align_up(meta_end);
+    rel_offsets[0] = cur; cur = align_up(cur + static_cast<uint64_t>(dim) * dim);
+    rel_offsets[1] = cur; cur = align_up(cur + static_cast<uint64_t>(dim) * dim);
+    rel_offsets[2] = cur; cur = align_up(cur + static_cast<uint64_t>(dim) * dim);
+    rel_offsets[3] = cur; cur = align_up(cur + static_cast<uint64_t>(dim) * dim);
+    rel_offsets[4] = cur; cur = align_up(cur + static_cast<uint64_t>(2 * ffn_dim) * dim);
+    rel_offsets[5] = cur; cur = align_up(cur + static_cast<uint64_t>(dim) * (ffn_dim / 2));
+    rel_offsets[6] = cur; cur = align_up(cur + static_cast<uint64_t>(dim) * (ffn_dim / 2));
+    const uint64_t layer_stride = cur;
+    const uint64_t header_bytes = kW8Align;
+    const uint64_t total_size = header_bytes + static_cast<uint64_t>(num_layers) * layer_stride;
 
     std::string tmp_path = out_w8_path + ".part";
     int out_fd = ::open(tmp_path.c_str(), O_CREAT | O_TRUNC | O_RDWR, 0644);
@@ -3284,11 +3334,13 @@ bool compile_dit_w8_cache_from_fd(
         return fail("无法分配 W8 缓存空间");
     }
 
-    std::vector<uint8_t> hdr(4096, 0);
-    std::memcpy(hdr.data(), "AT2W8V01", 8);
-    uint32_t meta[6] = {num_layers, dim, ffn_dim, heads, head_dim, 0};
+    std::vector<uint8_t> hdr(static_cast<size_t>(header_bytes), 0);
+    std::memcpy(hdr.data(), "AT2W8V02", 8);
+    uint32_t meta[6] = {num_layers, dim, ffn_dim, heads, head_dim, static_cast<uint32_t>(kW8Align)};
     std::memcpy(hdr.data() + 8, meta, sizeof(meta));
     std::memcpy(hdr.data() + 32, &layer_stride, sizeof(layer_stride));
+    std::memcpy(hdr.data() + 40, &header_bytes, sizeof(header_bytes));
+    std::memcpy(hdr.data() + 48, rel_offsets, sizeof(rel_offsets));
     if (!pwrite_exact(out_fd, hdr.data(), hdr.size(), 0, err)) {
         return fail(err);
     }
@@ -3341,19 +3393,48 @@ bool compile_dit_w8_cache_from_fd(
                 }
             }
             const float scale = ll.strength * (alpha / static_cast<float>(rank));
-            parallel_rows(out_d, [&](int r0, int r1) {
-                for (int o = r0; o < r1; ++o) {
-                    float* wrow = w.data() + static_cast<size_t>(o) * in_d;
-                    const float* urow = up_w.data() + static_cast<size_t>(o) * rank;
-                    for (int k = 0; k < rank; ++k) {
-                        float uk = urow[k] * scale;
-                        const float* drow = down_w.data() + static_cast<size_t>(k) * in_d;
-                        for (int i = 0; i < in_d; ++i) {
+            if (rank == 1) {
+                const float* drow = down_w.data();
+                parallel_rows(out_d, [&](int r0, int r1) {
+                    for (int o = r0; o < r1; ++o) {
+                        float* wrow = w.data() + static_cast<size_t>(o) * in_d;
+                        const float uk = up_w[static_cast<size_t>(o)] * scale;
+                        int i = 0;
+#if defined(__aarch64__)
+                        const float32x4_t vuk = vdupq_n_f32(uk);
+                        for (; i + 8 <= in_d; i += 8) {
+                            vst1q_f32(wrow + i, vmlaq_f32(vld1q_f32(wrow + i), vld1q_f32(drow + i), vuk));
+                            vst1q_f32(wrow + i + 4, vmlaq_f32(vld1q_f32(wrow + i + 4), vld1q_f32(drow + i + 4), vuk));
+                        }
+#endif
+                        for (; i < in_d; ++i) {
                             wrow[i] += uk * drow[i];
                         }
                     }
-                }
-            });
+                });
+            } else {
+                parallel_rows(out_d, [&](int r0, int r1) {
+                    for (int o = r0; o < r1; ++o) {
+                        float* wrow = w.data() + static_cast<size_t>(o) * in_d;
+                        const float* urow = up_w.data() + static_cast<size_t>(o) * rank;
+                        for (int k = 0; k < rank; ++k) {
+                            float uk = urow[k] * scale;
+                            const float* drow = down_w.data() + static_cast<size_t>(k) * in_d;
+                            int i = 0;
+#if defined(__aarch64__)
+                            const float32x4_t vuk = vdupq_n_f32(uk);
+                            for (; i + 8 <= in_d; i += 8) {
+                                vst1q_f32(wrow + i, vmlaq_f32(vld1q_f32(wrow + i), vld1q_f32(drow + i), vuk));
+                                vst1q_f32(wrow + i + 4, vmlaq_f32(vld1q_f32(wrow + i + 4), vld1q_f32(drow + i + 4), vuk));
+                            }
+#endif
+                            for (; i < in_d; ++i) {
+                                wrow[i] += uk * drow[i];
+                            }
+                        }
+                    }
+                });
+            }
         }
         return true;
     };
@@ -3363,15 +3444,36 @@ bool compile_dit_w8_cache_from_fd(
             for (int o = r0; o < r1; ++o) {
                 const float* row = w.data() + static_cast<size_t>(o) * in_d;
                 float mx = 1e-8f;
-                for (int i = 0; i < in_d; ++i) {
+                int i = 0;
+#if defined(__aarch64__)
+                float32x4_t vmax0 = vdupq_n_f32(1e-8f);
+                float32x4_t vmax1 = vdupq_n_f32(1e-8f);
+                for (; i + 8 <= in_d; i += 8) {
+                    vmax0 = vmaxq_f32(vmax0, vabsq_f32(vld1q_f32(row + i)));
+                    vmax1 = vmaxq_f32(vmax1, vabsq_f32(vld1q_f32(row + i + 4)));
+                }
+                mx = vmaxvq_f32(vmaxq_f32(vmax0, vmax1));
+#endif
+                for (; i < in_d; ++i) {
                     float a = std::fabs(row[i]);
                     if (a > mx) mx = a;
                 }
-                float sc = mx / 127.0f;
-                sc_out[o] = sc;
+                sc_out[o] = mx / 127.0f;
                 float inv = 127.0f / mx;
                 int8_t* qrow = q_out + static_cast<size_t>(o) * in_d;
-                for (int i = 0; i < in_d; ++i) {
+                i = 0;
+#if defined(__aarch64__)
+                const float32x4_t vinv = vdupq_n_f32(inv);
+                const int8x8_t v127 = vdup_n_s8(127);
+                const int8x8_t vm127 = vdup_n_s8(-127);
+                for (; i + 8 <= in_d; i += 8) {
+                    int32x4_t q0 = vcvtnq_s32_f32(vmulq_f32(vld1q_f32(row + i), vinv));
+                    int32x4_t q1 = vcvtnq_s32_f32(vmulq_f32(vld1q_f32(row + i + 4), vinv));
+                    int8x8_t q8 = vmax_s8(vmin_s8(vqmovn_s16(vcombine_s16(vqmovn_s32(q0), vqmovn_s32(q1))), v127), vm127);
+                    vst1_s8(qrow + i, q8);
+                }
+#endif
+                for (; i < in_d; ++i) {
                     int v = static_cast<int>(std::lrintf(row[i] * inv));
                     if (v > 127) v = 127;
                     if (v < -127) v = -127;
@@ -3381,13 +3483,14 @@ bool compile_dit_w8_cache_from_fd(
         });
     };
 
+    const uint64_t norm_offs[4] = {off_norm1, off_norm2, off_q_norm, off_k_norm};
+    const uint64_t qkvo_sc_offs[4] = {off_q_sc, off_k_sc, off_v_sc, off_o_sc};
     std::vector<uint8_t> layer_buf(static_cast<size_t>(layer_stride), 0);
     for (uint32_t li = 0; li < num_layers; ++li) {
         if (cancel && cancel->load()) {
             return fail("已取消编译");
         }
         std::memset(layer_buf.data(), 0, layer_buf.size());
-        size_t pos = 0;
         std::string lp = pfx + "layers." + std::to_string(li) + ".";
         std::string lcanon = "layers." + std::to_string(li) + ".";
 
@@ -3402,8 +3505,7 @@ bool compile_dit_w8_cache_from_fd(
             if (nv.size() != norm_lens[ni]) {
                 return fail("Norm 维度不匹配：" + lp + norm_names[ni]);
             }
-            std::memcpy(layer_buf.data() + pos, nv.data(), sizeof(float) * norm_lens[ni]);
-            pos += sizeof(float) * norm_lens[ni];
+            std::memcpy(layer_buf.data() + norm_offs[ni], nv.data(), sizeof(float) * norm_lens[ni]);
         }
 
         const char* qkvo_names[4] = {"q", "k", "v", "o"};
@@ -3428,10 +3530,8 @@ bool compile_dit_w8_cache_from_fd(
             if (!apply_lora_direct(lcanon + "proj." + qkvo_names[qi], lora_qs, lora_ql, static_cast<int>(dim), static_cast<int>(dim), wf)) {
                 return fail(err);
             }
-            float* sc_ptr = reinterpret_cast<float*>(layer_buf.data() + pos);
-            pos += sizeof(float) * dim;
-            int8_t* qw_ptr = reinterpret_cast<int8_t*>(layer_buf.data() + pos);
-            pos += static_cast<size_t>(dim) * dim;
+            float* sc_ptr = reinterpret_cast<float*>(layer_buf.data() + qkvo_sc_offs[qi]);
+            int8_t* qw_ptr = reinterpret_cast<int8_t*>(layer_buf.data() + rel_offsets[qi]);
             quant_per_channel(wf, static_cast<int>(dim), static_cast<int>(dim), sc_ptr, qw_ptr);
         }
 
@@ -3444,10 +3544,8 @@ bool compile_dit_w8_cache_from_fd(
             if (!apply_lora_direct(lcanon + "proj.ffn_up_gate", 0, 0, static_cast<int>(2 * ffn_dim), static_cast<int>(dim), wf)) {
                 return fail(err);
             }
-            float* sc_ptr = reinterpret_cast<float*>(layer_buf.data() + pos);
-            pos += sizeof(float) * (2 * ffn_dim);
-            int8_t* qw_ptr = reinterpret_cast<int8_t*>(layer_buf.data() + pos);
-            pos += static_cast<size_t>(2 * ffn_dim) * dim;
+            float* sc_ptr = reinterpret_cast<float*>(layer_buf.data() + off_up_sc);
+            int8_t* qw_ptr = reinterpret_cast<int8_t*>(layer_buf.data() + rel_offsets[4]);
             quant_per_channel(wf, static_cast<int>(2 * ffn_dim), static_cast<int>(dim), sc_ptr, qw_ptr);
         }
 
@@ -3460,18 +3558,25 @@ bool compile_dit_w8_cache_from_fd(
             if (!apply_lora_direct(lcanon + "proj.ffn_down", 0, 0, static_cast<int>(dim), static_cast<int>(ffn_dim), wf)) {
                 return fail(err);
             }
-            float* sc_ptr = reinterpret_cast<float*>(layer_buf.data() + pos);
-            pos += sizeof(float) * dim;
-            int8_t* qw0 = reinterpret_cast<int8_t*>(layer_buf.data() + pos);
-            pos += static_cast<size_t>(dim) * (ffn_dim / 2);
-            int8_t* qw1 = reinterpret_cast<int8_t*>(layer_buf.data() + pos);
-            pos += static_cast<size_t>(dim) * (ffn_dim / 2);
+            float* sc_ptr = reinterpret_cast<float*>(layer_buf.data() + off_dn_sc);
+            int8_t* qw0 = reinterpret_cast<int8_t*>(layer_buf.data() + rel_offsets[5]);
+            int8_t* qw1 = reinterpret_cast<int8_t*>(layer_buf.data() + rel_offsets[6]);
             const uint32_t half_k = ffn_dim / 2;
             parallel_rows(static_cast<int>(dim), [&](int r0, int r1) {
                 for (int o = r0; o < r1; ++o) {
                     const float* row = wf.data() + static_cast<size_t>(o) * ffn_dim;
                     float mx = 1e-8f;
-                    for (uint32_t i = 0; i < ffn_dim; ++i) {
+                    uint32_t i = 0;
+#if defined(__aarch64__)
+                    float32x4_t vmax0 = vdupq_n_f32(1e-8f);
+                    float32x4_t vmax1 = vdupq_n_f32(1e-8f);
+                    for (; i + 8 <= ffn_dim; i += 8) {
+                        vmax0 = vmaxq_f32(vmax0, vabsq_f32(vld1q_f32(row + i)));
+                        vmax1 = vmaxq_f32(vmax1, vabsq_f32(vld1q_f32(row + i + 4)));
+                    }
+                    mx = vmaxvq_f32(vmaxq_f32(vmax0, vmax1));
+#endif
+                    for (; i < ffn_dim; ++i) {
                         float a = std::fabs(row[i]);
                         if (a > mx) mx = a;
                     }
@@ -3479,7 +3584,21 @@ bool compile_dit_w8_cache_from_fd(
                     float inv = 127.0f / mx;
                     int8_t* d0 = qw0 + static_cast<size_t>(o) * half_k;
                     int8_t* d1 = qw1 + static_cast<size_t>(o) * half_k;
-                    for (uint32_t i = 0; i < half_k; ++i) {
+                    i = 0;
+#if defined(__aarch64__)
+                    const float32x4_t vinv = vdupq_n_f32(inv);
+                    const int8x8_t v127 = vdup_n_s8(127);
+                    const int8x8_t vm127 = vdup_n_s8(-127);
+                    for (; i + 8 <= half_k; i += 8) {
+                        int32x4_t a0 = vcvtnq_s32_f32(vmulq_f32(vld1q_f32(row + i), vinv));
+                        int32x4_t a1 = vcvtnq_s32_f32(vmulq_f32(vld1q_f32(row + i + 4), vinv));
+                        vst1_s8(d0 + i, vmax_s8(vmin_s8(vqmovn_s16(vcombine_s16(vqmovn_s32(a0), vqmovn_s32(a1))), v127), vm127));
+                        int32x4_t b0 = vcvtnq_s32_f32(vmulq_f32(vld1q_f32(row + half_k + i), vinv));
+                        int32x4_t b1 = vcvtnq_s32_f32(vmulq_f32(vld1q_f32(row + half_k + i + 4), vinv));
+                        vst1_s8(d1 + i, vmax_s8(vmin_s8(vqmovn_s16(vcombine_s16(vqmovn_s32(b0), vqmovn_s32(b1))), v127), vm127));
+                    }
+#endif
+                    for (; i < half_k; ++i) {
                         int v0 = static_cast<int>(std::lrintf(row[i] * inv));
                         int v1 = static_cast<int>(std::lrintf(row[i + half_k] * inv));
                         d0[i] = static_cast<int8_t>(v0 > 127 ? 127 : (v0 < -127 ? -127 : v0));
@@ -3489,7 +3608,7 @@ bool compile_dit_w8_cache_from_fd(
             });
         }
 
-        uint64_t off = 4096ULL + static_cast<uint64_t>(li) * layer_stride;
+        uint64_t off = header_bytes + static_cast<uint64_t>(li) * layer_stride;
         if (!pwrite_exact(out_fd, layer_buf.data(), layer_buf.size(), off, err)) {
             return fail(err);
         }

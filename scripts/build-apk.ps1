@@ -65,6 +65,46 @@ $nodeAssets = Join-Path $source 'assets'
 if (Test-Path $nodeAssets) {
     Copy-Item (Join-Path $nodeAssets '*') $assets -Recurse -Force
 }
+$modelsManifestPath = Join-Path $root 'models\models.manifest.json'
+if (Test-Path $modelsManifestPath) {
+    $modelsManifest = Get-Content $modelsManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $bundledLoras = @()
+    foreach ($entry in @($modelsManifest.entries)) {
+        $entryRole = if ($entry.PSObject.Properties['role'] -and $entry.role) { [string]$entry.role } elseif ($entry.PSObject.Properties['type'] -and $entry.type) { [string]$entry.type } else { '' }
+        if ($entryRole -ne 'lora') { continue }
+        if ($entry.PSObject.Properties['bundle_in_apk'] -and (-not $entry.bundle_in_apk)) { continue }
+        $localLora = Join-Path (Join-Path $root 'models\loras') ([string]$entry.file)
+        if (-not (Test-Path $localLora)) { continue }
+        $gotHash = (Get-FileHash $localLora -Algorithm SHA256).Hash.ToLower()
+        $wantHash = ([string]$entry.sha256).ToLower()
+        if ($gotHash -ne $wantHash) {
+            throw "bundled lora sha256 mismatch for $($entry.file): got $gotHash want $wantHash"
+        }
+        $assetsLorasDir = Join-Path $assets 'loras'
+        New-Item -ItemType Directory -Force -Path $assetsLorasDir | Out-Null
+        Copy-Item $localLora (Join-Path $assetsLorasDir ([string]$entry.file)) -Force
+        $stepsVal = if ($entry.PSObject.Properties['steps']) { [int]$entry.steps } else { 4 }
+        $creditVal = if ($entry.PSObject.Properties['credit']) { [string]$entry.credit } else { '' }
+        $sourceVal = if ($entry.PSObject.Properties['source_url']) { [string]$entry.source_url } else { '' }
+        $licenseVal = if ($entry.PSObject.Properties['license']) { [string]$entry.license } else { '' }
+        $bundledLoras += [ordered]@{
+            id = [string]$entry.id
+            filename = [string]$entry.file
+            sha256 = $wantHash
+            steps = $stepsVal
+            credit = $creditVal
+            source_url = $sourceVal
+            license = $licenseVal
+        }
+        Write-Output "bundled lora: $($entry.file) ($([math]::Round((Get-Item $localLora).Length/1MB,2)) MB)"
+    }
+    if ($bundledLoras.Count -gt 0) {
+        $assetsLorasDir = Join-Path $assets 'loras'
+        New-Item -ItemType Directory -Force -Path $assetsLorasDir | Out-Null
+        $bundledJson = ConvertTo-Json -InputObject @($bundledLoras) -Depth 4
+        [System.IO.File]::WriteAllText((Join-Path $assetsLorasDir 'bundled_loras.json'), $bundledJson + "`n", [System.Text.UTF8Encoding]::new($false))
+    }
+}
 $runtimePath = Join-Path $rtRoot "android-build\sd-cli-arm64-$Runtime"
 if (-not (Test-Path $runtimePath)) {
     $runtimePath = Join-Path $rtRoot 'android-build\sd-cli-arm64'
