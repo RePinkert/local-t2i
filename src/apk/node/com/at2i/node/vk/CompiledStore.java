@@ -1150,7 +1150,7 @@ public final class CompiledStore {
 
     public boolean fastDitDisabledForMode() {
         try {
-            return "vulkan".equals(context.getSharedPreferences("at2i", Context.MODE_PRIVATE).getString("engine_mode", "auto"));
+            return "vulkan_only".equals(context.getSharedPreferences("at2i", Context.MODE_PRIVATE).getString("engine_mode", "auto"));
         } catch (Exception ignored) {
             return false;
         }
