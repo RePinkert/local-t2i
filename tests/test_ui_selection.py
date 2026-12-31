@@ -141,8 +141,16 @@ def test_offline_anime_vendor_bundle_is_present_clean_and_guarded():
 
 
 def test_motion_helpers_cover_all_four_signature_moments():
+    text = page()
     s = script()
-    for fn in ("function movePillIndicator(", "function setGeneratingMotion(", "function animateShotReveal(", "function openParamSheet(", "function closeParamSheet(", "function layoutWaterfall(", "function openLightbox(", "function closeLightbox("):
+    assert 'id="paramDropdown"' in text
+    assert 'id="paramDropdownBackdrop"' in text
+    assert 'data-dropdown="aspect"' in text
+    assert 'data-dropdown="tier"' in text
+    assert 'data-dropdown="count"' in text
+    assert 'id="paramAdvBtn" data-sheet-section="advanced"' in text
+    assert "window.at2iHandleBack = function" in s
+    for fn in ("function movePillIndicator(", "function setGeneratingMotion(", "function animateShotReveal(", "function openParamDropdown(", "function closeParamDropdown(", "function openParamSheet(", "function closeParamSheet(", "function layoutWaterfall(", "function openLightbox(", "function closeLightbox("):
         assert fn in s, fn
 
 

@@ -43,6 +43,11 @@ def test_qnn_vae_url_return_and_async_album_are_wired():
     assert "AT2I_DUMP_LATENT" in server
     assert "AT2I_SKIP_VAE" in server
     assert "saveToAlbumAsync" not in server
+    activity = read("MainActivity.java")
+    assert "OnBackInvokedCallback" in activity
+    assert "handleBackNavigation()" in activity
+    assert "at2iHandleBack" in activity
+    assert "confirmExitOnBack()" in activity
     assert "AlbumStore.save(" in server
     assert "resolveSeed(" in server
     assert "SecureRandom" in server

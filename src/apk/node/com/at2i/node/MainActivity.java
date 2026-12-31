@@ -48,6 +48,8 @@ public class MainActivity extends Activity {
     private boolean pageReady = false;
     private int reloads = 0;
     private String currentUrl = LOCAL_URL;
+    private long lastBackExitAt = 0L;
+    private android.window.OnBackInvokedCallback backCallback = null;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -134,6 +136,64 @@ public class MainActivity extends Activity {
                 web.loadUrl(currentUrl);
             }
         }, 600);
+
+        if (Build.VERSION.SDK_INT >= 33) {
+            backCallback = new android.window.OnBackInvokedCallback() {
+                @Override
+                public void onBackInvoked() {
+                    handleBackNavigation();
+                }
+            };
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    backCallback);
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (Build.VERSION.SDK_INT >= 33 && backCallback != null) {
+            try {
+                getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
+            } catch (Exception ignored) {
+            }
+            backCallback = null;
+        }
+        super.onDestroy();
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override
+    public void onBackPressed() {
+        handleBackNavigation();
+    }
+
+    private void handleBackNavigation() {
+        if (web == null || !pageReady) {
+            confirmExitOnBack();
+            return;
+        }
+        web.evaluateJavascript(
+                "(function(){ return window.at2iHandleBack ? window.at2iHandleBack() : 'exit'; })()",
+                new android.webkit.ValueCallback<String>() {
+                    @Override
+                    public void onReceiveValue(String value) {
+                        if (value != null && value.contains("handled")) {
+                            return;
+                        }
+                        confirmExitOnBack();
+                    }
+                });
+    }
+
+    private void confirmExitOnBack() {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now - lastBackExitAt <= 2000L) {
+            finish();
+            return;
+        }
+        lastBackExitAt = now;
+        toast("再返回一次退出应用");
     }
 
     private String currentLocalUrl() {
