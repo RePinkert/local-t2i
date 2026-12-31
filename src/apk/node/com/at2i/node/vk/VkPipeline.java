@@ -29,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public final class VkPipeline {
 
@@ -99,7 +100,50 @@ public final class VkPipeline {
         long copyMs = 0L;
         long forwardMs = 0L;
         long destroyMs = 0L;
+        long poolsMs = 0L;
+        long purePassMs = 0L;
         JSONArray chunks = new JSONArray();
+    }
+
+    private static final class NativeFloatBuf {
+        final ByteBuffer raw;
+        final FloatBuffer floats;
+        final boolean nativeOwned;
+
+        NativeFloatBuf(ByteBuffer raw, FloatBuffer floats, boolean nativeOwned) {
+            this.raw = raw;
+            this.floats = floats;
+            this.nativeOwned = nativeOwned;
+        }
+
+        FloatBuffer prefixSlice(int floatCount) {
+            ByteBuffer dup = raw.duplicate();
+            dup.position(0);
+            dup.limit(floatCount * 4);
+            return dup.slice().order(ByteOrder.nativeOrder()).asFloatBuffer();
+        }
+
+        void release() {
+            if (nativeOwned && raw != null) {
+                NativeFastDit.nativeFreeDirect(raw);
+            }
+        }
+    }
+
+    private static NativeFloatBuf allocNativeFloatBuf(int floatCount) {
+        long bytes = ((long) floatCount) * 4L;
+        if (NativeFastDit.isLoaded()) {
+            try {
+                ByteBuffer raw = NativeFastDit.nativeAllocDirect(bytes);
+                if (raw != null) {
+                    raw.order(ByteOrder.nativeOrder());
+                    return new NativeFloatBuf(raw, raw.asFloatBuffer(), true);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        ByteBuffer raw = ByteBuffer.allocateDirect((int) bytes).order(ByteOrder.nativeOrder());
+        return new NativeFloatBuf(raw, raw.asFloatBuffer(), false);
     }
 
     private static final class BoolTensor extends Tensor {
@@ -145,6 +189,8 @@ public final class VkPipeline {
     private Module cachedStemMod;
     private Module cachedHeadMod;
     private String cachedModKey = "";
+    private Module[] cachedVaeMods;
+    private String cachedVaeKey = "";
     private final LinkedHashMap<String, TeCacheEntry> teCache = new LinkedHashMap<String, TeCacheEntry>(4, 0.75f, true) {
         @Override
         protected boolean removeEldestEntry(Map.Entry<String, TeCacheEntry> eldest) {
@@ -246,11 +292,46 @@ public final class VkPipeline {
         return new Module[]{cachedStemMod, cachedHeadMod};
     }
 
-    private Thread startFastDitPrepare(final String ckptId, final int hw, final int validText, final long[] handleOut, final String[] errOut) {
+    private synchronized Module[] acquireVaeModules(StringBuilder logBuf) {
+        File vaeFile = store.vaeTileFile();
+        String key = vaeFile.length() + "|" + vaeFile.lastModified();
+        if (cachedVaeMods != null && !key.equals(cachedVaeKey)) {
+            releaseVaeModules();
+        }
+        if (cachedVaeMods == null) {
+            Module[] mods = new Module[VAE_WORKERS];
+            try {
+                for (int i = 0; i < VAE_WORKERS; i++) {
+                    mods[i] = loadVulkanModule(vaeFile, "flux2_vae", i == 0 ? logBuf : null);
+                }
+                cachedVaeMods = mods;
+                cachedVaeKey = key;
+            } catch (RuntimeException e) {
+                for (int i = 0; i < mods.length; i++) {
+                    safeDestroy(mods[i]);
+                }
+                throw e;
+            }
+        }
+        return cachedVaeMods;
+    }
+
+    private synchronized void releaseVaeModules() {
+        if (cachedVaeMods != null) {
+            for (int i = 0; i < cachedVaeMods.length; i++) {
+                safeDestroy(cachedVaeMods[i]);
+                cachedVaeMods[i] = null;
+            }
+            cachedVaeMods = null;
+            cachedVaeKey = "";
+        }
+    }
+
+    private Thread startFastDitPrepare(final String w8Path, final int hw, final int validText, final long[] handleOut, final String[] errOut) {
         Thread t = new Thread(new Runnable() {
             @Override
             public void run() {
-                long handle = NativeFastDit.nativeOpen(store.ditW8File(ckptId).getAbsolutePath());
+                long handle = NativeFastDit.nativeOpen(w8Path);
                 if (handle <= 0L) {
                     errOut[0] = "NPU FastDiT 打开失败";
                     return;
@@ -399,6 +480,12 @@ public final class VkPipeline {
             prioBoosted = true;
         } catch (Throwable ignored) {
         }
+        final long[] fastDitHandleBox = new long[]{0L};
+        final String[] fastDitPrepErr = new String[]{""};
+        Thread fastDitPrepThread = null;
+        File baseW8File = null;
+        File tailW8File = null;
+        boolean w8MarkedInUse = false;
         try {
         emitLog(logBuf, listener, "ctx=app soc=" + soc + " model=" + Build.MODEL
                 + " ckpt=" + ckptId + " tier=" + tier + " size=" + req.width + "x" + req.height
@@ -466,8 +553,6 @@ public final class VkPipeline {
             }, cancel);
         }
         long loraMergeMs = (useFastDit || useLoraOverlay) ? Math.round((System.nanoTime() - loraMerge0) / 1e6) : 0L;
-        File baseW8File = null;
-        File tailW8File = null;
         if (staged) {
             if (baseSteps > 0) {
                 baseW8File = store.ditW8File(ckptId, baseVariant);
@@ -519,9 +604,23 @@ public final class VkPipeline {
                 : CompiledStore.teQuantFor(quant) + "\0" + (needNeg ? "1" : "0") + "\0"
                         + (req.prompt == null ? "" : req.prompt) + "\0"
                         + (req.negativePrompt == null ? "" : req.negativePrompt);
-        final long[] fastDitHandleBox = new long[]{0L};
-        final String[] fastDitPrepErr = new String[]{""};
-        Thread fastDitPrepThread = null;
+        String openW8Path = null;
+        if (useFastDit) {
+            if (staged) {
+                File openW8File = baseSteps > 0 ? baseW8File : tailW8File;
+                if (openW8File == null) {
+                    throw new IOException("staged 缺少 W8 权重路径");
+                }
+                openW8Path = openW8File.getAbsolutePath();
+                store.markDitW8InUse(openW8Path, true);
+                if (tailW8File != null) {
+                    store.markDitW8InUse(tailW8File.getAbsolutePath(), true);
+                }
+                w8MarkedInUse = true;
+            } else {
+                openW8Path = store.ditW8File(ckptId, currentVariant).getAbsolutePath();
+            }
+        }
         TeCacheEntry teHit = getTeCache(teKey);
         final boolean teCacheHit = teHit != null;
         if (teCacheHit) {
@@ -545,12 +644,19 @@ public final class VkPipeline {
             tokMs = Math.round((System.nanoTime() - tok0) / 1e6);
             posValid = Math.min(posIds.length, TEXT_LEN);
             negValid = needNeg ? Math.min(negIds.length, TEXT_LEN) : 0;
-            tensorStatsObj.put("pos_tokens", posIds.length);
-            tensorStatsObj.put("pos_valid", posValid);
-            tensorStatsObj.put("neg_tokens", needNeg ? negIds.length : 0);
-            tensorStatsObj.put("neg_valid", negValid);
+            if (req.trace) {
+                tensorStatsObj.put("pos_tokens", posIds.length);
+                tensorStatsObj.put("pos_valid", posValid);
+                tensorStatsObj.put("neg_tokens", needNeg ? negIds.length : 0);
+                tensorStatsObj.put("neg_valid", negValid);
+            }
             emitLog(logBuf, listener, "tokens pos=" + posIds.length + " (used " + posValid + ")"
                     + (needNeg ? (" neg=" + negIds.length + " (used " + negValid + ")") : ""));
+
+            if (useFastDit && openW8Path != null) {
+                NativeFastDit.nativeResetCancel();
+                fastDitPrepThread = startFastDitPrepare(openW8Path, hw, Math.max(posValid, negValid), fastDitHandleBox, fastDitPrepErr);
+            }
 
             long te0 = System.nanoTime();
             samplerPhase[0] = "text_encoder";
@@ -585,7 +691,9 @@ public final class VkPipeline {
                 try {
                     EValue[] pOut = mod.forward(posEv);
                     copyTensorToFloatBuffer(pOut[0].toTensor(), tePosBuf);
-                    tensorStatsObj.put("te_c" + i + "_pos", tensorStats(tePosBuf, posValid * TE_HIDDEN));
+                    if (req.trace) {
+                        tensorStatsObj.put("te_c" + i + "_pos", tensorStats(tePosBuf, posValid * TE_HIDDEN));
+                    }
                     if (needNeg) {
                         EValue[] nOut = mod.forward(negEv);
                         copyTensorToFloatBuffer(nOut[0].toTensor(), teNegBuf);
@@ -610,12 +718,16 @@ public final class VkPipeline {
             }
             tePosBuf.rewind();
             tePosBuf.get(posEmb);
-            tensorStatsObj.put("pos_emb_valid", tensorStats(posEmb, posValid * TE_HIDDEN));
-            tensorStatsObj.put("pos_emb_all", tensorStats(posEmb, TEXT_LEN * TE_HIDDEN));
+            if (req.trace) {
+                tensorStatsObj.put("pos_emb_valid", tensorStats(posEmb, posValid * TE_HIDDEN));
+                tensorStatsObj.put("pos_emb_all", tensorStats(posEmb, TEXT_LEN * TE_HIDDEN));
+            }
             if (needNeg) {
                 teNegBuf.rewind();
                 teNegBuf.get(negEmb);
-                tensorStatsObj.put("neg_emb_valid", tensorStats(negEmb, negValid * TE_HIDDEN));
+                if (req.trace) {
+                    tensorStatsObj.put("neg_emb_valid", tensorStats(negEmb, negValid * TE_HIDDEN));
+                }
             }
             putTeCache(teKey, new TeCacheEntry(posEmb, posValid, negEmb, negValid));
             teMs = Math.round((System.nanoTime() - te0) / 1e6);
@@ -649,6 +761,9 @@ public final class VkPipeline {
         }
         long estResidentMb = 4900L + ((long) sCap * 1150L) / 1000L;
         long availMbBeforeDit = availKbBeforeDit > 0 ? (availKbBeforeDit / 1024L) : -1L;
+        if (availMbBeforeDit > 0 && availMbBeforeDit < 3000L) {
+            releaseVaeModules();
+        }
         boolean keepResident = req.keepDitResident
                 && sCap <= 1536
                 && (availMbBeforeDit <= 0 || availMbBeforeDit > estResidentMb + 1200L);
@@ -666,25 +781,29 @@ public final class VkPipeline {
         EValue posTxtMaskEval = EValue.from(makeBoolTensor(posTxtMask, new long[]{1, 1, 1, TEXT_LEN}));
         EValue negMaskEval = needNeg ? EValue.from(makeBoolTensor(negMask, new long[]{1, 1, 1, sCap})) : null;
         EValue negTxtMaskEval = needNeg ? EValue.from(makeBoolTensor(negTxtMask, new long[]{1, 1, 1, TEXT_LEN})) : null;
-        FloatBuffer xBufC = Tensor.allocateFloatBuffer(sCap * DIM);
-        FloatBuffer xBufU = needNeg ? Tensor.allocateFloatBuffer(sCap * DIM) : null;
+        NativeFloatBuf xMemC = allocNativeFloatBuf(sCap * DIM);
+        NativeFloatBuf xMemU = (!useFastDit && needNeg) ? allocNativeFloatBuf(sCap * DIM) : null;
+        FloatBuffer xBufC = xMemC.floats;
+        FloatBuffer xBufU = xMemU != null ? xMemU.floats : null;
         FloatBuffer modBufC = Tensor.allocateFloatBuffer(6 * DIM);
         FloatBuffer hmodBufC = Tensor.allocateFloatBuffer(2 * DIM);
         FloatBuffer modBufU = needNeg ? Tensor.allocateFloatBuffer(6 * DIM) : null;
         FloatBuffer hmodBufU = needNeg ? Tensor.allocateFloatBuffer(2 * DIM) : null;
-        FloatBuffer videoBuf = Tensor.allocateFloatBuffer(hw * DIM);
+        FloatBuffer videoBuf = xMemC.prefixSlice(hw * DIM);
+        FloatBuffer videoBufU = xMemU != null ? xMemU.prefixSlice(hw * DIM) : null;
         long[] seqShape = new long[]{1, sCap, DIM};
         long[] vidShape = new long[]{1, hw, DIM};
         long[] modShape = new long[]{1, 6, DIM};
         long[] hmodShape = new long[]{1, 2, DIM};
         int[] dim3 = defaultDimOrder(3);
         EValue xEvalC = EValue.from(Tensor.fromBlob(xBufC, seqShape, dim3));
-        EValue xEvalU = needNeg ? EValue.from(Tensor.fromBlob(xBufU, seqShape, dim3)) : null;
+        EValue xEvalU = xBufU != null ? EValue.from(Tensor.fromBlob(xBufU, seqShape, dim3)) : null;
         EValue modEvalC = EValue.from(Tensor.fromBlob(modBufC, modShape, dim3));
         EValue hmodEvalC = EValue.from(Tensor.fromBlob(hmodBufC, hmodShape, dim3));
         EValue modEvalU = needNeg ? EValue.from(Tensor.fromBlob(modBufU, modShape, dim3)) : null;
         EValue hmodEvalU = needNeg ? EValue.from(Tensor.fromBlob(hmodBufU, hmodShape, dim3)) : null;
         EValue videoEval = EValue.from(Tensor.fromBlob(videoBuf, vidShape, dim3));
+        EValue videoEvalU = videoBufU != null ? EValue.from(Tensor.fromBlob(videoBufU, vidShape, dim3)) : null;
 
         Module stemMod = null;
         Module headMod = null;
@@ -695,9 +814,10 @@ public final class VkPipeline {
         int wUnpEst = wLat * 2;
         int estVaeTiles = Flux2VaeTile.computeStarts(hUnpEst, VAE_TILE_UNP, VAE_STRIDE_UNP).length
                 * Flux2VaeTile.computeStarts(wUnpEst, VAE_TILE_UNP, VAE_STRIDE_UNP).length;
-        double estVaeSec = Math.max(3.0, estVaeTiles * 0.45);
+        double estVaeSec = Math.max(3.0, estVaeTiles * 0.30);
         int activePassesDone = 0;
         long activePassSumMs = 0L;
+        boolean hasWarmPasses = false;
         long ditLoadMs = 0L;
         long ditForwardSumMs = 0L;
         long ditLoadSumMs = 0L;
@@ -709,22 +829,20 @@ public final class VkPipeline {
                 samplerPhase[0] = "dit_load";
                 long dl0 = System.nanoTime();
                 emit(listener, "dit_load", 28, staged ? "正在加载 DiT (NPU W8 分步)" : "正在加载 DiT (NPU W8 加速)", 0L);
-                NativeFastDit.nativeResetCancel();
-                String openW8Path;
-                if (staged) {
-                    File openW8File = baseSteps > 0 ? baseW8File : tailW8File;
-                    if (openW8File == null) {
-                        throw new IOException("staged 缺少 W8 权重路径");
+                if (fastDitPrepThread != null) {
+                    fastDitPrepThread.join();
+                    fastDitPrepThread = null;
+                    checkCancel(cancel);
+                    if (fastDitPrepErr[0] != null && !fastDitPrepErr[0].isEmpty()) {
+                        throw new IOException(fastDitPrepErr[0]);
                     }
-                    openW8Path = openW8File.getAbsolutePath();
-                    store.markDitW8InUse(openW8Path, true);
-                    if (tailW8File != null) {
-                        store.markDitW8InUse(tailW8File.getAbsolutePath(), true);
-                    }
-                } else {
-                    openW8Path = store.ditW8File(ckptId, currentVariant).getAbsolutePath();
+                    fastDitHandle = fastDitHandleBox[0];
+                    fastDitHandleBox[0] = 0L;
                 }
-                fastDitHandle = NativeFastDit.nativeOpen(openW8Path);
+                if (fastDitHandle <= 0L) {
+                    NativeFastDit.nativeResetCancel();
+                    fastDitHandle = NativeFastDit.nativeOpen(openW8Path);
+                }
                 if (fastDitHandle <= 0L) {
                     throw new IOException("NPU FastDiT 打开失败");
                 }
@@ -819,10 +937,10 @@ public final class VkPipeline {
                             posEmbEval, negEmbEval, posRopeEval, negRopeEval, txtRopeEval,
                             paddedPosRope, paddedNegRope,
                             posMaskEval, posTxtMaskEval, negMaskEval, negTxtMaskEval,
-                            xBufC, xBufU, modBufC, hmodBufC, modBufU, hmodBufU, videoBuf,
-                            xEvalC, xEvalU, modEvalC, hmodEvalC, modEvalU, hmodEvalU, videoEval,
+                            xBufC, xBufU, modBufC, hmodBufC, modBufU, hmodBufU,
+                            xEvalC, xEvalU, modEvalC, hmodEvalC, modEvalU, hmodEvalU, videoEval, videoEvalU,
                             cancel, logBuf, si == 0, condStats, uncondStats, adpfSession,
-                            si == 0 ? tensorStatsObj : null);
+                            (req.trace && si == 0) ? tensorStatsObj : null);
                     prevPred = pred;
                 }
                 ditLoadSumMs += condStats.loadMs;
@@ -837,13 +955,22 @@ public final class VkPipeline {
                 for (int k = 0; k < latSize; k++) {
                     latents[k] += dt * pred[k];
                 }
-                if (si == 0) {
+                if (req.trace && si == 0) {
                     tensorStatsObj.put("latents_step1", tensorStats(latents, latSize));
                 }
                 long stepMs = Math.round((System.nanoTime() - step0) / 1e6);
                 if (!reuseStep) {
-                    activePassesDone += stepCfg ? 2 : 1;
-                    activePassSumMs += stepMs;
+                    int stepPasses = stepCfg ? 2 : 1;
+                    long stepPoolsMs = condStats.poolsMs + (uncondStats != null ? uncondStats.poolsMs : 0L);
+                    long stepPureMs = condStats.purePassMs + (uncondStats != null ? uncondStats.purePassMs : 0L);
+                    long etaStepMs = computeEtaStepMs(si, stepMs, stepPoolsMs, stepPureMs, stepPasses, useFastDit);
+                    if (si > 0 && !hasWarmPasses) {
+                        activePassesDone = 0;
+                        activePassSumMs = 0L;
+                        hasWarmPasses = true;
+                    }
+                    activePassesDone += stepPasses;
+                    activePassSumMs += etaStepMs;
                 }
                 JSONObject stObj = new JSONObject();
                 stObj.put("step", si + 1);
@@ -866,29 +993,9 @@ public final class VkPipeline {
                         + (reuseStep ? " reused" : "") + " " + stepMs + "ms");
             }
         } finally {
-            if (fastDitPrepThread != null) {
-                try {
-                    fastDitPrepThread.join();
-                } catch (InterruptedException ignored) {
-                    Thread.currentThread().interrupt();
-                }
-                fastDitPrepThread = null;
-            }
-            if (fastDitHandle == 0L && fastDitHandleBox[0] > 0L) {
-                NativeFastDit.nativeClose(fastDitHandleBox[0]);
-                fastDitHandleBox[0] = 0L;
-            }
             if (fastDitHandle > 0L) {
                 NativeFastDit.nativeClose(fastDitHandle);
                 fastDitHandle = 0L;
-            }
-            if (staged) {
-                if (baseW8File != null) {
-                    store.markDitW8InUse(baseW8File.getAbsolutePath(), false);
-                }
-                if (tailW8File != null) {
-                    store.markDitW8InUse(tailW8File.getAbsolutePath(), false);
-                }
             }
             if (!useFastDit) {
                 safeDestroy(stemMod);
@@ -898,6 +1005,27 @@ public final class VkPipeline {
                 safeDestroy(chunkMods.get(i));
             }
             chunkMods.clear();
+            xEvalC = null;
+            xEvalU = null;
+            videoEval = null;
+            videoEvalU = null;
+            xBufC = null;
+            xBufU = null;
+            videoBuf = null;
+            videoBufU = null;
+            xMemC.release();
+            if (xMemU != null) {
+                xMemU.release();
+            }
+            if (w8MarkedInUse && staged) {
+                if (baseW8File != null) {
+                    store.markDitW8InUse(baseW8File.getAbsolutePath(), false);
+                }
+                if (tailW8File != null) {
+                    store.markDitW8InUse(tailW8File.getAbsolutePath(), false);
+                }
+                w8MarkedInUse = false;
+            }
         }
         long ditMs = Math.round((System.nanoTime() - dit0) / 1e6);
 
@@ -914,73 +1042,113 @@ public final class VkPipeline {
         float[] rgbAcc = new float[3 * req.height * req.width];
         float[] wAcc = new float[req.height * req.width];
 
-        Module[] vaeMods = new Module[VAE_WORKERS];
-        try {
-            for (int i = 0; i < VAE_WORKERS; i++) {
-                vaeMods[i] = loadVulkanModule(store.vaeTileFile(), "flux2_vae", i == 0 ? logBuf : null);
-            }
-            int doneTiles = 0;
-            int totalTiles = ys.length * xs.length;
-            for (int batch = 0; batch < totalTiles; batch += VAE_WORKERS) {
-                checkCancel(cancel);
-                final int count = Math.min(VAE_WORKERS, totalTiles - batch);
-                final float[][] tileResults = new float[count][];
-                final Throwable[] tileErrors = new Throwable[count];
-                Thread[] workers = new Thread[count];
-                for (int w = 0; w < count; w++) {
-                    final int tidx = batch + w;
-                    final int widx = w;
-                    final int yi = tidx / xs.length;
-                    final int xi = tidx % xs.length;
-                    final Module mod = vaeMods[w];
-                    workers[w] = new Thread(new Runnable() {
-                        @Override
-                        public void run() {
-                            try {
-                                float[] tileIn = Flux2VaeTile.extractTile(zUnp, hUnp, wUnp, ys[yi], xs[xi], VAE_TILE_UNP);
-                                EValue[] out = mod.forward(EValue.from(makeFloatTensor(tileIn, new long[]{1, 32, VAE_TILE_UNP, VAE_TILE_UNP})));
-                                tileResults[widx] = tensorToFloatArray(out[0].toTensor());
-                            } catch (Throwable t) {
-                                tileErrors[widx] = t;
+        final Module[] vaeMods = acquireVaeModules(logBuf);
+        final int totalTiles = ys.length * xs.length;
+        final float[][] tileResults = new float[totalTiles][];
+        final Object accLock = new Object();
+        final Throwable[] workerError = new Throwable[1];
+        final AtomicInteger nextTile = new AtomicInteger(0);
+        final int workerCount = Math.min(VAE_WORKERS, Math.max(1, totalTiles));
+        final long[] tileShape = new long[]{1, 32, VAE_TILE_UNP, VAE_TILE_UNP};
+        final int[] tileDim4 = defaultDimOrder(4);
+        final int tileFloats = 32 * VAE_TILE_UNP * VAE_TILE_UNP;
+        Thread[] workers = new Thread[workerCount];
+        for (int w = 0; w < workerCount; w++) {
+            final Module mod = vaeMods[w];
+            workers[w] = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    FloatBuffer inBuf = Tensor.allocateFloatBuffer(tileFloats);
+                    EValue inEv = EValue.from(Tensor.fromBlob(inBuf, tileShape, tileDim4));
+                    while (true) {
+                        if (cancel != null && cancel.get()) {
+                            synchronized (accLock) {
+                                accLock.notifyAll();
+                            }
+                            return;
+                        }
+                        synchronized (accLock) {
+                            if (workerError[0] != null) {
+                                return;
                             }
                         }
-                    });
-                    workers[w].start();
-                }
-                for (int w = 0; w < count; w++) {
-                    try {
-                        workers[w].join();
-                    } catch (InterruptedException ie) {
-                        Thread.currentThread().interrupt();
-                        throw ie;
+                        int tidx = nextTile.getAndIncrement();
+                        if (tidx >= totalTiles) {
+                            return;
+                        }
+                        int yi = tidx / xs.length;
+                        int xi = tidx % xs.length;
+                        try {
+                            float[] tileIn = Flux2VaeTile.extractTile(zUnp, hUnp, wUnp, ys[yi], xs[xi], VAE_TILE_UNP);
+                            inBuf.clear();
+                            inBuf.put(tileIn);
+                            inBuf.rewind();
+                            EValue[] out = mod.forward(inEv);
+                            float[] decoded = tensorToFloatArray(out[0].toTensor());
+                            synchronized (accLock) {
+                                tileResults[tidx] = decoded;
+                                accLock.notifyAll();
+                            }
+                        } catch (Throwable t) {
+                            synchronized (accLock) {
+                                if (workerError[0] == null) {
+                                    workerError[0] = t;
+                                }
+                                accLock.notifyAll();
+                            }
+                            return;
+                        }
                     }
-                    if (tileErrors[w] != null) {
-                        throw new RuntimeException(tileErrors[w]);
-                    }
-                    int tidx = batch + w;
-                    int yi = tidx / xs.length;
-                    int xi = tidx % xs.length;
-                    int y0 = ys[yi];
-                    int x0 = xs[xi];
-                    float[] wt = Flux2VaeTile.buildFeatherWeights(
-                            VAE_TILE_PX, VAE_OVERLAP_PX, yi > 0, yi < ys.length - 1, xi > 0, xi < xs.length - 1);
-                    Flux2VaeTile.accumulateTile(rgbAcc, wAcc, req.height, req.width, tileResults[w], VAE_TILE_PX, y0 * 8, x0 * 8, wt);
-                    doneTiles++;
                 }
-                long vaeElapsedMs = Math.round((System.nanoTime() - vae0) / 1e6);
-                long vaeEtaSec = (doneTiles > 0 && doneTiles < totalTiles)
-                        ? Math.max(1L, Math.round((vaeElapsedMs / (double) doneTiles) * (totalTiles - doneTiles) / 1000.0))
-                        : 1L;
-                emit(listener, "vae", 90 + (int) ((doneTiles * 8.0) / Math.max(1, totalTiles)),
-                        "VAE 解码分块 " + doneTiles + "/" + totalTiles, vaeEtaSec);
+            });
+            workers[w].start();
+        }
+        try {
+            int doneTiles = 0;
+            for (int tidx = 0; tidx < totalTiles; tidx++) {
+                float[] decoded;
+                synchronized (accLock) {
+                    while (tileResults[tidx] == null && workerError[0] == null && (cancel == null || !cancel.get())) {
+                        accLock.wait(200L);
+                    }
+                    if (workerError[0] != null) {
+                        throw new RuntimeException(workerError[0]);
+                    }
+                    checkCancel(cancel);
+                    decoded = tileResults[tidx];
+                    tileResults[tidx] = null;
+                }
+                int yi = tidx / xs.length;
+                int xi = tidx % xs.length;
+                int y0 = ys[yi];
+                int x0 = xs[xi];
+                float[] wt = Flux2VaeTile.buildFeatherWeights(
+                        VAE_TILE_PX, VAE_OVERLAP_PX, yi > 0, yi < ys.length - 1, xi > 0, xi < xs.length - 1);
+                Flux2VaeTile.accumulateTile(rgbAcc, wAcc, req.height, req.width, decoded, VAE_TILE_PX, y0 * 8, x0 * 8, wt);
+                doneTiles++;
+                if ((doneTiles & 1) == 0 || doneTiles == totalTiles) {
+                    long vaeElapsedMs = Math.round((System.nanoTime() - vae0) / 1e6);
+                    long vaeEtaSec = (doneTiles > 0 && doneTiles < totalTiles)
+                            ? Math.max(1L, Math.round((vaeElapsedMs / (double) doneTiles) * (totalTiles - doneTiles) / 1000.0))
+                            : 1L;
+                    emit(listener, "vae", 90 + (int) ((doneTiles * 8.0) / Math.max(1, totalTiles)),
+                            "VAE 解码分块 " + doneTiles + "/" + totalTiles, vaeEtaSec);
+                }
             }
             if (vaeMods[0] != null) {
                 appendModuleLogs(logBuf, "flux2_vae", vaeMods[0]);
             }
         } finally {
-            for (int i = 0; i < VAE_WORKERS; i++) {
-                safeDestroy(vaeMods[i]);
-                vaeMods[i] = null;
+            for (int w = 0; w < workerCount; w++) {
+                try {
+                    workers[w].join();
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            long availAfterVaeKb = readProcKb("/proc/meminfo", "MemAvailable:");
+            if (availAfterVaeKb > 0 && availAfterVaeKb < 3000L * 1024L) {
+                releaseVaeModules();
             }
         }
 
@@ -1105,6 +1273,27 @@ public final class VkPipeline {
         res.traceJson = traceJson;
         return res;
         } finally {
+            if (fastDitPrepThread != null) {
+                try {
+                    fastDitPrepThread.join();
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+                fastDitPrepThread = null;
+            }
+            if (fastDitHandleBox[0] > 0L) {
+                NativeFastDit.nativeClose(fastDitHandleBox[0]);
+                fastDitHandleBox[0] = 0L;
+            }
+            if (w8MarkedInUse) {
+                if (baseW8File != null) {
+                    store.markDitW8InUse(baseW8File.getAbsolutePath(), false);
+                }
+                if (tailW8File != null) {
+                    store.markDitW8InUse(tailW8File.getAbsolutePath(), false);
+                }
+                w8MarkedInUse = false;
+            }
             closeAdpfSession(adpfSession);
             if (prioBoosted) {
                 try {
@@ -1154,7 +1343,6 @@ public final class VkPipeline {
             FloatBuffer hmodBufC,
             FloatBuffer modBufU,
             FloatBuffer hmodBufU,
-            FloatBuffer videoBuf,
             EValue xEvalC,
             EValue xEvalU,
             EValue modEvalC,
@@ -1162,6 +1350,7 @@ public final class VkPipeline {
             EValue modEvalU,
             EValue hmodEvalU,
             EValue videoEval,
+            EValue videoEvalU,
             AtomicBoolean cancel,
             StringBuilder logBuf,
             boolean captureLogs,
@@ -1177,175 +1366,224 @@ public final class VkPipeline {
         EValue latEval = EValue.from(makeFloatTensor(latents, new long[]{1, LATENT_CH, hLat, wLat}));
         EValue tEval = EValue.from(makeFloatTensor(new float[]{tVal}, new long[]{1}));
 
-        Module stem = keepResident ? resStem : loadVulkanModule(store.ditStemFile(ckptId, quant), "moss_stem", captureLogs ? logBuf : null);
-        try {
-            EValue[] sOutC = stem.forward(latEval, tEval, posEmbEval, txtRopeEval, posTxtMaskEval);
-            fillPaddedBuffer(sOutC[0].toTensor(), xBufC, actualFloats, totalFloats);
-            copyTensorToFloatBuffer(sOutC[1].toTensor(), modBufC);
-            copyTensorToFloatBuffer(sOutC[2].toTensor(), hmodBufC);
-            if (diagStats != null) {
-                diagStats.put("stem_xC", tensorStats(xBufC, actualFloats));
-                diagStats.put("stem_modC", tensorStats(modBufC, 6 * DIM));
-                diagStats.put("stem_hmodC", tensorStats(hmodBufC, 2 * DIM));
-            }
-            if (stepCfg) {
-                EValue[] sOutU = stem.forward(latEval, tEval, negEmbEval, txtRopeEval, negTxtMaskEval);
-                fillPaddedBuffer(sOutU[0].toTensor(), xBufU, actualFloats, totalFloats);
-                copyTensorToFloatBuffer(sOutU[1].toTensor(), modBufU);
-                copyTensorToFloatBuffer(sOutU[2].toTensor(), hmodBufU);
-                if (diagStats != null) {
-                    diagStats.put("stem_xU", tensorStats(xBufU, actualFloats));
-                }
-            }
-            if (captureLogs) {
-                appendModuleLogs(logBuf, "moss_stem", stem);
-            }
-        } finally {
-            if (!keepResident) {
-                safeDestroy(stem);
-            }
-        }
+        float[] predC;
+        float[] predU = null;
 
         if (fastDitHandle > 0L) {
-            checkCancel(cancel);
-            long f0 = System.nanoTime();
-            String resC = NativeFastDit.nativeRunPass(fastDitHandle, xBufC, paddedPosRope, modBufC, hw, posValid, null);
-            long fMsC = Math.round((System.nanoTime() - f0) / 1e6);
-            checkCancel(cancel);
-            if (resC == null || resC.startsWith("ERR:")) {
-                throw new IOException("NPU FastDiT 执行失败：" + resC);
-            }
-            if (logBuf != null) {
-                logBuf.append("fast_dit_c=").append(resC).append('\n');
-            }
-            if (diagStats != null) {
-                diagStats.put("dit_c4_xC", tensorStats(xBufC, actualFloats));
-            }
-            if (condStats != null) {
-                condStats.forwardMs += fMsC;
-                JSONObject cj = new JSONObject(resC);
-                cj.put("idx", 0);
-                cj.put("forward_ms", fMsC);
-                condStats.chunks.put(cj);
-            }
-            if (stepCfg) {
-                checkCancel(cancel);
-                long u0 = System.nanoTime();
-                String resU = NativeFastDit.nativeRunPass(fastDitHandle, xBufU, paddedNegRope, modBufU, hw, negValid, null);
-                long fMsU = Math.round((System.nanoTime() - u0) / 1e6);
-                checkCancel(cancel);
-                if (resU == null || resU.startsWith("ERR:")) {
-                    throw new IOException("NPU FastDiT Uncond 执行失败：" + resU);
-                }
-                if (uncondStats != null) {
-                    uncondStats.forwardMs += fMsU;
-                    JSONObject uj = new JSONObject(resU);
-                    uj.put("idx", 0);
-                    uj.put("forward_ms", fMsU);
-                    uncondStats.chunks.put(uj);
-                }
-            }
-        } else {
-        for (int i = 0; i < 5; i++) {
-            checkCancel(cancel);
-            long cLoad0 = System.nanoTime();
-            File cf = useLoraOverlay ? store.ditLoraChunkFile(ckptId, quant, i) : store.ditChunkFile(ckptId, quant, i);
-            Module cm = keepResident ? resChunks.get(i) : loadVulkanModule(cf, "moss_c" + i, null);
-            long cLoadMs = keepResident ? 0L : Math.round((System.nanoTime() - cLoad0) / 1e6);
-            long cFwdMsC = 0L;
-            long cCopyOutMsC = 0L;
-            long cFwdMsU = 0L;
-            long cCopyOutMsU = 0L;
-            long cDesMs = 0L;
-            boolean runU = stepCfg;
+            Module stem = keepResident ? resStem : loadVulkanModule(store.ditStemFile(ckptId, quant), "moss_stem", captureLogs ? logBuf : null);
+            Module head = keepResident ? resHead : loadVulkanModule(store.ditHeadFile(ckptId, quant), "moss_head", null);
             try {
-                long cFwd0 = System.nanoTime();
-                EValue[] outC = cm.forward(xEvalC, posRopeEval, modEvalC, posMaskEval);
-                long cFwdNanosC = System.nanoTime() - cFwd0;
-                reportAdpf(adpfSession, cFwdNanosC);
-                cFwdMsC = Math.round(cFwdNanosC / 1e6);
-                long cOut0 = System.nanoTime();
-                copyTensorToFloatBuffer(outC[0].toTensor(), xBufC);
-                cCopyOutMsC = Math.round((System.nanoTime() - cOut0) / 1e6);
+                EValue[] sOutC = stem.forward(latEval, tEval, posEmbEval, txtRopeEval, posTxtMaskEval);
+                fillPaddedBuffer(sOutC[0].toTensor(), xBufC, actualFloats, totalFloats);
+                copyTensorToFloatBuffer(sOutC[1].toTensor(), modBufC);
+                copyTensorToFloatBuffer(sOutC[2].toTensor(), hmodBufC);
                 if (diagStats != null) {
-                    diagStats.put("dit_c" + i + "_xC", tensorStats(xBufC, actualFloats));
+                    diagStats.put("stem_xC", tensorStats(xBufC, actualFloats));
+                    diagStats.put("stem_modC", tensorStats(modBufC, 6 * DIM));
+                    diagStats.put("stem_hmodC", tensorStats(hmodBufC, 2 * DIM));
                 }
-                if (captureLogs && i == 0) {
-                    appendModuleLogs(logBuf, "moss_c0", cm);
+                if (captureLogs) {
+                    appendModuleLogs(logBuf, "moss_stem", stem);
                 }
-                if (runU) {
-                    long uFwd0 = System.nanoTime();
-                    EValue[] outU = cm.forward(xEvalU, negRopeEval, modEvalU, negMaskEval);
-                    long uFwdNanos = System.nanoTime() - uFwd0;
-                    reportAdpf(adpfSession, uFwdNanos);
-                    cFwdMsU = Math.round(uFwdNanos / 1e6);
-                    long uOut0 = System.nanoTime();
-                    copyTensorToFloatBuffer(outU[0].toTensor(), xBufU);
-                    cCopyOutMsU = Math.round((System.nanoTime() - uOut0) / 1e6);
+
+                checkCancel(cancel);
+                long f0 = System.nanoTime();
+                String resC = NativeFastDit.nativeRunPass(fastDitHandle, xBufC, paddedPosRope, modBufC, hw, posValid, null);
+                long fMsC = Math.round((System.nanoTime() - f0) / 1e6);
+                checkCancel(cancel);
+                if (resC == null || resC.startsWith("ERR:")) {
+                    throw new IOException("NPU FastDiT 执行失败：" + resC);
+                }
+                if (logBuf != null) {
+                    logBuf.append("fast_dit_c=").append(resC).append('\n');
+                }
+                if (diagStats != null) {
+                    diagStats.put("dit_c4_xC", tensorStats(xBufC, actualFloats));
+                }
+                if (condStats != null) {
+                    condStats.forwardMs += fMsC;
+                    JSONObject cj = new JSONObject(resC);
+                    condStats.poolsMs += Math.round(cj.optDouble("pools_ms", 0.0));
+                    condStats.purePassMs += Math.round(cj.optDouble("pass_ms", 0.0));
+                    cj.put("idx", 0);
+                    cj.put("forward_ms", fMsC);
+                    condStats.chunks.put(cj);
+                }
+
+                EValue[] hOutC = head.forward(videoEval, hmodEvalC);
+                predC = tensorToFloatArray(hOutC[0].toTensor());
+                if (diagStats != null) {
+                    diagStats.put("predC", tensorStats(predC, predC.length));
+                }
+
+                if (stepCfg) {
+                    EValue[] sOutU = stem.forward(latEval, tEval, negEmbEval, txtRopeEval, negTxtMaskEval);
+                    fillPaddedBuffer(sOutU[0].toTensor(), xBufC, actualFloats, totalFloats);
+                    copyTensorToFloatBuffer(sOutU[1].toTensor(), modBufU);
+                    copyTensorToFloatBuffer(sOutU[2].toTensor(), hmodBufU);
                     if (diagStats != null) {
-                        diagStats.put("dit_c" + i + "_xU", tensorStats(xBufU, actualFloats));
+                        diagStats.put("stem_xU", tensorStats(xBufC, actualFloats));
                     }
+
+                    checkCancel(cancel);
+                    long u0 = System.nanoTime();
+                    String resU = NativeFastDit.nativeRunPass(fastDitHandle, xBufC, paddedNegRope, modBufU, hw, negValid, null);
+                    long fMsU = Math.round((System.nanoTime() - u0) / 1e6);
+                    checkCancel(cancel);
+                    if (resU == null || resU.startsWith("ERR:")) {
+                        throw new IOException("NPU FastDiT Uncond 执行失败：" + resU);
+                    }
+                    if (uncondStats != null) {
+                        uncondStats.forwardMs += fMsU;
+                        JSONObject uj = new JSONObject(resU);
+                        uncondStats.poolsMs += Math.round(uj.optDouble("pools_ms", 0.0));
+                        uncondStats.purePassMs += Math.round(uj.optDouble("pass_ms", 0.0));
+                        uj.put("idx", 0);
+                        uj.put("forward_ms", fMsU);
+                        uncondStats.chunks.put(uj);
+                    }
+
+                    EValue[] hOutU = head.forward(videoEval, hmodEvalU);
+                    predU = tensorToFloatArray(hOutU[0].toTensor());
+                    if (diagStats != null) {
+                        diagStats.put("predU", tensorStats(predU, predU.length));
+                    }
+                }
+                if (captureLogs) {
+                    appendModuleLogs(logBuf, "moss_head", head);
                 }
             } finally {
                 if (!keepResident) {
-                    long cDes0 = System.nanoTime();
-                    safeDestroy(cm);
-                    cDesMs = Math.round((System.nanoTime() - cDes0) / 1e6);
+                    safeDestroy(stem);
+                    safeDestroy(head);
                 }
             }
-            if (condStats != null) {
-                condStats.loadMs += cLoadMs;
-                condStats.copyMs += cCopyOutMsC;
-                condStats.forwardMs += cFwdMsC;
-                condStats.destroyMs += cDesMs;
-                JSONObject cj = new JSONObject();
-                cj.put("idx", i);
-                cj.put("load_ms", cLoadMs);
-                cj.put("copy_in_ms", 0L);
-                cj.put("forward_ms", cFwdMsC);
-                cj.put("copy_out_ms", cCopyOutMsC);
-                cj.put("destroy_ms", cDesMs);
-                condStats.chunks.put(cj);
-            }
-            if (runU && uncondStats != null) {
-                uncondStats.copyMs += cCopyOutMsU;
-                uncondStats.forwardMs += cFwdMsU;
-                JSONObject uj = new JSONObject();
-                uj.put("idx", i);
-                uj.put("load_ms", 0L);
-                uj.put("copy_in_ms", 0L);
-                uj.put("forward_ms", cFwdMsU);
-                uj.put("copy_out_ms", cCopyOutMsU);
-                uj.put("destroy_ms", 0L);
-                uncondStats.chunks.put(uj);
-            }
-        }
-        }
-
-        float[] predC;
-        float[] predU = null;
-        Module head = keepResident ? resHead : loadVulkanModule(store.ditHeadFile(ckptId, quant), "moss_head", null);
-        try {
-            copyFloatBufferPrefix(xBufC, videoBuf, hw * DIM);
-            EValue[] hOutC = head.forward(videoEval, hmodEvalC);
-            predC = tensorToFloatArray(hOutC[0].toTensor());
-            if (diagStats != null) {
-                diagStats.put("predC", tensorStats(predC, predC.length));
-            }
-            if (stepCfg) {
-                copyFloatBufferPrefix(xBufU, videoBuf, hw * DIM);
-                EValue[] hOutU = head.forward(videoEval, hmodEvalU);
-                predU = tensorToFloatArray(hOutU[0].toTensor());
+        } else {
+            Module stem = keepResident ? resStem : loadVulkanModule(store.ditStemFile(ckptId, quant), "moss_stem", captureLogs ? logBuf : null);
+            try {
+                EValue[] sOutC = stem.forward(latEval, tEval, posEmbEval, txtRopeEval, posTxtMaskEval);
+                fillPaddedBuffer(sOutC[0].toTensor(), xBufC, actualFloats, totalFloats);
+                copyTensorToFloatBuffer(sOutC[1].toTensor(), modBufC);
+                copyTensorToFloatBuffer(sOutC[2].toTensor(), hmodBufC);
                 if (diagStats != null) {
-                    diagStats.put("predU", tensorStats(predU, predU.length));
+                    diagStats.put("stem_xC", tensorStats(xBufC, actualFloats));
+                    diagStats.put("stem_modC", tensorStats(modBufC, 6 * DIM));
+                    diagStats.put("stem_hmodC", tensorStats(hmodBufC, 2 * DIM));
+                }
+                if (stepCfg) {
+                    EValue[] sOutU = stem.forward(latEval, tEval, negEmbEval, txtRopeEval, negTxtMaskEval);
+                    fillPaddedBuffer(sOutU[0].toTensor(), xBufU, actualFloats, totalFloats);
+                    copyTensorToFloatBuffer(sOutU[1].toTensor(), modBufU);
+                    copyTensorToFloatBuffer(sOutU[2].toTensor(), hmodBufU);
+                    if (diagStats != null) {
+                        diagStats.put("stem_xU", tensorStats(xBufU, actualFloats));
+                    }
+                }
+                if (captureLogs) {
+                    appendModuleLogs(logBuf, "moss_stem", stem);
+                }
+            } finally {
+                if (!keepResident) {
+                    safeDestroy(stem);
                 }
             }
-            if (captureLogs) {
-                appendModuleLogs(logBuf, "moss_head", head);
+
+            for (int i = 0; i < 5; i++) {
+                checkCancel(cancel);
+                long cLoad0 = System.nanoTime();
+                File cf = useLoraOverlay ? store.ditLoraChunkFile(ckptId, quant, i) : store.ditChunkFile(ckptId, quant, i);
+                Module cm = keepResident ? resChunks.get(i) : loadVulkanModule(cf, "moss_c" + i, null);
+                long cLoadMs = keepResident ? 0L : Math.round((System.nanoTime() - cLoad0) / 1e6);
+                long cFwdMsC = 0L;
+                long cCopyOutMsC = 0L;
+                long cFwdMsU = 0L;
+                long cCopyOutMsU = 0L;
+                long cDesMs = 0L;
+                boolean runU = stepCfg;
+                try {
+                    long cFwd0 = System.nanoTime();
+                    EValue[] outC = cm.forward(xEvalC, posRopeEval, modEvalC, posMaskEval);
+                    long cFwdNanosC = System.nanoTime() - cFwd0;
+                    reportAdpf(adpfSession, cFwdNanosC);
+                    cFwdMsC = Math.round(cFwdNanosC / 1e6);
+                    long cOut0 = System.nanoTime();
+                    copyTensorToFloatBuffer(outC[0].toTensor(), xBufC);
+                    cCopyOutMsC = Math.round((System.nanoTime() - cOut0) / 1e6);
+                    if (diagStats != null) {
+                        diagStats.put("dit_c" + i + "_xC", tensorStats(xBufC, actualFloats));
+                    }
+                    if (captureLogs && i == 0) {
+                        appendModuleLogs(logBuf, "moss_c0", cm);
+                    }
+                    if (runU) {
+                        long uFwd0 = System.nanoTime();
+                        EValue[] outU = cm.forward(xEvalU, negRopeEval, modEvalU, negMaskEval);
+                        long uFwdNanos = System.nanoTime() - uFwd0;
+                        reportAdpf(adpfSession, uFwdNanos);
+                        cFwdMsU = Math.round(uFwdNanos / 1e6);
+                        long uOut0 = System.nanoTime();
+                        copyTensorToFloatBuffer(outU[0].toTensor(), xBufU);
+                        cCopyOutMsU = Math.round((System.nanoTime() - uOut0) / 1e6);
+                        if (diagStats != null) {
+                            diagStats.put("dit_c" + i + "_xU", tensorStats(xBufU, actualFloats));
+                        }
+                    }
+                } finally {
+                    if (!keepResident) {
+                        long cDes0 = System.nanoTime();
+                        safeDestroy(cm);
+                        cDesMs = Math.round((System.nanoTime() - cDes0) / 1e6);
+                    }
+                }
+                if (condStats != null) {
+                    condStats.loadMs += cLoadMs;
+                    condStats.copyMs += cCopyOutMsC;
+                    condStats.forwardMs += cFwdMsC;
+                    condStats.destroyMs += cDesMs;
+                    JSONObject cj = new JSONObject();
+                    cj.put("idx", i);
+                    cj.put("load_ms", cLoadMs);
+                    cj.put("copy_in_ms", 0L);
+                    cj.put("forward_ms", cFwdMsC);
+                    cj.put("copy_out_ms", cCopyOutMsC);
+                    cj.put("destroy_ms", cDesMs);
+                    condStats.chunks.put(cj);
+                }
+                if (runU && uncondStats != null) {
+                    uncondStats.copyMs += cCopyOutMsU;
+                    uncondStats.forwardMs += cFwdMsU;
+                    JSONObject uj = new JSONObject();
+                    uj.put("idx", i);
+                    uj.put("load_ms", 0L);
+                    uj.put("copy_in_ms", 0L);
+                    uj.put("forward_ms", cFwdMsU);
+                    uj.put("copy_out_ms", cCopyOutMsU);
+                    uj.put("destroy_ms", 0L);
+                    uncondStats.chunks.put(uj);
+                }
             }
-        } finally {
-            if (!keepResident) {
-                safeDestroy(head);
+
+            Module head = keepResident ? resHead : loadVulkanModule(store.ditHeadFile(ckptId, quant), "moss_head", null);
+            try {
+                EValue[] hOutC = head.forward(videoEval, hmodEvalC);
+                predC = tensorToFloatArray(hOutC[0].toTensor());
+                if (diagStats != null) {
+                    diagStats.put("predC", tensorStats(predC, predC.length));
+                }
+                if (stepCfg) {
+                    EValue[] hOutU = head.forward(videoEvalU, hmodEvalU);
+                    predU = tensorToFloatArray(hOutU[0].toTensor());
+                    if (diagStats != null) {
+                        diagStats.put("predU", tensorStats(predU, predU.length));
+                    }
+                }
+                if (captureLogs) {
+                    appendModuleLogs(logBuf, "moss_head", head);
+                }
+            } finally {
+                if (!keepResident) {
+                    safeDestroy(head);
+                }
             }
         }
 
@@ -1421,20 +1659,30 @@ public final class VkPipeline {
         int infs = 0;
         int zeros = 0;
         int fin = 0;
-        for (int i = 0; i < n; i++) {
-            float v = buf.get(i);
-            if (Float.isNaN(v)) {
-                nans++;
-            } else if (Float.isInfinite(v)) {
-                infs++;
-            } else {
-                if (v == 0.0f) zeros++;
-                if (v < mn) mn = v;
-                if (v > mx) mx = v;
-                sum += v;
-                sq += (double) v * (double) v;
-                fin++;
+        FloatBuffer view = buf.duplicate();
+        view.position(0);
+        view.limit(n);
+        float[] chunk = new float[8192];
+        int rem = n;
+        while (rem > 0) {
+            int take = Math.min(rem, chunk.length);
+            view.get(chunk, 0, take);
+            for (int i = 0; i < take; i++) {
+                float v = chunk[i];
+                if (Float.isNaN(v)) {
+                    nans++;
+                } else if (Float.isInfinite(v)) {
+                    infs++;
+                } else {
+                    if (v == 0.0f) zeros++;
+                    if (v < mn) mn = v;
+                    if (v > mx) mx = v;
+                    sum += v;
+                    sq += (double) v * (double) v;
+                    fin++;
+                }
             }
+            rem -= take;
         }
         JSONObject o = new JSONObject();
         try {
@@ -1650,6 +1898,15 @@ public final class VkPipeline {
             }
         }
         return passes;
+    }
+
+    static long computeEtaStepMs(int si, long stepMs, long stepPoolsMs, long stepPureMs, int stepPasses, boolean useFastDit) {
+        long cleaned = Math.max(1L, stepMs - Math.max(0L, stepPoolsMs));
+        if (si == 0 && useFastDit && stepPureMs > 0L) {
+            long warmCap = stepPureMs + Math.max(1, stepPasses) * 800L;
+            return Math.min(cleaned, warmCap);
+        }
+        return cleaned;
     }
 
     private static int remainingStagedPasses(int baseSteps, int tailSteps, float baseCfg, float tailCfg, int fromSi, int numSteps) {

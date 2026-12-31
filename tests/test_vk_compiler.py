@@ -164,3 +164,31 @@ def test_fast_dit_jni_contract():
     assert 'System.loadLibrary("at2i_fast_dit")' in java_txt
     assert 'dlopen("libneuralnetworks.so"' in cpp_txt
     assert "libat2i_fast_dit.so" in build_ps1
+
+
+def test_vk_pipeline_native_direct_buffer_and_cold_eta_contracts():
+    pipeline = (VK_JAVA / "VkPipeline.java").read_text(encoding="utf-8")
+    assert "allocNativeFloatBuf(sCap * DIM)" in pipeline
+    assert "xMemC.prefixSlice(hw * DIM)" in pipeline
+    assert "(!useFastDit && needNeg) ? allocNativeFloatBuf(sCap * DIM) : null" in pipeline
+    assert "xMemC.release();" in pipeline
+    assert "startFastDitPrepare(openW8Path, hw, Math.max(posValid, negValid), fastDitHandleBox, fastDitPrepErr)" in pipeline
+    assert "acquireVaeModules(logBuf)" in pipeline
+    assert "releaseVaeModules()" in pipeline
+    assert "(req.trace && si == 0) ? tensorStatsObj : null" in pipeline
+    assert "float[] chunk = new float[8192];" in pipeline
+    assert "static long computeEtaStepMs(" in pipeline
+    assert "boolean hasWarmPasses = false;" in pipeline
+    assert "if (si > 0 && !hasWarmPasses)" in pipeline
+    assert "estVaeTiles * 0.30" in pipeline
+
+    def py_eta_step(si, step_ms, pools_ms, pure_ms, passes, fast_dit):
+        cleaned = max(1, step_ms - max(0, pools_ms))
+        if si == 0 and fast_dit and pure_ms > 0:
+            return min(cleaned, pure_ms + max(1, passes) * 800)
+        return cleaned
+
+    assert py_eta_step(0, 147600, 7400, 82000, 2, True) == 83600
+    assert py_eta_step(0, 36800, 3600, 28200, 1, True) == 29000
+    assert py_eta_step(1, 85700, 0, 84500, 2, True) == 85700
+    assert py_eta_step(0, 40000, 0, 0, 1, False) == 40000

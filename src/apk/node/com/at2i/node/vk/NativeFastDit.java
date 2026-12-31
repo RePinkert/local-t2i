@@ -1,6 +1,7 @@
 package com.at2i.node.vk;
 
 import java.nio.Buffer;
+import java.nio.ByteBuffer;
 
 public final class NativeFastDit {
 
@@ -27,6 +28,10 @@ public final class NativeFastDit {
     private NativeFastDit() {
     }
 
+    public static boolean isLoaded() {
+        return loaded;
+    }
+
     public static boolean isAvailable() {
         if (!loaded) {
             return false;
@@ -46,6 +51,10 @@ public final class NativeFastDit {
     }
 
     public static native boolean nativeIsAvailable();
+
+    public static native ByteBuffer nativeAllocDirect(long bytes);
+
+    public static native void nativeFreeDirect(ByteBuffer buf);
 
     public static native void nativeResetCancel();
 

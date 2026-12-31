@@ -262,3 +262,22 @@ def test_rank1_lora_merge_matches_general_rank():
     for o in range(out_d):
         w_fast[o] += (up[o, 0] * scale) * down[0]
     assert float(np.max(np.abs(w_fast - w_ref))) < 1e-6
+
+
+def test_fast_dit_cfg_pool_reuse_and_single_npu_cv_contract():
+    cpp = (JNI / "at2i_fast_dit.cpp").read_text(encoding="utf-8")
+    assert "std::condition_variable npu_cv;" in cpp
+    assert "npu_cv[owner]" not in cpp
+    assert "detect_attention_affinity_masks()" in cpp
+    assert "kCpuAttnThreads = 6" in cpp
+    assert "ctx->cur_m_img >= m_img" in cpp
+    assert "ctx->cur_kt_txt >= kt_txt" in cpp
+    assert "ctx->cur_mq >= mq" in cpp
+    jni = (JNI / "at2i_fast_dit_jni.cpp").read_text(encoding="utf-8")
+    assert "Java_com_at2i_node_vk_NativeFastDit_nativeAllocDirect" in jni
+    assert "Java_com_at2i_node_vk_NativeFastDit_nativeFreeDirect" in jni
+    assert "NewDirectByteBuffer" in jni
+    native = (ROOT / "src" / "apk" / "node" / "com" / "at2i" / "node" / "vk" / "NativeFastDit.java").read_text(encoding="utf-8")
+    assert "public static boolean isLoaded()" in native
+    assert "nativeAllocDirect(long bytes)" in native
+    assert "nativeFreeDirect(ByteBuffer buf)" in native

@@ -1,6 +1,7 @@
 #include "at2i_fast_dit.hpp"
 
 #include <atomic>
+#include <cstdlib>
 #include <jni.h>
 #include <string>
 
@@ -24,6 +25,34 @@ extern "C" {
 JNIEXPORT jboolean JNICALL
 Java_com_at2i_node_vk_NativeFastDit_nativeIsAvailable(JNIEnv*, jclass) {
     return at2i::fast_dit_is_available() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jobject JNICALL
+Java_com_at2i_node_vk_NativeFastDit_nativeAllocDirect(JNIEnv* env, jclass, jlong bytes) {
+    if (bytes <= 0) {
+        return nullptr;
+    }
+    void* ptr = std::calloc(1, static_cast<size_t>(bytes));
+    if (!ptr) {
+        return nullptr;
+    }
+    jobject buf = env->NewDirectByteBuffer(ptr, bytes);
+    if (!buf) {
+        std::free(ptr);
+        return nullptr;
+    }
+    return buf;
+}
+
+JNIEXPORT void JNICALL
+Java_com_at2i_node_vk_NativeFastDit_nativeFreeDirect(JNIEnv* env, jclass, jobject buf) {
+    if (!buf) {
+        return;
+    }
+    void* ptr = env->GetDirectBufferAddress(buf);
+    if (ptr) {
+        std::free(ptr);
+    }
 }
 
 JNIEXPORT void JNICALL
