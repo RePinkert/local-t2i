@@ -2,6 +2,8 @@
 
 `com.at2i.node` · versionCode 19 · versionName 3.3.0 · minSdk 28 · targetSdk 35
 
+祝大家新年快乐！
+
 本版将默认生成切到内置 4 步加速 LoRA，重构前端工作台与素材库，并完成 Fast DiT 注意力、调度与 2K 分段内存优化。
 
 ## 本版重点
