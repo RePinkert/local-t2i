@@ -149,6 +149,12 @@ def test_motion_helpers_cover_all_four_signature_moments():
     assert 'data-dropdown="tier"' in text
     assert 'data-dropdown="count"' in text
     assert 'id="paramAdvBtn" data-sheet-section="advanced"' in text
+    assert 'class="param-pill-text"' in text
+    assert "'param-dropdown-code'" in s
+    assert "'param-dropdown-check'" in s
+    pill_css_start = text.index(".param-pill {")
+    pill_css = text[pill_css_start:text.index("}", pill_css_start)]
+    assert "justify-content: space-between" in pill_css
     assert "window.at2iHandleBack = function" in s
     for fn in ("function movePillIndicator(", "function setGeneratingMotion(", "function animateShotReveal(", "function openParamDropdown(", "function closeParamDropdown(", "function openParamSheet(", "function closeParamSheet(", "function layoutWaterfall(", "function openLightbox(", "function closeLightbox("):
         assert fn in s, fn

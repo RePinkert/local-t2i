@@ -655,7 +655,7 @@ body.no-dock .viewport {
 .param-pill {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
+  justify-content: space-between;
   gap: var(--space-1);
   min-width: 0;
   min-height: var(--space-6);
@@ -669,9 +669,14 @@ body.no-dock .viewport {
   font-weight: var(--weight-normal);
   line-height: var(--leading-tight);
   white-space: nowrap;
+  cursor: pointer;
+}
+.param-pill-text {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  cursor: pointer;
+  text-align: left;
 }
 .param-pill strong {
   color: var(--text-primary);
@@ -693,8 +698,9 @@ body.no-dock .viewport {
 .param-pill.is-open strong {
   color: var(--action);
 }
-.param-caret {
+.param-caret, .param-icon {
   display: inline-block;
+  flex-shrink: 0;
   transition: transform .18s ease;
 }
 .param-pill.is-open .param-caret {
@@ -713,10 +719,10 @@ body.no-dock .viewport {
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
   box-shadow: var(--shadow-2);
-  padding: var(--space-1);
+  padding: var(--space-2);
   display: flex;
   flex-direction: column;
-  gap: 0;
+  gap: var(--space-1);
   max-height: 50vh;
   overflow-y: auto;
   will-change: transform, opacity;
@@ -725,10 +731,10 @@ body.no-dock .viewport {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-2);
+  gap: var(--space-3);
   width: 100%;
   min-height: var(--space-6);
-  padding: var(--space-1) var(--space-2);
+  padding: var(--space-2) var(--space-3);
   border: none;
   border-radius: var(--radius);
   background: transparent;
@@ -753,8 +759,27 @@ body.no-dock .viewport {
 .param-dropdown-label {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
+  gap: var(--space-2);
   min-width: 0;
+}
+.param-dropdown-code {
+  display: inline-block;
+  min-width: var(--space-6);
+  font-weight: var(--weight-bold);
+}
+.param-dropdown-sub {
+  font-size: var(--text-xs);
+  font-weight: var(--weight-normal);
+  color: var(--text-tertiary);
+}
+.param-dropdown-item.active .param-dropdown-sub {
+  color: var(--action);
+}
+.param-dropdown-check {
+  display: inline-block;
+  width: var(--space-4);
+  text-align: right;
+  flex-shrink: 0;
 }
 .param-dropdown-note {
   font-size: var(--text-xs);
@@ -1716,10 +1741,10 @@ button:focus-visible, .chip:focus-visible, .tab:focus-visible, a.save:focus-visi
       <div class="controls-col">
         <div class="composer">
           <div class="param-strip" id="paramStrip">
-            <button class="param-pill" id="paramAspectBtn" data-dropdown="aspect" aria-haspopup="listbox" aria-expanded="false" type="button">比例 <strong id="paramAspectVal">1:1</strong> <span class="param-caret" aria-hidden="true">▾</span></button>
-            <button class="param-pill" id="paramTierBtn" data-dropdown="tier" aria-haspopup="listbox" aria-expanded="false" type="button">像素 <strong id="paramTierVal">1K</strong> <span class="param-caret" aria-hidden="true">▾</span></button>
-            <button class="param-pill" id="paramCountBtn" data-dropdown="count" aria-haspopup="listbox" aria-expanded="false" type="button"><strong id="paramCountVal">×1</strong> <span class="param-caret" aria-hidden="true">▾</span></button>
-            <button class="param-pill" id="paramAdvBtn" data-sheet-section="advanced" type="button">进阶 <strong id="paramAdvBadge"></strong> ⚙</button>
+            <button class="param-pill" id="paramAspectBtn" data-dropdown="aspect" aria-haspopup="listbox" aria-expanded="false" type="button"><span class="param-pill-text">比例 <strong id="paramAspectVal">1:1</strong></span><span class="param-caret" aria-hidden="true">▾</span></button>
+            <button class="param-pill" id="paramTierBtn" data-dropdown="tier" aria-haspopup="listbox" aria-expanded="false" type="button"><span class="param-pill-text">像素 <strong id="paramTierVal">1K</strong></span><span class="param-caret" aria-hidden="true">▾</span></button>
+            <button class="param-pill" id="paramCountBtn" data-dropdown="count" aria-haspopup="listbox" aria-expanded="false" type="button"><span class="param-pill-text"><strong id="paramCountVal">×1</strong></span><span class="param-caret" aria-hidden="true">▾</span></button>
+            <button class="param-pill" id="paramAdvBtn" data-sheet-section="advanced" type="button"><span class="param-pill-text">进阶 <strong id="paramAdvBadge"></strong></span><span class="param-icon" aria-hidden="true">⚙</span></button>
           </div>
 
           <div class="preset-row">
@@ -2652,9 +2677,27 @@ function showSeedError(text) {
   lastSeedError = text || '';
 }
 
+const TIER_SHORT = {
+  '512': '512',
+  '768': '768',
+  '1024': '1K',
+  'hd': '1K',
+  'fhd': 'FHD',
+  '2k': '2K'
+};
+
+const TIER_SUBS = {
+  '512': '快速',
+  '768': '均衡',
+  '1024': '高清',
+  'hd': '高清',
+  'fhd': '全高清',
+  '2k': '仅加速'
+};
+
 function syncParamStrip() {
   if (paramAspectVal) { paramAspectVal.textContent = currentState.aspect || '1:1'; }
-  if (paramTierVal) { paramTierVal.textContent = TIER_LABELS[currentState.tier] || currentState.tier || '1K'; }
+  if (paramTierVal) { paramTierVal.textContent = TIER_SHORT[currentState.tier] || TIER_LABELS[currentState.tier] || currentState.tier || '1K'; }
   if (paramCountVal) { paramCountVal.textContent = '×' + drawCount; }
   if (sheetCountLabel) { sheetCountLabel.textContent = drawCount + ' 张'; }
   const activeLoras = activeNamesFrom(currentState).filter(function (n) { return !isAccelLoraName(n); });
@@ -2926,11 +2969,10 @@ function openParamDropdown(key, anchorBtn) {
       if (svg) { left.appendChild(svg.cloneNode(true)); }
       left.appendChild(document.createTextNode(val));
       btn.appendChild(left);
-      if (val === cur) {
-        const mark = document.createElement('span');
-        mark.textContent = '✓';
-        btn.appendChild(mark);
-      }
+      const mark = document.createElement('span');
+      mark.className = 'param-dropdown-check';
+      mark.textContent = val === cur ? '✓' : '';
+      btn.appendChild(mark);
       btn.addEventListener('click', function () {
         closeParamDropdown(false);
         choose('aspect', val, 'aspectChips', 'data-aspect');
@@ -2946,8 +2988,8 @@ function openParamDropdown(key, anchorBtn) {
       const chipEng = chips[i].getAttribute('data-engine');
       if (chipEng && chipEng !== eng) { continue; }
       const val = chips[i].getAttribute('data-tier');
-      const label = chips[i].textContent.trim();
-      const badge = chips[i].getAttribute('data-badge') || '';
+      const codeText = TIER_SHORT[val] || chips[i].textContent.trim();
+      const subText = TIER_SUBS[val] || '';
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'param-dropdown-item' + (val === cur ? ' active' : '');
@@ -2956,19 +2998,21 @@ function openParamDropdown(key, anchorBtn) {
       btn.disabled = choicesLocked;
       const left = document.createElement('span');
       left.className = 'param-dropdown-label';
-      left.appendChild(document.createTextNode(label));
-      if (badge) {
-        const tag = document.createElement('span');
-        tag.className = 'badge';
-        tag.textContent = badge;
-        left.appendChild(tag);
+      const codeEl = document.createElement('span');
+      codeEl.className = 'param-dropdown-code';
+      codeEl.textContent = codeText;
+      left.appendChild(codeEl);
+      if (subText) {
+        const subEl = document.createElement('span');
+        subEl.className = 'param-dropdown-sub';
+        subEl.textContent = subText;
+        left.appendChild(subEl);
       }
       btn.appendChild(left);
-      if (val === cur) {
-        const mark = document.createElement('span');
-        mark.textContent = '✓';
-        btn.appendChild(mark);
-      }
+      const mark = document.createElement('span');
+      mark.className = 'param-dropdown-check';
+      mark.textContent = val === cur ? '✓' : '';
+      btn.appendChild(mark);
       btn.addEventListener('click', function () {
         closeParamDropdown(false);
         choose('tier', val, 'tierChips', 'data-tier');
@@ -2996,11 +3040,10 @@ function openParamDropdown(key, anchorBtn) {
       left.className = 'param-dropdown-label';
       left.textContent = n + ' 张';
       btn.appendChild(left);
-      if (drawCount === n) {
-        const mark = document.createElement('span');
-        mark.textContent = '✓';
-        btn.appendChild(mark);
-      }
+      const mark = document.createElement('span');
+      mark.className = 'param-dropdown-check';
+      mark.textContent = drawCount === n ? '✓' : '';
+      btn.appendChild(mark);
       btn.addEventListener('click', function () {
         closeParamDropdown(false);
         if (choicesLocked || (fixed && n > 1)) { return; }
