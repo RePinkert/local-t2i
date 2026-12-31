@@ -774,11 +774,17 @@ console.log(JSON.stringify(out));
 
 
 def test_draw_count_clamps_and_locks_under_fixed_seed_or_run(tmp_path):
+    text = page()
     s = script()
+    assert "const MAX_DRAW_COUNT = 4;" in s
+    assert 'id="drawCountRange" min="1" max="4"' in text
+    assert 'id="drawCountInput" min="1" max="4"' in text
+    assert "window.at2iConnectResult = function" in s
+    assert "window.android.connect(target || 'local')" not in s
     source = "\n".join([
-        "const MAX_DRAW_COUNT = 8;",
+        "const MAX_DRAW_COUNT = 4;",
         function_source(s, "function clampDrawCount(value)"),
-        "let drawCount = 6;",
+        "let drawCount = 3;",
         "let choicesLocked = false;",
         "let longConfirm = null;",
         "const seedInput = { value: '' };",
@@ -792,16 +798,16 @@ def test_draw_count_clamps_and_locks_under_fixed_seed_or_run(tmp_path):
         function_source(s, "function syncCountChoice()"),
     ])
     result = run_js(tmp_path, source, """
-const clamps = [-3, 0, 1, 4, 8, 99, 'abc'].map(function (v) { return clampDrawCount(v); });
+const clamps = [-3, 0, 1, 3, 4, 8, 99, 'abc'].map(function (v) { return clampDrawCount(v); });
 syncCountChoice();
-const freeSix = { count: drawCount, label: go.textContent, hint: countHint.hidden };
+const freeThree = { count: drawCount, label: go.textContent, hint: countHint.hidden };
 seedInput.value = '2024';
 syncCountChoice();
 const fixedOn = { count: drawCount, label: go.textContent, hint: countHint.hidden, rDis: drawCountRange.disabled };
-console.log(JSON.stringify({ clamps: clamps, freeSix: freeSix, fixedOn: fixedOn }));
+console.log(JSON.stringify({ clamps: clamps, freeThree: freeThree, fixedOn: fixedOn }));
 """)
-    assert result["clamps"] == [1, 1, 1, 4, 8, 8, 1]
-    assert result["freeSix"] == {"count": 6, "label": "抽 6 张", "hint": True}
+    assert result["clamps"] == [1, 1, 1, 3, 4, 4, 4, 1]
+    assert result["freeThree"] == {"count": 3, "label": "抽 3 张", "hint": True}
     assert result["fixedOn"] == {"count": 1, "label": "出图", "hint": False, "rDis": True}
 
 

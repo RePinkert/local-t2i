@@ -327,22 +327,84 @@ public class MainActivity extends Activity {
         worker.start();
     }
 
-    private void switchNode(String raw) {
-        String target = raw == null ? "" : raw.trim();
-        if (target.isEmpty() || "local".equalsIgnoreCase(target)) {
-            currentUrl = LOCAL_URL;
-            getPreferences(Context.MODE_PRIVATE).edit().remove("node_url").apply();
-        } else {
-            String base = target.contains("://") ? target : "http://" + target;
-            if (!base.endsWith("/")) {
-                base = base + "/";
+    private void notifyConnectResult(final boolean ok, final String message) {
+        final String safe = escapeJsArg(message);
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                web.evaluateJavascript(
+                        "window.at2iConnectResult && window.at2iConnectResult(" + (ok ? "true" : "false") + ",'" + safe + "')",
+                        null);
             }
-            currentUrl = base;
-            getPreferences(Context.MODE_PRIVATE).edit().putString("node_url", currentUrl).apply();
+        });
+    }
+
+    private void switchNode(String raw) {
+        final String target = raw == null ? "" : raw.trim();
+        if (target.isEmpty()) {
+            notifyConnectResult(false, "请先输入远程节点地址，或先点「搜附近」查找可用主机");
+            return;
         }
-        reloads = 0;
-        pageReady = false;
-        web.loadUrl(currentUrl);
+        if ("local".equalsIgnoreCase(target)) {
+            String localTarget = currentLocalUrl();
+            getPreferences(Context.MODE_PRIVATE).edit().remove("node_url").apply();
+            if (currentUrl != null && currentUrl.startsWith("http://127.0.0.1:")) {
+                currentUrl = localTarget;
+                notifyConnectResult(true, "当前已连接本机节点");
+                return;
+            }
+            currentUrl = localTarget;
+            reloads = 0;
+            pageReady = false;
+            web.loadUrl(currentUrl);
+            return;
+        }
+        String base = target.contains("://") ? target : "http://" + target;
+        if (!base.endsWith("/")) {
+            base = base + "/";
+        }
+        final String candidate = base;
+        Thread probe = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                java.net.HttpURLConnection conn = null;
+                try {
+                    java.net.URL url = new java.net.URL(candidate + "health");
+                    String proto = url.getProtocol();
+                    if (!"http".equalsIgnoreCase(proto) && !"https".equalsIgnoreCase(proto)) {
+                        notifyConnectResult(false, "仅支持 http:// 或 https:// 节点地址");
+                        return;
+                    }
+                    conn = (java.net.HttpURLConnection) url.openConnection();
+                    conn.setRequestMethod("GET");
+                    conn.setConnectTimeout(3000);
+                    conn.setReadTimeout(3000);
+                    int code = conn.getResponseCode();
+                    if (code >= 200 && code < 400) {
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                currentUrl = candidate;
+                                getPreferences(Context.MODE_PRIVATE).edit().putString("node_url", currentUrl).apply();
+                                reloads = 0;
+                                pageReady = false;
+                                web.loadUrl(currentUrl);
+                            }
+                        });
+                    } else {
+                        notifyConnectResult(false, "无法连接 " + target + "（状态 " + code + "）");
+                    }
+                } catch (Exception error) {
+                    notifyConnectResult(false, "无法连接 " + target + "：未检测到可用主机");
+                } finally {
+                    if (conn != null) {
+                        conn.disconnect();
+                    }
+                }
+            }
+        });
+        probe.setDaemon(true);
+        probe.start();
     }
 
     private void pickLoraFile() {

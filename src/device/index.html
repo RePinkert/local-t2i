@@ -1999,8 +1999,8 @@ button:focus-visible, .chip:focus-visible, .tab:focus-visible, a.save:focus-visi
           <span class="hint" id="sheetCountLabel">1 张</span>
         </div>
         <div class="count-controls" id="countControl">
-          <input type="range" id="drawCountRange" min="1" max="8" step="1" value="1" aria-label="一次出图张数滑杆">
-          <input type="number" id="drawCountInput" min="1" max="8" step="1" value="1" inputmode="numeric" aria-label="一次出图张数">
+          <input type="range" id="drawCountRange" min="1" max="4" step="1" value="1" aria-label="一次出图张数滑杆">
+          <input type="number" id="drawCountInput" min="1" max="4" step="1" value="1" inputmode="numeric" aria-label="一次出图张数">
         </div>
         <span class="hint" id="countHint" hidden>已固定种子：同一个种子只会得到同一张图，因此只出 1 张。</span>
       </div>
@@ -2332,7 +2332,7 @@ let batchRunning = false;
 let batchCancel = false;
 let batchSlots = [];
 let drawCount = 1;
-const MAX_DRAW_COUNT = 8;
+const MAX_DRAW_COUNT = 4;
 let galleryFilter = 'all';
 let galleryItemsCache = [];
 let lastSeedError = '';
@@ -2985,7 +2985,7 @@ function openParamDropdown(key, anchorBtn) {
       note.textContent = '已固定种子，仅出 1 张';
       paramDropdown.appendChild(note);
     }
-    for (let n = 1; n <= 8; n++) {
+    for (let n = 1; n <= MAX_DRAW_COUNT; n++) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'param-dropdown-item' + (drawCount === n ? ' active' : '');
@@ -6163,8 +6163,19 @@ discoverBtn.addEventListener('click', function () {
 
 connectBtn.addEventListener('click', function () {
   const target = nodeAddr.value.trim();
+  if (!target) {
+    nodeHint.textContent = '请先输入远程节点地址，或先点「搜附近」查找可用主机';
+    if (nodeAddr && nodeAddr.focus) { nodeAddr.focus(); }
+    return;
+  }
+  if (/\s/.test(target)) {
+    nodeHint.textContent = '节点地址格式无效，请检查后重试';
+    return;
+  }
   if (window.android && window.android.connect) {
-    window.android.connect(target || 'local');
+    connectBtn.disabled = true;
+    nodeHint.textContent = '正在检测 ' + target + '…';
+    window.android.connect(target);
   } else {
     nodeHint.textContent = '连接远程节点需在 App 内操作。';
   }
@@ -6178,6 +6189,12 @@ localBtn.addEventListener('click', function () {
     nodeHint.textContent = '当前已连接本机节点。';
   }
 });
+
+window.at2iConnectResult = function (ok, message) {
+  if (connectBtn) { connectBtn.disabled = false; }
+  if (nodeHint && message) { nodeHint.textContent = message; }
+  if (!ok && message) { say(message, true); }
+};
 
 async function imageBytes() {
   const src = shot.src || '';

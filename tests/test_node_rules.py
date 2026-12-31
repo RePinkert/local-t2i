@@ -48,6 +48,8 @@ def test_qnn_vae_url_return_and_async_album_are_wired():
     assert "handleBackNavigation()" in activity
     assert "at2iHandleBack" in activity
     assert "confirmExitOnBack()" in activity
+    assert "notifyConnectResult(" in activity
+    assert 'candidate + "health"' in activity
     assert "AlbumStore.save(" in server
     assert "resolveSeed(" in server
     assert "SecureRandom" in server
